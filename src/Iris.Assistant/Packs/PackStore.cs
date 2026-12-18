@@ -15,22 +15,57 @@ public sealed class PackStore(string folder)
 {
     public string Folder { get; } = folder;
 
-    /// <summary>The model file of a pair (it need not exist).</summary>
-    public string PathOf(LanguagePair pair) => Path.Combine(Folder, $"{pair}.iris");
+    /// <summary>
+    /// The languages a translation may go through when there is no direct pack, the preferred first: Czech (closest to
+    /// Slovak – Russian → Slovak goes through Czech, not through English), then English (every OPUS-MT language has it).
+    /// </summary>
+    public static readonly IReadOnlyList<string> Pivots = ["cs", LanguagePair.Pivot];
+
+    /// <summary>
+    /// The model file of a pair: the installed one – named after the pair (models/en-sk.iris) or as in a release, ending
+    /// in the pair (opus-mt-en-sk-int8.iris, opus-mt-tc-big-zle-zlw-ru-cs-int8.iris) – or, when none is there, where it
+    /// is installed.
+    /// </summary>
+    public string PathOf(LanguagePair pair)
+    {
+        var own = Path.Combine(Folder, $"{pair}.iris");
+        return File.Exists(own) ? own : Files().Where(f => f.Pair == pair).Select(f => f.Path).Order(StringComparer.Ordinal).FirstOrDefault() ?? own;
+    }
 
     public bool IsInstalled(LanguagePair pair) => File.Exists(PathOf(pair));
 
     /// <summary>The installed pairs, in a stable order.</summary>
     public IReadOnlyList<LanguagePair> Installed() =>
-        !Directory.Exists(Folder) ? [] :
-        [.. Directory.EnumerateFiles(Folder, "*.iris")
-            .Select(f => LanguagePair.TryParse(Path.GetFileNameWithoutExtension(f), out var pair) ? pair : (LanguagePair?)null)
-            .OfType<LanguagePair>()
-            .OrderBy(p => p.ToString(), StringComparer.Ordinal)];
+        [.. Files().Select(f => f.Pair).Distinct().OrderBy(p => p.ToString(), StringComparer.Ordinal)];
+
+    // the model files of the folder and their pairs (from the name: "en-sk.iris", or "…-en-sk.iris", "…-en-sk-int8.iris")
+    private IEnumerable<(string Path, LanguagePair Pair)> Files()
+    {
+        if (!Directory.Exists(Folder))
+        {
+            yield break;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(Folder, "*.iris"))
+        {
+            var name = Path.GetFileNameWithoutExtension(file);
+            if (name.EndsWith("-int8", StringComparison.Ordinal))
+            {
+                name = name[..^5];
+            }
+
+            var parts = name.Split('-');
+            if (parts.Length >= 2 && LanguagePair.TryParse($"{parts[^2]}-{parts[^1]}", out var pair))
+            {
+                yield return (file, pair);
+            }
+        }
+    }
 
     /// <summary>
-    /// The packs that translate from one language to another: the direct pack, or two packs through English
-    /// (e.g. de-en and en-sk for de → sk); null when the installed packs cannot do it.
+    /// The packs that translate from one language to another: the direct pack, else the shortest chain through other
+    /// languages (at most three packs), the preferred languages of <see cref="Pivots"/> first – e.g. ru-cs and cs-sk for
+    /// ru → sk, de-en and en-sk for de → sk; null when the installed packs cannot do it.
     /// </summary>
     public IReadOnlyList<LanguagePair>? Route(string source, string target)
     {
@@ -40,14 +75,29 @@ public sealed class PackStore(string folder)
             return [direct];
         }
 
-        if (source == LanguagePair.Pivot || target == LanguagePair.Pivot)
+        var installed = Installed().ToHashSet();
+        var middles = Pivots.Where(p => p != source && p != target).ToList();
+        foreach (var middle in middles)
         {
-            return null;
+            if (installed.Contains(new LanguagePair(source, middle)) && installed.Contains(new LanguagePair(middle, target)))
+            {
+                return [new LanguagePair(source, middle), new LanguagePair(middle, target)];
+            }
         }
 
-        var first = new LanguagePair(source, LanguagePair.Pivot);
-        var second = new LanguagePair(LanguagePair.Pivot, target);
-        return IsInstalled(first) && IsInstalled(second) ? [first, second] : null;
+        foreach (var first in middles)
+        {
+            foreach (var second in middles.Where(m => m != first))
+            {
+                LanguagePair[] chain = [new(source, first), new(first, second), new(second, target)];
+                if (chain.All(installed.Contains))
+                {
+                    return chain;
+                }
+            }
+        }
+
+        return null;
     }
 
     /// <summary>Downloads a pack from the release folder and installs it when its size and SHA-256 are right.</summary>

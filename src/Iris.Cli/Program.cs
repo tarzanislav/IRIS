@@ -22,6 +22,9 @@ try
         ["learn", var model, var pairs, var adapter, .. var rest] => Learn(model, pairs, adapter,
             Options.Parse(rest, ["--int8"], ["--epochs", "--batch", "--rate", "--rank", "--smoothing", "--limit", "--layers"])),
         ["check-learning", var model, var adapter, var reference] => CheckLearning(model, adapter, reference),
+        // translation for other programs (Kometa) – the lines of a picture are the same word without --models
+        ["lines", .. var rest] when rest.Contains("--models") =>
+            LinesCommand.Run(Options.Parse(rest, ["--greedy", "--no-memory", "--no-glossary"], ["--models", "--from", "--to", "--beams"])),
         ["lines", var picture, .. var rest] => Lines(picture, Options.Parse(rest, [], ["--out"])),
         ["ocr", var model, var picture] => Ocr(model, picture),
         ["check-ocr", var model, var folder, .. var rest] => CheckOcr(model, folder, Options.Parse(rest, [], ["--min-text"])),
@@ -840,6 +843,12 @@ static int Usage()
         iris score <model.iris> <source.txt> <references.txt> [--beams N | --greedy] [--int8] [--limit N] [--out file] [--adapter file]
                                                        translates a test set line by line, chrF against the references
         iris chrf <translations.txt> <references.txt>  chrF (character 6-grams, β = 2, as sacreBLEU)
+        iris lines --models <folder> --from <xx> --to <yy> [--beams N | --greedy] [--no-memory] [--no-glossary]
+                                                       for other programs: JSON {"lines": ["…", …]} on stdin → JSON
+                                                       {"format":1,"from","to","route":[…],"lines":[…]} on stdout, same order;
+                                                       progress {"done","total"} lines on stderr; an error is
+                                                       {"format":1,"error":{"code","message"}} (exit 1, usage 2); without a
+                                                       direct model through Czech, then English (ru → cs → sk)
         iris vault create <pairs.tsv> <out.irisvault> --tag <name>
                                                        private licensed pairs into a vault (AES-256-GCM, password; 2 % kept
                                                        only for measuring); the original file is not changed

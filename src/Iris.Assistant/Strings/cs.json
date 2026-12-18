@@ -23,7 +23,7 @@
  "translate.best": "Nejlépe",
  "translate.counts": "{0} vět · {1} znaků",
  "translate.time": "{0} · {1} s",
- "translate.pivot": "přes angličtinu",
+ "translate.pivot": "přes jiný jazyk",
  "translate.noPack": "Pro tento směr není nainstalován jazykový balíček.",
  "translate.installPack": "Nainstalovat balíček",
  "legend.glossary": "název ze slovníku",

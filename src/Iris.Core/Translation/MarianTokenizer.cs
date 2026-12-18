@@ -22,8 +22,12 @@ public sealed class MarianTokenizer
     private readonly HashSet<int> _specialIds;
 
     public MarianTokenizer(SentencePieceModel source, SentencePieceModel target, IReadOnlyDictionary<string, int> vocabulary,
-        IReadOnlyDictionary<string, int> specialTokens, int unknownId, int eosId)
+        IReadOnlyDictionary<string, int> specialTokens, int unknownId, int eosId, string? targetToken = null)
     {
+        TargetToken = targetToken;
+        _targetId = targetToken is null ? null : specialTokens.TryGetValue(targetToken, out var label) ? label
+            : vocabulary.TryGetValue(targetToken, out var entry) ? entry
+            : throw new FormatException($"the target label {targetToken} is not in the vocabulary");
         _source = new SentencePieceTokenizer(source);
         _target = new SentencePieceTokenizer(target);
         _vocabulary = new Dictionary<string, int>(vocabulary, StringComparer.Ordinal);
@@ -43,6 +47,11 @@ public sealed class MarianTokenizer
         _specials = [.. specialTokens.Keys.Where(s => s.Length > 0).OrderByDescending(s => s.Length).ThenBy(s => s, StringComparer.Ordinal)];
         _specialIds = [.. specialTokens.Values, unknownId, eosId];
     }
+
+    private readonly int? _targetId;
+
+    /// <summary>The label of the target language put before every source text (null when the model has one target).</summary>
+    public string? TargetToken { get; }
 
     public int UnknownId { get; }
 
@@ -64,10 +73,18 @@ public sealed class MarianTokenizer
         return vocabulary;
     }
 
-    /// <summary>The ids of a source text, the end of sentence included.</summary>
+    /// <summary>
+    /// The ids of a source text, the end of sentence included. A multilingual model gets the label of its target language
+    /// first, unless the text starts with a label of its own (as the reference does with "&gt;&gt;ces&lt;&lt; text").
+    /// </summary>
     public int[] Encode(string text)
     {
         var ids = new List<int>();
+        if (_targetId is { } label && !text.TrimStart().StartsWith(">>", StringComparison.Ordinal))
+        {
+            ids.Add(label);
+        }
+
         foreach (var (part, special) in Split(text))
         {
             if (special)

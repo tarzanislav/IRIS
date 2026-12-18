@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Iris.Core\Iris.Core.csproj" />
+    <ProjectReference Include="..\Iris.Assistant\Iris.Assistant.csproj" />
     <ProjectReference Include="..\Iris.Vision\Iris.Vision.csproj" />
   </ItemGroup>
 </Project>

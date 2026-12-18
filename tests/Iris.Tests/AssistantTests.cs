@@ -86,6 +86,30 @@ public static class AssistantTests
     }
 
     [Test]
+    public static void RoutesGoThroughCzechBeforeEnglishAndFindReleaseFiles()
+    {
+        using var folder = new TempFolder();
+        var store = new PackStore(folder.Path);
+        // as Kometa downloads them from a release: the pair at the end of the name, int8 or not
+        foreach (var file in new[] { "opus-mt-tc-big-zle-zlw-ru-cs-int8.iris", "opus-mt-tc-big-zle-en-ru-en-int8.iris", "opus-mt-en-sk-int8.iris", "multislav-cs-sk.iris", "iris-ocr.iris" })
+        {
+            File.WriteAllBytes(Path.Combine(folder.Path, file), [0]);
+        }
+
+        Assert.Sequence(["cs-sk", "en-sk", "ru-cs", "ru-en"], store.Installed().Select(p => p.ToString()), "pairs from release names; the OCR model is no pack");
+        Assert.True(store.PathOf(LanguagePair.Parse("ru-cs")).EndsWith("opus-mt-tc-big-zle-zlw-ru-cs-int8.iris", StringComparison.Ordinal), "the release file of a pair");
+        Assert.Sequence(["ru-cs", "cs-sk"], store.Route("ru", "sk")!.Select(p => p.ToString()), "ru → sk through Czech, though ru-en and en-sk are there too");
+        Assert.Sequence(["ru-en"], store.Route("ru", "en")!.Select(p => p.ToString()), "direct");
+
+        File.Delete(Path.Combine(folder.Path, "multislav-cs-sk.iris"));
+        Assert.Sequence(["ru-en", "en-sk"], store.Route("ru", "sk")!.Select(p => p.ToString()), "without cs-sk the shorter chain through English");
+        File.WriteAllBytes(Path.Combine(folder.Path, "cs-en.iris"), [0]);
+        File.Delete(Path.Combine(folder.Path, "opus-mt-tc-big-zle-en-ru-en-int8.iris"));
+        Assert.Sequence(["ru-cs", "cs-en", "en-sk"], store.Route("ru", "sk")!.Select(p => p.ToString()), "three packs when nothing shorter is there");
+        Assert.True(store.PathOf(LanguagePair.Parse("de-sk")).EndsWith("de-sk.iris", StringComparison.Ordinal), "a pack not there is installed under its pair");
+    }
+
+    [Test]
     public static void ServiceUsesMemoryGlossaryAndPivot()
     {
         using var folder = new TempFolder();
@@ -104,7 +128,7 @@ public static class AssistantTests
         Assert.True(direct.Text.Contains("\n\n", StringComparison.Ordinal), "the paragraph break stays");
 
         var pivot = service.Translate(text, "de", "sk", beams: 1);
-        Assert.True(pivot.ThroughPivot && pivot.Sentences.All(s => s.Note?.Contains("through English", StringComparison.Ordinal) == true),
+        Assert.True(pivot.ThroughPivot && pivot.Sentences.All(s => s.Note?.Contains("translated through en", StringComparison.Ordinal) == true),
             "through English, with a note");
 
         service.MemoryFor(LanguagePair.Parse("de-sk")).Remember("night", "noc");

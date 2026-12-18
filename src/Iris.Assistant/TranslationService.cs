@@ -10,15 +10,19 @@ namespace Iris.Assistant;
 /// <summary>A translated text of the application: the translation, its sentences and the packs it went through.</summary>
 public sealed record AppTranslation(string Text, IReadOnlyList<SentenceTranslation> Sentences, IReadOnlyList<LanguagePair> Route)
 {
-    /// <summary>True when the text went through English because no direct pack is installed.</summary>
+    /// <summary>True when the text went through another language because no direct pack is installed.</summary>
     public bool ThroughPivot => Route.Count > 1;
+
+    /// <summary>The languages the text went through (e.g. ["cs"] for ru → cs → sk).</summary>
+    public IReadOnlyList<string> Through => [.. Route.Skip(1).Select(p => p.Source)];
 }
 
 /// <summary>
 /// Translates texts with the installed language packs, the translation memory and the glossary of each direction.
 /// A model is loaded the first time its pair is needed and stays loaded; one service serves the whole application and
 /// may be used from several threads. A sentence the owner corrected for this direction is taken from the memory first;
-/// without a direct pack the sentence goes through English, each half with its own glossary.
+/// without a direct pack the sentence goes through another language (Czech before English, see PackStore.Pivots),
+/// each step with its own glossary.
 /// </summary>
 public sealed class TranslationService(PackStore packs, Func<LanguagePair, TranslationMemory> memoryOf, Func<LanguagePair, Glossary> glossaryOf,
     Func<LanguagePair, string>? learnedOf = null)
@@ -120,13 +124,20 @@ public sealed class TranslationService(PackStore packs, Func<LanguagePair, Trans
             return TranslatorOf(route[0]).TranslateSentence(sentence, beams, null, GlossaryFor(route[0]));
         }
 
-        var middle = TranslatorOf(route[0]).TranslateSentence(sentence, beams, null, GlossaryFor(route[0]));
-        var last = TranslatorOf(route[1]).TranslateSentence(middle.Target, beams, null, GlossaryFor(route[1]));
-        var notes = string.Join("; ", new[] { "translated through English", middle.Note, last.Note }.OfType<string>());
-        var origin = middle.Origin == TranslationOrigin.Glossary || last.Origin == TranslationOrigin.Glossary
-            ? TranslationOrigin.Glossary
-            : TranslationOrigin.Model;
-        return new SentenceTranslation(sentence, last.Target, origin, notes);
+        // through other languages: each pack with its own glossary, the text of one step is the source of the next
+        var steps = new List<SentenceTranslation>(route.Count);
+        var text = sentence;
+        foreach (var pair in route)
+        {
+            var step = TranslatorOf(pair).TranslateSentence(text, beams, null, GlossaryFor(pair));
+            steps.Add(step);
+            text = step.Target;
+        }
+
+        var through = "translated through " + string.Join(", ", route.Skip(1).Select(p => p.Source));
+        var notes = string.Join("; ", new[] { through }.Concat(steps.Select(s => s.Note)).OfType<string>());
+        var origin = steps.Any(s => s.Origin == TranslationOrigin.Glossary) ? TranslationOrigin.Glossary : TranslationOrigin.Model;
+        return new SentenceTranslation(sentence, text, origin, notes);
     }
 
     private Translator TranslatorOf(LanguagePair pair) =>

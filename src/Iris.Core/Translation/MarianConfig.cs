@@ -83,6 +83,15 @@ public sealed record MarianConfig
     /// <summary>Special tokens: they stay whole in the source text and are left out of translations.</summary>
     public IReadOnlyDictionary<string, int> SpecialTokens { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>
+    /// The label of the target language a multilingual model needs as the first source token (e.g. "&gt;&gt;ces&lt;&lt;" of a
+    /// model translating into Czech and Polish); null for a model with one target language.
+    /// </summary>
+    public string? TargetToken { get; init; }
+
+    /// <summary>The direction of the pack (e.g. "ru-cs"), when the converter wrote it.</summary>
+    public string? Pair { get; init; }
+
     public GenerationSettings Generation { get; init; } = new();
 
     /// <summary>Reads the "config" of an IRIS model file of kind "marian"; a damaged config is a FormatException.</summary>
@@ -147,6 +156,8 @@ public sealed record MarianConfig
             UnknownId = Int("unk_id"),
             DecoderStartId = start,
             SpecialTokens = specials,
+            TargetToken = config["target_token"]?.GetValue<string>(),
+            Pair = config["pair"]?.GetValue<string>(),
             Generation = settings,
         };
         result.Validate();
@@ -172,6 +183,8 @@ public sealed record MarianConfig
         bool Token(int id) => (uint)id < (uint)VocabSize;
         Require(Token(PadId) && Token(EosId) && Token(UnknownId) && Token(DecoderStartId) && SpecialTokens.Values.All(Token),
             "special tokens must lie in the vocabulary");
+        Require(TargetToken is null || (TargetToken.StartsWith(">>", StringComparison.Ordinal) && TargetToken.EndsWith("<<", StringComparison.Ordinal) && SpecialTokens.ContainsKey(TargetToken)),
+            $"the target label {TargetToken} must look like >>xxx<< and be a special token of the model");
         var g = Generation;
         Require(g.BadTokens.All(Token) && g.ForcedEosTokens.All(Token), "bad and forced tokens must lie in the vocabulary");
         Require(g.NumBeams >= 1, "num_beams must be at least 1");

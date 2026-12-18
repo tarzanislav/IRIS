@@ -10,6 +10,7 @@
     <ProjectReference Include="..\..\src\Iris.Assistant\Iris.Assistant.csproj" />
     <ProjectReference Include="..\..\src\Iris.Vision\Iris.Vision.csproj" />
     <ProjectReference Include="..\..\src\Iris.Lab\Iris.Lab.csproj" />
+    <ProjectReference Include="..\..\src\Iris.Cli\Iris.Cli.csproj" />
     <None Include="testdata\**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

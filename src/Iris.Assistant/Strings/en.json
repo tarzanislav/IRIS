@@ -23,7 +23,7 @@
  "translate.best": "Best",
  "translate.counts": "{0} sentences · {1} characters",
  "translate.time": "{0} · {1} s",
- "translate.pivot": "through English",
+ "translate.pivot": "through another language",
  "translate.noPack": "No language pack is installed for this direction.",
  "translate.installPack": "Install pack",
  "legend.glossary": "name from the glossary",

@@ -103,6 +103,13 @@ public static class MarianTests
         Assert.True(withSpecial.Count(id => id == 0) == 2 && withSpecial[^2] == pad, $"special tokens stay whole: {string.Join(' ', withSpecial)}");
         Assert.Equal(vocabulary[">>slk<<"], tokenizer.Encode(">>slk<< film")[0], "language code");
         Assert.Equal(1, tokenizer.Encode(">>xx<< film")[0], "unknown language code");
+
+        // a multilingual model: the label of its target language comes first, as ">>slk<< text" does in the reference
+        var labelled = new MarianTokenizer(spm, spm, vocabulary, specials, 1, 0, targetToken: ">>slk<<");
+        Assert.Sequence(tokenizer.Encode(">>slk<< film"), labelled.Encode("film"), "the label is put before the text");
+        Assert.Sequence(tokenizer.Encode(">>slk<< film"), labelled.Encode(">>slk<< film"), "a text with its own label keeps it, not twice");
+        Assert.Sequence([vocabulary[">>slk<<"], 0], labelled.Encode(""), "even an empty text gets the label");
+        Assert.Throws<FormatException>(() => new MarianTokenizer(spm, spm, vocabulary, specials, 1, 0, targetToken: ">>ces<<"), "a label the model does not know");
         Assert.Sequence([0], tokenizer.Encode(""), "empty text");
         Assert.Equal("film", tokenizer.Decode([1, .. tokenizer.Encode("film"), pad]), "special tokens are left out of text");
     }
