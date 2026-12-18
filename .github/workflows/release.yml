@@ -243,8 +243,8 @@ jobs:
             echo "IRIS $VERSION"
             echo
             echo "Code: IRIS (Iris.Core.dll, iris.exe, iris, iris-app.exe) – Apache-2.0, see LICENSE. Built from commit $GITHUB_SHA."
-            echo "The command line (iris-$VERSION-<system>: one native file, NativeAOT) contains the .NET runtime compiled"
-            echo "ahead of time; the application for Windows contains the .NET runtime and WPF (MIT, Microsoft)."
+            echo "The command line (iris-$VERSION-<system>, one native file, NativeAOT) also contains the .NET runtime compiled"
+            echo "ahead of time, the application for Windows the .NET runtime and WPF – both MIT, Microsoft."
             echo
             echo "Language packs: opus-mt-<pair>-int8.iris – weights of Helsinki-NLP/opus-mt-<pair> (OPUS-MT, Language"
             echo "Technology Research Group at the University of Helsinki), licence Apache-2.0, converted to the IRIS format and"
