@@ -1,6 +1,7 @@
 name: Release
 
-# A release of IRIS: the core library, the command line and the application for Windows and the int8 language packs
+# A release of IRIS: the core library, the command line as one native file for Windows, Linux and macOS (x64 and
+# arm64), the application for Windows and the int8 language packs
 # (en→sk, en→cs, sk→en, cs→en) with their catalog packs.json, the signed programs of the classroom learning (server,
 # computers, console), licences and SHA-256 sums. Started by hand (Actions → Release → Run workflow) and run only after the owner approves it in the
 # environment "release". Only a commit of main whose CI passed every gate (F1 reference, F2 quality and speed) is released.
@@ -31,8 +32,64 @@ env:
   PIP_DISABLE_PIP_VERSION_CHECK: '1'
 
 jobs:
+  # the command line as one native file (NativeAOT) for every system, each built and tried on a runner of its own
+  # system and architecture as in CI (tools/ci/native.sh); the release job below packs them
+  native:
+    name: Native file for the release (${{ matrix.rid }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-2025
+          - rid: linux-x64
+            os: ubuntu-24.04
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+          - rid: osx-arm64
+            os: macos-15
+          - rid: osx-x64
+            os: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: .NET 10 SDK (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (dotnet --list-sdks 2>$null | Select-String '^10\.')) {
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $env:RUNNER_TEMP/dotnet-install.ps1
+            & $env:RUNNER_TEMP/dotnet-install.ps1 -Channel 10.0 -InstallDir "$env:ProgramFiles/dotnet"
+          }
+          dotnet --list-sdks
+      - name: .NET 10 SDK
+        if: runner.os != 'Windows'
+        run: |
+          if ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then
+            curl -sSfL https://dot.net/v1/dotnet-install.sh -o "$RUNNER_TEMP/dotnet-install.sh"
+            bash "$RUNNER_TEMP/dotnet-install.sh" --channel 10.0 --install-dir "$HOME/.dotnet"
+            echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+            echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+            export PATH="$HOME/.dotnet:$PATH"
+          fi
+          dotnet --list-sdks
+      - name: One native file, built and tried
+        run: bash tools/ci/native.sh ${{ matrix.rid }} out/native
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iris-native-${{ matrix.rid }}
+          path: out/native/
+          retention-days: 3
+
   release:
     name: Release
+    needs: native
     runs-on: ubuntu-24.04
     environment: release
     timeout-minutes: 60
@@ -52,11 +109,12 @@ jobs:
           grep -q "<Version>$VERSION</Version>" Directory.Build.props || { echo "::error::Directory.Build.props does not have version $VERSION"; exit 1; }
           [ -f "docs/releases/v$VERSION.md" ] || { echo "::error::docs/releases/v$VERSION.md is missing"; exit 1; }
           if gh release view "v$VERSION" >/dev/null 2>&1; then echo "::error::release v$VERSION exists"; exit 1; fi
-          checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --jq '.check_runs[] | select(.conclusion != "skipped") | "\(.name)=\(.conclusion)"')
+          checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion != "skipped") | "\(.name)=\(.conclusion)"')
           echo "$checks"
           for gate in "Build and tests (Linux)" "Reference (transformers)" "Quality and speed (F2)" \
             "Windows (build, tests, publish, hardware script)" "Language pair en-cs" "Language pair sk-en" "Language pair cs-en" \
-            "Learning (F3)"; do
+            "Learning (F3)" "Native build (win-x64)" "Native build (linux-x64)" "Native build (linux-arm64)" \
+            "Native build (osx-arm64)" "Native build (osx-x64)"; do
             echo "$checks" | grep -qx "$gate=success" || { echo "::error::CI gate '$gate' has not passed on $GITHUB_SHA"; exit 1; }
           done
       - name: .NET 10 SDK
@@ -67,13 +125,27 @@ jobs:
         run: |
           dotnet build Iris.slnx -c Release
           dotnet run --project tests/Iris.Tests -c Release --no-build
-      - name: Library and command line for Windows
+      # the native files of the jobs above: iris.exe in a zip for Windows, iris (executable) in a tar.gz elsewhere
+      - name: Library and the command line (native files for Windows, Linux and macOS)
         run: |
-          mkdir -p out/assets out/cli
+          set -e
+          mkdir -p out/assets out/native
           cp src/Iris.Core/bin/Release/net10.0/Iris.Core.dll out/assets/
-          dotnet publish src/Iris.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o out/cli
-          cp LICENSE out/cli/
-          (cd out/cli && zip -q -r "../assets/iris-$VERSION-win-x64.zip" .)
+          gh run download "$GITHUB_RUN_ID" -p 'iris-native-*' -D out/native
+          for rid in win-x64 linux-x64 linux-arm64 osx-arm64 osx-x64; do
+            dir="out/native/iris-native-$rid"
+            cp LICENSE "$dir/"
+            if [ "$rid" = win-x64 ]; then
+              [ -f "$dir/iris.exe" ] || { echo "::error::no iris.exe for $rid"; exit 1; }
+              (cd "$dir" && zip -q "../../assets/iris-$VERSION-$rid.zip" iris.exe LICENSE)
+            else
+              [ -f "$dir/iris" ] || { echo "::error::no iris for $rid"; exit 1; }
+              chmod 755 "$dir/iris"
+              chmod 644 "$dir/LICENSE"
+              tar -czf "out/assets/iris-$VERSION-$rid.tar.gz" --owner=0 --group=0 -C "$dir" iris LICENSE
+            fi
+          done
+          ls -la out/assets
       - name: Language packs – download (licence checked), convert, int8, catalog
         run: |
           iris="dotnet src/Iris.Cli/bin/Release/net10.0/iris.dll"
@@ -170,8 +242,9 @@ jobs:
           {
             echo "IRIS $VERSION"
             echo
-            echo "Code: IRIS (Iris.Core.dll, iris.exe, iris-app.exe) – Apache-2.0, see LICENSE. Built from commit $GITHUB_SHA."
-            echo "The command line and the application for Windows also contain the .NET runtime and WPF (MIT, Microsoft)."
+            echo "Code: IRIS (Iris.Core.dll, iris.exe, iris, iris-app.exe) – Apache-2.0, see LICENSE. Built from commit $GITHUB_SHA."
+            echo "The command line (iris-$VERSION-<system>: one native file, NativeAOT) contains the .NET runtime compiled"
+            echo "ahead of time; the application for Windows contains the .NET runtime and WPF (MIT, Microsoft)."
             echo
             echo "Language packs: opus-mt-<pair>-int8.iris – weights of Helsinki-NLP/opus-mt-<pair> (OPUS-MT, Language"
             echo "Technology Research Group at the University of Helsinki), licence Apache-2.0, converted to the IRIS format and"
