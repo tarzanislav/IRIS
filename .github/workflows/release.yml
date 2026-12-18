@@ -1,7 +1,7 @@
 name: Release
 
 # A release of IRIS: the core library, the command line and the application for Windows and the int8 language packs
-# (en→sk, en→cs, sk→en, cs→en) with their catalog packs.json, the signed programs of the classroom learning (server,
+# (PACKS: ids of tools/reference/models.json – en→sk, en→cs, sk→en, cs→en, ru→cs, ru→en, cs→sk) with their catalog packs.json, the signed programs of the classroom learning (server,
 # computers, console), licences and SHA-256 sums. Started by hand (Actions → Release → Run workflow) and run only after the owner approves it in the
 # environment "release". Only a commit of main whose CI passed every gate (F1 reference, F2 quality and speed) is released.
 
@@ -42,7 +42,8 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       GH_TOKEN: ${{ github.token }}
-      PAIRS: en-sk en-cs sk-en cs-en
+      # ids of tools/reference/models.json (one pack per direction)
+      PACKS: en-sk en-cs sk-en cs-en ru-cs ru-en cs-sk-bidi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Checks – main, version, notes, gates of this commit
@@ -54,9 +55,12 @@ jobs:
           if gh release view "v$VERSION" >/dev/null 2>&1; then echo "::error::release v$VERSION exists"; exit 1; fi
           checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs" --jq '.check_runs[] | select(.conclusion != "skipped") | "\(.name)=\(.conclusion)"')
           echo "$checks"
-          for gate in "Build and tests (Linux)" "Reference (transformers)" "Quality and speed (F2)" \
-            "Windows (build, tests, publish, hardware script)" "Language pair en-cs" "Language pair sk-en" "Language pair cs-en" \
-            "Learning (F3)"; do
+          python3 -I tools/reference/models.py check --release $PACKS
+          gates=("Build and tests (Linux)" "Reference (transformers)" "Quality and speed (F2)"
+            "Windows (build, tests, publish, hardware script)" "Learning (F3)")
+          # every pack but en-sk (checked by the reference and F2) has its own job "Language pair <id>"
+          for id in $PACKS; do [ "$id" = en-sk ] || gates+=("Language pair $id"); done
+          for gate in "${gates[@]}"; do
             echo "$checks" | grep -qx "$gate=success" || { echo "::error::CI gate '$gate' has not passed on $GITHUB_SHA"; exit 1; }
           done
       - name: .NET 10 SDK
@@ -78,18 +82,26 @@ jobs:
         run: |
           iris="dotnet src/Iris.Cli/bin/Release/net10.0/iris.dll"
           : > /tmp/model-info.txt
-          for pair in $PAIRS; do
-            bash tools/reference/prepare-opus.sh /tmp "$pair"
-            file="out/assets/opus-mt-$pair-int8.iris"
-            $iris quantize "/tmp/opus-$pair.iris" "$file"
-            $iris info "$file" | sed "s/^/$pair /" | tee -a /tmp/model-info.txt
-            rm -rf "/tmp/opus-$pair" "/tmp/opus-$pair.iris"
-            case "$pair" in en-*) text="The premiere is tonight." ;; *) text="Premiéra je dnes večer." ;; esac
+          for id in $PACKS; do
+            bash tools/reference/prepare-opus.sh /tmp "$id"
+            file="out/assets/$(python3 -I tools/reference/models.py field "$id" file)"
+            pair=$(python3 -I tools/reference/models.py field "$id" pair)
+            $iris quantize "/tmp/opus-$id.iris" "$file"
+            $iris info "$file" | sed "s/^/$id /" | tee -a /tmp/model-info.txt
+            rm -rf "/tmp/opus-$id" "/tmp/opus-$id.iris"
+            case "$pair" in en-*) text="The premiere is tonight." ;; ru-*) text="Премьера сегодня вечером." ;; *) text="Premiéra je dnes večer." ;; esac
             sample=$($iris translate "$file" "$text")
-            echo "$pair: $text → $sample"
-            [[ "${sample,,}" == *premi* ]] || { echo "::error::the $pair model does not translate as expected: $sample"; exit 1; }
+            echo "$id: $text → $sample"
+            [[ "${sample,,}" == *premi* ]] || { echo "::error::the $id model does not translate as expected: $sample"; exit 1; }
+            # a multilingual model must get its target label from the core (the first source id)
+            label=$(python3 -I tools/reference/models.py field "$id" target_token)
+            if [ -n "$label" ]; then
+              expected=$(python3 -I tools/reference/models.py header "$file" | python3 -c 'import json, sys; c = json.load(sys.stdin)["config"]; print(c["special_tokens"][c["target_token"]])')
+              first=$($iris translate "$file" --ids --greedy "$text" 2>&1 >/dev/null | grep -oP '^  source: \K[0-9]+')
+              [ "$first" = "$expected" ] || { echo "::error::the core does not put the label $label ($expected) first for $id: $first"; exit 1; }
+            fi
           done
-          bash tools/ci/packs.sh out/assets $PAIRS | tee out/assets/packs.json
+          bash tools/ci/packs.sh out/assets $PACKS | tee out/assets/packs.json
       - name: OCR model (from the OCR learning run), checked against its PyTorch reference
         if: inputs.ocr_run != ''
         run: |
@@ -113,7 +125,7 @@ jobs:
           source="IRIS OCR, learning run ${{ inputs.ocr_run }}, $cer"
           echo "OCR_SOURCE=$source" >> "$GITHUB_ENV"
           echo "::notice title=OCR model::$cer"
-          OCR_FILE=iris-ocr.iris OCR_SOURCE="$source" bash tools/ci/packs.sh out/assets $PAIRS | tee out/assets/packs.json
+          OCR_FILE=iris-ocr.iris OCR_SOURCE="$source" bash tools/ci/packs.sh out/assets $PACKS | tee out/assets/packs.json
       - name: Application for Windows (with the catalog of this release)
         run: |
           cp out/assets/packs.json src/Iris.App/packs.json
@@ -173,13 +185,8 @@ jobs:
             echo "Code: IRIS (Iris.Core.dll, iris.exe, iris-app.exe) – Apache-2.0, see LICENSE. Built from commit $GITHUB_SHA."
             echo "The command line and the application for Windows also contain the .NET runtime and WPF (MIT, Microsoft)."
             echo
-            echo "Language packs: opus-mt-<pair>-int8.iris – weights of Helsinki-NLP/opus-mt-<pair> (OPUS-MT, Language"
-            echo "Technology Research Group at the University of Helsinki), licence Apache-2.0, converted to the IRIS format and"
-            echo "quantized to int8 (one scale per row) by tools/reference/marian_reference.py and iris quantize."
-            for pair in $PAIRS; do
-              variable=$(echo "OPUS_MT_${pair}_REVISION" | tr 'a-z-' 'A-Z_')
-              echo "  $pair: https://huggingface.co/Helsinki-NLP/opus-mt-$pair revision ${!variable}"
-            done
+            python3 -I tools/reference/models.py notice out/assets $PACKS
+            echo
             echo "Provenance inside the files:"
             grep ' provenance:' /tmp/model-info.txt
             if [ -f out/assets/iris-ocr.iris ]; then

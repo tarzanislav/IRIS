@@ -1,0 +1,47 @@
+{
+  "comment": [
+    "The one place of the translation models IRIS uses: each with its direction (pair), Hugging Face repository, pinned",
+    "revision (a 40-hex commit), target-language label (for multilingual models; the IRIS core puts it first in every",
+    "source) and the name of its int8 file in a release (ending in -<source>-<target>-int8.iris, which is how IRIS",
+    "recognises the direction). file null = a helper used only in CI (e.g. to make test sentences in another language).",
+    "family = the authors and the works to cite (CC BY 4.0 requires attribution). Read by prepare-opus.sh, pair.sh,",
+    "chain.sh, tools/ci/packs.sh and the release (NOTICE.txt) through models.py. Licences allowed on download:",
+    "Apache-2.0, CC BY 4.0, MIT (marian_reference.py LICENSES)."
+  ],
+  "families": {
+    "opus-mt": {
+      "name": "OPUS-MT",
+      "authors": "Jörg Tiedemann and the Language Technology Research Group at the University of Helsinki (Helsinki-NLP)",
+      "cite": [
+        "Jörg Tiedemann and Santhosh Thottingal. 2020. OPUS-MT – Building open translation services for the World. In Proceedings of the 22nd Annual Conference of the European Association for Machine Translation (EAMT), Lisbon, Portugal, pages 479–480."
+      ]
+    },
+    "opus-mt-tc": {
+      "name": "OPUS-MT (Tatoeba Challenge models)",
+      "authors": "Jörg Tiedemann and the Language Technology Research Group at the University of Helsinki (Helsinki-NLP)",
+      "cite": [
+        "Jörg Tiedemann, Mikko Aulamo, Daria Bakshandaeva, Michele Boggia, Stig-Arne Grönroos, Tommi Nieminen, Alessandro Raganato, Yves Scherrer, Raúl Vázquez and Sami Virpioja. 2023. Democratizing neural machine translation with OPUS-MT. Language Resources and Evaluation, 58:713–755.",
+        "Jörg Tiedemann and Santhosh Thottingal. 2020. OPUS-MT – Building open translation services for the World. In Proceedings of the 22nd Annual Conference of the European Association for Machine Translation (EAMT), Lisbon, Portugal, pages 479–480.",
+        "Jörg Tiedemann. 2020. The Tatoeba Translation Challenge – Realistic Data Sets for Low Resource and Multilingual MT. In Proceedings of the Fifth Conference on Machine Translation, pages 1174–1182, Online."
+      ]
+    },
+    "multislav": {
+      "name": "MultiSlav",
+      "authors": "Machine Learning Research at Allegro.com (Artur Kot, Mikołaj Koszowski, Wojciech Chojnowski, Mieszko Rutkowski) and Laniqo.com (Artur Nowakowski, Kamil Guttmann, Mikołaj Pokrywka)",
+      "cite": [
+        "Artur Kot, Mikołaj Koszowski, Wojciech Chojnowski, Mieszko Rutkowski, Artur Nowakowski, Kamil Guttmann and Mikołaj Pokrywka. 2025. MultiSlav: Using Cross-Lingual Knowledge Transfer to Combat the Curse of Multilinguality. arXiv:2502.14509."
+      ]
+    }
+  },
+  "models": {
+    "en-sk": {"pair": "en-sk", "repo": "Helsinki-NLP/opus-mt-en-sk", "revision": "04d19ccd4566720bceeff93623d5cf93be659816", "target_token": null, "file": "opus-mt-en-sk-int8.iris", "family": "opus-mt"},
+    "en-cs": {"pair": "en-cs", "repo": "Helsinki-NLP/opus-mt-en-cs", "revision": "2820c6a540ddc2b7c4ea4c95c39b3150bd3ac27e", "target_token": null, "file": "opus-mt-en-cs-int8.iris", "family": "opus-mt"},
+    "sk-en": {"pair": "sk-en", "repo": "Helsinki-NLP/opus-mt-sk-en", "revision": "dd1de0d53e787147ac621680946dd55966049354", "target_token": null, "file": "opus-mt-sk-en-int8.iris", "family": "opus-mt"},
+    "cs-en": {"pair": "cs-en", "repo": "Helsinki-NLP/opus-mt-cs-en", "revision": "577d2053d249b476aefec9524a37ec945ccbd331", "target_token": null, "file": "opus-mt-cs-en-int8.iris", "family": "opus-mt"},
+    "ru-cs": {"pair": "ru-cs", "repo": "Helsinki-NLP/opus-mt-tc-big-zle-zlw", "revision": "main", "target_token": ">>ces<<", "file": "opus-mt-tc-big-zle-zlw-ru-cs-int8.iris", "family": "opus-mt-tc"},
+    "ru-en": {"pair": "ru-en", "repo": "Helsinki-NLP/opus-mt-tc-big-zle-en", "revision": "main", "target_token": null, "file": "opus-mt-tc-big-zle-en-ru-en-int8.iris", "family": "opus-mt-tc"},
+    "cs-sk-bidi": {"pair": "cs-sk", "repo": "allegro/BiDi-ces-slk", "revision": "5589b9319b612f1875fd82a18d4474e1def186e4", "target_token": ">>slk<<", "file": "multislav-bidi-ces-slk-cs-sk-int8.iris", "family": "multislav"},
+    "cs-sk-5lang": {"pair": "cs-sk", "repo": "allegro/multislav-5lang", "revision": "main", "target_token": ">>slk<<", "file": "multislav-5lang-cs-sk-int8.iris", "family": "multislav"},
+    "en-ru": {"pair": "en-ru", "repo": "Helsinki-NLP/opus-mt-en-ru", "revision": "main", "target_token": null, "file": null, "family": "opus-mt"}
+  }
+}

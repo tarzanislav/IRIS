@@ -1,15 +1,11 @@
 #!/usr/bin/env bash
-# CI only: the Python tools of the reference (pinned versions) and, with a directory, an OPUS-MT model at its pinned
-# revision (licence checked on download) converted to the IRIS format: <dir>/opus-<pair>.iris. The one place of the
-# model revisions; the revision is also put into GITHUB_ENV for later steps (release notice).
-# Usage: tools/reference/prepare-opus.sh [dir [pair]]   (pair: en-sk – the default –, en-cs, sk-en, cs-en)
+# CI only: the Python tools of the reference (pinned versions) and, with a directory, a translation model of
+# tools/reference/models.json (the one place of the models and their revisions) downloaded at its pinned revision
+# (licence checked on download) and converted to the IRIS format: <dir>/opus-<id>/ and <dir>/opus-<id>.iris (the
+# name kept from the first OPUS-MT models, also for the others). A multilingual model gets its target label and pair
+# into the config of the .iris file.
+# Usage: tools/reference/prepare-opus.sh [dir [id [all|download|convert]]]   (id: en-sk – the default –, en-cs, ru-cs, …)
 set -euo pipefail
-declare -A REVISIONS=(
-  [en-sk]=04d19ccd4566720bceeff93623d5cf93be659816
-  [en-cs]=2820c6a540ddc2b7c4ea4c95c39b3150bd3ac27e
-  [sk-en]=dd1de0d53e787147ac621680946dd55966049354
-  [cs-en]=577d2053d249b476aefec9524a37ec945ccbd331
-)
 here=$(cd "$(dirname "$0")" && pwd)
 venv=${IRIS_VENV:-/tmp/venv}
 py=$venv/bin/python
@@ -26,11 +22,22 @@ fi
 
 [ $# -ge 1 ] || exit 0
 dir=$1
-pair=${2:-en-sk}
-revision=${REVISIONS[$pair]:-}
-[ -n "$revision" ] || { echo "::error::no OPUS-MT model is set up for $pair"; exit 1; }
+id=${2:-en-sk}
+step=${3:-all}
+field() { python3 -I "$here/models.py" field "$id" "$1"; }
+repo=$(field repo)
+revision=$(field revision)
+target=$(field target_token)
+pair=$(field pair)
 mkdir -p "$dir"
-"$py" "$here/marian_reference.py" download "Helsinki-NLP/opus-mt-$pair" "$dir/opus-$pair" --revision "$revision"
-"$py" "$here/marian_reference.py" convert "$dir/opus-$pair" "$dir/opus-$pair.iris"
-name=$(echo "OPUS_MT_${pair}_REVISION" | tr 'a-z-' 'A-Z_')
-echo "$name=$revision" >> "${GITHUB_ENV:-/dev/null}"
+model=$dir/opus-$id
+if [ "$step" != convert ]; then
+  # once per directory: a model already downloaded at the pinned revision is not downloaded again
+  if ! grep -qs "\"revision\": \"$revision\"" "$model/iris-source.json"; then
+    rm -rf "$model"
+    "$py" "$here/marian_reference.py" download "$repo" "$model" --revision "$revision"
+  fi
+fi
+if [ "$step" != download ]; then
+  "$py" "$here/marian_reference.py" convert "$model" "$model.iris" --pair "$pair" ${target:+--target-token "$target"}
+fi
