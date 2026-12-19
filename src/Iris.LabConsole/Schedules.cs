@@ -21,14 +21,18 @@ internal static class ScheduleText
 
     public static string Clock(DateTime time) => time.ToString("H:mm", CultureInfo.InvariantCulture);
 
-    public static string Date(DateTime time, DateTime now) => time.Year == now.Year ? $"{time.Day}. {time.Month}." : $"{time.Day}. {time.Month}. {time.Year}";
+    /// <summary>"21. 12." – with the year only when it is far (more than half a year away).</summary>
+    public static string Date(DateTime time, DateTime now) =>
+        Math.Abs((time - now).TotalDays) <= 180 ? $"{time.Day}. {time.Month}." : $"{time.Day}. {time.Month}. {time.Year}";
 
-    /// <summary>"15:00" today, "zajtra 6:00", "pi 15:00" within the week, "7. 1. 6:00" later (relative to <paramref name="now"/>).</summary>
+    /// <summary>
+    /// "15:00" today, "zajtra 6:00", "21. 12. 15:00" later (relative to <paramref name="now"/>) – it reads well after
+    /// "od", "do", "začne" and "končí" alike.
+    /// </summary>
     public static string When(DateTime time, DateTime now, bool relative = true) => (time.Date - now.Date).Days switch
     {
         0 => Clock(time),
         1 when relative => $"zajtra {Clock(time)}",
-        > 1 and < 7 when relative => $"{Short[WeeklySchedule.DayOf(time)]} {Clock(time)}",
         _ => $"{Date(time, now)} {Clock(time)}",
     };
 
@@ -52,7 +56,7 @@ internal static class ScheduleText
             if (plan["after"] is JsonObject after)
             {
                 var next = Time(after["next"]);
-                text += $", potom {Ui.String(after["name"])} – " + (Ui.Bool(after["open"]) == true
+                text += $", potom {Name(after)} – " + (Ui.Bool(after["open"]) == true
                     ? next is { } n ? $"učí sa do {When(n, until, relative: false)}" : "učí sa stále"
                     : next is { } m ? $"najbližšie od {When(m, until, relative: false)}" : "neučí sa");
             }
@@ -81,7 +85,7 @@ internal static class ScheduleText
         Ui.String(plan?["period_name"]) is { } period ? $"{period} ({Ui.String(plan?["name"])})" : Ui.String(plan?["name"]) ?? "–";
 
     // a time of a window as people write it: "6:00", "24:00"
-    private static string Short24(string? text) => text == "24:00" ? "24:00" : LabSchedules.ParseClock(text, allow24: false) is { } t ? Clock(t.ToDateTime(default)) : text ?? "?";
+    private static string Short24(string? text) => text == "24:00" ? "24:00" : LabSchedules.ParseClock(text, allow24: false) is { } t ? t.ToString("H:mm", CultureInfo.InvariantCulture) : text ?? "?";
 
     /// <summary>The windows of one day: "15:00–6:00, 18:00–20:00", "celý deň", "" (none).</summary>
     public static string Day(JsonNode? windows)

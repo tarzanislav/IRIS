@@ -115,8 +115,9 @@ public partial class App : Application
 
             // a server older than the schedules: the page says so
             window.SetTheme("light");
-            window.Data.Snapshot!.Remove("schedules");
-            window.Data.Snapshot["hub_version"] = "0.6.0";
+            var snapshot = window.Data.Snapshot!;
+            snapshot.Remove("schedules");
+            snapshot["hub_version"] = "0.6.0";
             window.Navigate("schedules");
             Picture(window, folder, "schedules-old");
             window.Close();
