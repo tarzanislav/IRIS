@@ -75,10 +75,12 @@ pravidlo pre port 47620.
 - **Zmena nastavení:** upravte `/etc/default/iris-hub` a spustite `sudo systemctl restart iris-hub`.
 - **Predvolené nastavenia:**
   - kolo trvá 10 minút;
-  - učí sa 15:00–6:00, cez víkendy celý deň;
+  - učí sa 15:00–6:00, cez víkendy celý deň (vstavaný rozvrh **Školský týždeň**; iné rozvrhy, obdobia a „Učiť hneď
+    do…“ sa nastavujú v konzole, pozri [Rozvrhy učenia](#rozvrhy-učenia-od-061));
   - počítače pracujú polovicu času na polovici jadier, v úspornom režime Windows (`--eco no` ho vypne);
   - port je 47620.
-- **Súbory:** model v `lab-model.iris`, čítačka pre IRIS v `iris-ocr.iris`, kolá v `rounds.jsonl`.
+- **Súbory:** model v `lab-model.iris`, čítačka pre IRIS v `iris-ocr.iris`, kolá v `rounds.jsonl`, rozvrhy a obdobia
+  v `schedules.json`.
 
 ### Server z konzoly (od 0.4.3)
 Stránka **Server** v konzole – všetko bez prihlásenia na server:
@@ -180,6 +182,46 @@ samy vrátia k svojim nastaveniam (kolo, ktoré beží, dobehne).
 Záťaž sa dá počas testu meniť (**Zmeniť záťaž** – koniec ostáva), **Ukončiť test** ho ukončí jemne: kolo, ktoré
 beží, počítače dokončia a jeho výsledok sa použije. Reštart servera test ukončí. Ochrana pred prehriatím (`hot`) platí aj počas testu.
 
+### Rozvrhy učenia (od 0.6.1)
+Stránka **Rozvrhy učenia** v konzole určuje, **kedy sa ktorý počítač učí**. Časy sú vždy časy servera (pri prechode
+na letný a zimný čas platia hodiny na stene: okno od 2:30 v noci, keď sa hodiny posúvajú dopredu, začne o 3:00; v hodine,
+ktorá sa na jeseň opakuje, sa okno neotvorí druhýkrát).
+
+- **Rozvrh** je týždeň s časmi učenia: pre každý deň niekoľko úsekov od–do (najviac 6). Úsek cez polnoc pokračuje do
+  rána ďalšieho dňa (`15:00–6:00`), `0:00–24:00` je celý deň.
+  - Vstavané a nedajú sa zmeniť ani odstrániť: **Školský týždeň** (po–pi 15:00–6:00, so–ne celý deň – presne ako
+    doteraz; ak má server v `--from`, `--until`, `--weekends` iné časy, Školský týždeň ich použije) a **Nonstop**.
+  - Vlastné rozvrhy (najviac 20 spolu so vstavanými): **Nový rozvrh** (začne ako kópia Školského týždňa), **Upraviť**
+    (aj premenovať), **Odstrániť**. Rozvrh, ktorý sa niekde používa, sa odstrániť nedá – konzola povie kde.
+- **Bežný rozvrh** platí, keď nebeží žiadne obdobie: pre **všetky počítače**, inak pre **skupinu** alebo pre **jeden
+  počítač** – užší vyhráva, ako pri nastaveniach učenia. Nonstop ako bežný rozvrh sa dá zvoliť, ale konzola sa najprv
+  opýta (počítače by sa učili aj cez vyučovanie) a odporučí radšej obdobie.
+- **Obdobie** (kalendár): od dátumu a času do dátumu a času platí iný rozvrh namiesto bežného – pre všetky počítače,
+  skupinu alebo vybrané počítače, s názvom. **Každé obdobie musí mať koniec** (najviac 120 dní); po ňom sa počítače
+  vrátia k bežnému rozvrhu samy. Naplánovať sa dá viac období dopredu (najviac 50, začiatok najneskôr o rok).
+  Ak sa prekrývajú, platí obdobie s užším cieľom (počítač, potom skupina, potom všetky), pri rovnakom cieli novšie.
+  Bežiace obdobie sa dá **Ukončiť teraz**, plánované **Zrušiť**; skončené ostanú týždeň v zozname (sivé), potom ich
+  server zmaže.
+- **Učiť hneď do…**: všetky počítače, skupina alebo vybrané sa začnú učiť hneď a do zvoleného času sa učia nonstop
+  (1 hodinu, 3 hodiny, do rána 6:00 alebo do iného času). Je to obdobie s rozvrhom Nonstop, ktoré začína teraz – v
+  zozname období sa dá ukončiť. Krátky **Testovací režim** so zvolenou záťažou ostáva, ako bol.
+- **Teraz:** hore na stránke je, čo platí pre všetky počítače a čo bude potom (napr. *Teraz: Vianoce (Nonstop) do
+  7. 1. 6:00, potom Školský týždeň – najbližšie od 15:00*), pre každú skupinu jej rozvrh, či sa práve učí a kedy
+  príde zmena, a zvlášť počítače s vlastným rozvrhom alebo obdobím. Rozvrh každého počítača je aj na jeho stránke.
+- **Budenie a vypínanie** idú podľa rozvrhu každého počítača: na začiatku jeho času učenia (okna alebo obdobia, aj pri
+  „Učiť hneď“) ho server zobudí, ak je vypnutý, a na konci vypne len tie, ktoré zobudil. Počas Nonstop zobudené počítače
+  ostanú zapnuté. Počítač mimo svojho rozvrhu čaká do svojej najbližšej zmeny, kolá idú ďalej s počítačmi, ktorých čas
+  práve je.
+
+**Príklad – Vianoce:** na karte **Obdobia** → *Nové obdobie*: názov `Vianoce`, rozvrh **Nonstop**, od `21. 12. 2026`
+`15:00` do `7. 1. 2027` `6:00`, pre **Všetky** → **Pridať obdobie**. Počítače server o 15:00 zobudí a cez celé
+sviatky sa učia; 7. 1. o 6:00 server vypne tie, ktoré zobudil, a od 15:00 platí zasa Školský týždeň.
+
+Server rozvrhy kontroluje (len pevné úkony, názvy do 40 znakov, platné časy, počty a dĺžky), ukladá ich do
+`/var/lib/iris-hub/schedules.json` a každú zmenu zapíše do svojho denníka s menom konzoly. Starší server rozvrhy
+nepozná – konzola to na stránke povie (*server je starší – aktualizujte ho*) a server sa učí podľa svojich časov.
+Staršie konzoly a počítače so serverom 0.6.1 fungujú ďalej (vidia čas učenia všetkých počítačov).
+
 ### Aktualizácie (podpísané)
 - **Server sa raz denne okolo poludnia pozrie na GitHub**, či vyšla nová verzia IRIS (`iris-hub-update.timer`).
 - **Inštaluje len programy podpísané kľúčom vydaní IRIS.** Súkromná časť kľúča je len tajomstvom vo vydávacom procese
@@ -242,6 +284,8 @@ Stránky:
 - **Grafy:** história za 6 h až týždeň.
 - **Kolá a učenie:** loss a chybovosť (CER).
 - **Sieť:** prehľadanie siete a budenie.
+- **Rozvrhy učenia:** čo platí teraz a potom, Učiť hneď do…, obdobia (prázdniny), bežný rozvrh všetkých, skupín a
+  počítačov, vlastné rozvrhy (od 0.6.1).
 - **Nastavenia:**
   - učenie pre všetky počítače a pre každú skupinu;
   - aktualizácie;
@@ -278,8 +322,10 @@ sudo /opt/iris-hub/iris-hub console-key remove notebook-skola
   alebo VPN školy. Port 47620 do internetu neotvárajte.
 
 ## Budenie a vypínanie
-- **Server o 15:00 zobudí počítače učebne, ktoré sú vypnuté** (Wake-on-LAN) a **o 6:00 ich zasa vypne**. Tie, ktoré
-  boli zapnuté, nechá tak.
+- **Server na začiatku času učenia zobudí počítače učebne, ktoré sú vypnuté** (Wake-on-LAN) a **na jeho konci ich zasa
+  vypne** – so Školským týždňom o 15:00 a o 6:00, inak podľa rozvrhu alebo obdobia každého počítača (od 0.6.1). Tie,
+  ktoré boli zapnuté, nechá tak; počas Nonstop zobudené ostanú zapnuté. Kto sa nezobudil, tomu to server skúša každých
+  5 minút pol hodiny a potom to zapíše do denníka.
 - **Na každom PC treba v BIOS/UEFI povoliť Wake-on-LAN** (napr. „Power On by PCI-E/LAN“) a vo Windows na sieťovej karte
   „Umožniť tomuto zariadeniu prebudiť počítač“. Rýchle spustenie Windows môže budenie z vypnutého stavu brániť.
 - Kartu (MAC) každého PC si server zapamätá, keď sa PC prvýkrát pripojí.
