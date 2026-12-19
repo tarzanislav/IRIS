@@ -592,7 +592,7 @@ public sealed class SchedulesPage : ConsolePage
         {
             var agent = data.Agent(computer);
             var label = agent is null ? computer : Ui.Name(agent);
-            panel.Children.Add(Choice($"Počítač {label}", agent is null ? "nie je v zozname" : $"skupina {Ui.String(agent["group"]) is { Length: > 0 } g ? g : "žiadna"}",
+            panel.Children.Add(Choice($"Počítač {label}", agent is null ? "nie je v zozname" : $"skupina {(Ui.String(agent["group"]) is { Length: > 0 } g ? g : "žiadna")}",
                 [(null, "ako jeho skupina"), .. list.Select(s => ((string?)s.Id, s.Text))], Ui.String(value), id => _ = SetNormal("computer", computer, id, $"počítač {label}")));
         }
 
