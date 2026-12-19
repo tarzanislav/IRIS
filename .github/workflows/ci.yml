@@ -126,7 +126,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/Iris.Tests -c Release --no-build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Command line as in a release (self-contained, one file)
+      - name: Command line as one file with the runtime (self-contained; the release has the native file)
         run: |
           dotnet publish src/Iris.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o out/cli
           $size = [math]::Round((Get-Item out/cli/iris.exe).Length / 1MB, 1)
@@ -222,6 +222,61 @@ jobs:
             $text = (Get-Content "tools/hardware/iris-hw-$name.txt" -Raw) -replace '%', '%25' -replace "`r?`n", '%0A'
             "::notice title=hardware $name::$text"
           }
+
+  # The command line as one native file (NativeAOT) for every system, each built on a runner of its own system and
+  # architecture (NativeAOT does not compile for another system) and tried there: usage, tokenizer, chrF, the vault
+  native:
+    name: Native build (${{ matrix.rid }})
+    runs-on: ${{ matrix.os }}
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-2025
+          - rid: linux-x64
+            os: ubuntu-24.04
+          - rid: linux-arm64
+            os: ubuntu-24.04-arm
+          - rid: osx-arm64
+            os: macos-15
+          - rid: osx-x64
+            os: macos-15-intel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: .NET 10 SDK (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (dotnet --list-sdks 2>$null | Select-String '^10\.')) {
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $env:RUNNER_TEMP/dotnet-install.ps1
+            & $env:RUNNER_TEMP/dotnet-install.ps1 -Channel 10.0 -InstallDir "$env:ProgramFiles/dotnet"
+          }
+          dotnet --list-sdks
+      - name: .NET 10 SDK
+        if: runner.os != 'Windows'
+        run: |
+          if ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then
+            curl -sSfL https://dot.net/v1/dotnet-install.sh -o "$RUNNER_TEMP/dotnet-install.sh"
+            bash "$RUNNER_TEMP/dotnet-install.sh" --channel 10.0 --install-dir "$HOME/.dotnet"
+            echo "$HOME/.dotnet" >> "$GITHUB_PATH"
+            echo "DOTNET_ROOT=$HOME/.dotnet" >> "$GITHUB_ENV"
+            export PATH="$HOME/.dotnet:$PATH"
+          fi
+          dotnet --list-sdks
+      - name: One native file, built and tried
+        run: bash tools/ci/native.sh ${{ matrix.rid }} out/native
+      # to try out (Actions → this run → Artifacts); a release comes only with the owner's consent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iris-${{ matrix.rid }}
+          path: out/native/
+          retention-days: 14
 
   # Further language pairs (EN→CS, SK→EN, CS→EN) checked as language packs: licence, reference, int8 quality on FLORES
   pairs:

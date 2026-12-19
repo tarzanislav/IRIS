@@ -4,6 +4,25 @@
     <AssemblyName>iris</AssemblyName>
     <RootNamespace>Iris.Cli</RootNamespace>
     <Description>iris – the command line of the IRIS translator.</Description>
+    <!-- the analyzers of trimming, one file and NativeAOT at every build, so the code stays ready for the native file -->
+    <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
+    <EnableSingleFileAnalyzer>true</EnableSingleFileAnalyzer>
+    <EnableAotAnalyzer>true</EnableAotAnalyzer>
+  </PropertyGroup>
+  <!-- One native file (NativeAOT), published on a computer of the same system:
+       dotnet publish src/Iris.Cli -c Release -r <win-x64|linux-x64|linux-arm64|osx-arm64|osx-x64> -p:PublishAot=true
+       The usual build, the tests and dotnet run stay as they are (the runtime and its JIT). -->
+  <PropertyGroup Condition="'$(PublishAot)' == 'true'">
+    <!-- speed before size (the name of .NET 8 and later; the older IlcOptimizationPreference is no longer read) -->
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <!-- a warning of trimming or AOT fails the native build -->
+    <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
+    <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
+    <!-- x64: x86-64-v2 (SSE4.2, POPCNT) – the file runs on the classroom computers without AVX (Pentium G2020).
+         The native compiler fixes the encoding of the whole file: AVX, AVX2 and FMA are used only when AVX is in
+         this baseline, so their paths of the core are not in the x64 file (the 128-bit paths are); the framework
+         build (iris.dll with dotnet) keeps choosing AVX2 + FMA at run time. ARM64 keeps its default (NEON). -->
+    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64-v2</IlcInstructionSet>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Iris.Core\Iris.Core.csproj" />
