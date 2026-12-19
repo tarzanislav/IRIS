@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, 'feat/**', 'fix/**']
+    branches: [main, 'feat/**', 'fix/**', 'packs/**']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -85,6 +85,14 @@ jobs:
           $py tools/reference/marian_reference.py convert /tmp/tiny /tmp/tiny.iris
           $py tools/reference/marian_reference.py reference /tmp/tiny /tmp/tiny.json --set tiny
           bash tools/reference/verify.sh /tmp/tiny.iris /tmp/tiny.json --min-greedy 1 --min-beam 1
+      # a multilingual model: the core puts the target label first, as transformers does with ">>slk<< text"
+      - name: Tiny random model with target labels – must match exactly
+        run: |
+          py=/tmp/venv/bin/python
+          $py tools/reference/marian_reference.py tiny /tmp/tiny-labels --labels
+          $py tools/reference/marian_reference.py convert /tmp/tiny-labels /tmp/tiny-labels.iris --target-token '>>slk<<' --pair en-sk
+          $py tools/reference/marian_reference.py reference /tmp/tiny-labels /tmp/tiny-labels.json --set tiny --target-token '>>slk<<'
+          bash tools/reference/verify.sh /tmp/tiny-labels.iris /tmp/tiny-labels.json --min-greedy 1 --min-beam 1
       - name: OPUS-MT en-sk – download (licence checked) and convert
         run: |
           bash tools/reference/prepare-opus.sh /tmp
@@ -236,7 +244,11 @@ jobs:
         include:
           - rid: win-x64
             os: windows-2025
+          - rid: win-x64-compat
+            os: windows-2025
           - rid: linux-x64
+            os: ubuntu-24.04
+          - rid: linux-x64-compat
             os: ubuntu-24.04
           - rid: linux-arm64
             os: ubuntu-24.04-arm
@@ -278,16 +290,18 @@ jobs:
           path: out/native/
           retention-days: 14
 
-  # Further language pairs (EN→CS, SK→EN, CS→EN) checked as language packs: licence, reference, int8 quality on FLORES
+  # Further language packs (tools/reference/models.json) checked as language packs: licence, the quality of
+  # transformers, conversion, reference, int8 quality and speed on FLORES-200; on main, pull requests, by hand and on
+  # every push of a packs/** branch
   pairs:
     name: Language pair ${{ matrix.pair }}
     runs-on: ubuntu-24.04
-    if: github.event_name != 'push' || github.ref == 'refs/heads/main'
-    timeout-minutes: 60
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/packs/')
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        pair: [en-cs, sk-en, cs-en]
+        pair: [en-cs, sk-en, cs-en, ru-cs, ru-en, cs-sk-bidi]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: .NET 10 SDK
@@ -298,8 +312,32 @@ jobs:
         run: dotnet build src/Iris.Cli -c Release
       - name: Python tools of the reference
         run: bash tools/reference/prepare-opus.sh
-      - name: ${{ matrix.pair }} – download, reference, int8, FLORES-200
+      - name: ${{ matrix.pair }} – download, transformers on FLORES-200, conversion, reference, int8, IRIS on FLORES-200
         run: bash tools/reference/pair.sh ${{ matrix.pair }}
+
+  # Chains of packs as IRIS takes them without a direct pack (iris lines): ru→cs→sk of the release (the comparison of
+  # the cs→sk candidates and of the route cs→en→sk is in docs/releases/v0.6.0.md); FLORES-200 with transformers and IRIS int8
+  chains:
+    name: Language chain ${{ matrix.chain }}
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'push' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/packs/')
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        chain: ['ru-cs cs-sk-bidi']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: .NET 10 SDK
+        run: |
+          if ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then sudo apt-get update -q && sudo apt-get install -y -q dotnet-sdk-10.0; fi
+          dotnet --list-sdks
+      - name: Build
+        run: dotnet build src/Iris.Cli -c Release
+      - name: Python tools of the reference
+        run: bash tools/reference/prepare-opus.sh
+      - name: ${{ matrix.chain }} – FLORES-200 with transformers and IRIS (iris lines)
+        run: bash tools/reference/chain.sh ${{ matrix.chain }}
 
   # F2: int8, speed (no slower than the base commit; target title + introduction ≤ 1 s) and quality (chrF on FLORES-200 devtest, int8 not worse than float32)
   quality:

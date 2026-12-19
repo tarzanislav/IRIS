@@ -47,6 +47,23 @@ public static class LinesTests
         }
     }
 
+    [Test]
+    public static void VersionNamesTheVectorInstructions()
+    {
+        var home = Directory.CreateTempSubdirectory("iris-home-").FullName;
+        try
+        {
+            var (code, output, _) = Run(["version"], "", home);
+            Assert.Equal(0, code, "iris version works");
+            Assert.True(output.StartsWith("iris ", StringComparison.Ordinal) && output.Contains($"vectors {Iris.Numerics.VectorPath.Name};", StringComparison.Ordinal),
+                $"the version and the vector instructions: {output}");
+        }
+        finally
+        {
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
     // the command line program next to the tests (a project reference), run as another program would
     private static (int Code, string Output, string Error) Run(string[] arguments, string input, string home)
     {

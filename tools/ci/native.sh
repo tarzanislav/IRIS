@@ -2,13 +2,20 @@
 # CI and release: the command line as one native file (NativeAOT) for a runtime identifier, built on a computer of
 # that system (NativeAOT does not compile for another system), then tried: how to use it, the tokenizer, chrF of two
 # small invented files, and a vault of invented pairs made and opened with a password from the input (AES-256-GCM of
-# the system). The tried file is copied into the folder (iris.exe on Windows, iris elsewhere).
-# Usage: tools/ci/native.sh <win-x64|linux-x64|linux-arm64|osx-arm64|osx-x64> <folder>
+# the system), and the vector instructions the file uses (iris version): AVX2 + FMA in the x64 file, SSE in the
+# compatible x64 file for processors without AVX2 (win-x64-compat, linux-x64-compat), NEON on arm64. The tried file is
+# copied into the folder (iris.exe on Windows, iris elsewhere).
+# Usage: tools/ci/native.sh <win-x64|win-x64-compat|linux-x64|linux-x64-compat|linux-arm64|osx-arm64|osx-x64> <folder>
 set -euo pipefail
 rid=$1
 target=$2
 exe=iris
 case "$rid" in win-*) exe=iris.exe ;; esac
+runtime=${rid%-compat}
+compat=false
+expected='AVX2 + FMA'
+[ "$runtime" = "$rid" ] || { compat=true; expected='SSE (128-bit)'; }
+case "$runtime" in *-arm64) expected='NEON (128-bit)' ;; esac
 publish=out/native-publish-$rid
 work=out/native-smoke-$rid
 rm -rf "$publish" "$work"
@@ -18,7 +25,7 @@ fail() {
   exit 1
 }
 
-bash tools/ci/dotnet.sh publish src/Iris.Cli -c Release -r "$rid" -p:PublishAot=true -o "$publish"
+bash tools/ci/dotnet.sh publish src/Iris.Cli -c Release -r "$runtime" -p:PublishAot=true -p:IrisCompat=$compat -o "$publish"
 iris=$publish/$exe
 [ -f "$iris" ] || fail "the publish made no $exe"
 if command -v file > /dev/null; then file "$iris"; fi
@@ -28,6 +35,11 @@ status=0
 "$iris" > "$work/usage.txt" 2>&1 || status=$?
 [ "$status" -eq 2 ] || fail "iris without arguments ended with $status (2 expected)"
 grep -q 'iris translate' "$work/usage.txt" || fail "iris without arguments did not show how to use it"
+
+# the version and the vector instructions of this file (the runners have AVX2 and FMA)
+version=$("$iris" version | tr -d '\r')
+echo "$version"
+[[ $version == *"vectors $expected;"* ]] || fail "the file uses other vector instructions than $expected: $version"
 
 # the tokenizer (SentencePiece, NFKC)
 "$iris" tokenize tests/Iris.Tests/testdata/tokenizer/nfkc.model "The premiere is tonight."
@@ -65,4 +77,4 @@ rm -rf "$work"
 cp "$iris" "$target/$exe"
 bytes=$(wc -c < "$target/$exe" | tr -d ' ')
 size=$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1048576 }')
-echo "::notice title=iris ($rid)::one native file (NativeAOT), $size MB ($bytes bytes), built and tried on $(uname -sm): usage, tokenizer, chrF, vault (AES-256-GCM) made, opened, wrong password refused"
+echo "::notice title=iris ($rid)::one native file (NativeAOT), $size MB ($bytes bytes), built and tried on $(uname -sm): vectors $expected, usage, tokenizer, chrF, vault (AES-256-GCM) made, opened, wrong password refused"

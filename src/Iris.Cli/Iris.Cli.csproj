@@ -11,6 +11,7 @@
   </PropertyGroup>
   <!-- One native file (NativeAOT), published on a computer of the same system:
        dotnet publish src/Iris.Cli -c Release -r <win-x64|linux-x64|linux-arm64|osx-arm64|osx-x64> -p:PublishAot=true
+       (and -p:IrisCompat=true for the compatible x64 file without AVX2)
        The usual build, the tests and dotnet run stay as they are (the runtime and its JIT). -->
   <PropertyGroup Condition="'$(PublishAot)' == 'true'">
     <!-- speed before size (the name of .NET 8 and later; the older IlcOptimizationPreference is no longer read) -->
@@ -18,11 +19,13 @@
     <!-- a warning of trimming or AOT fails the native build -->
     <IlcTreatWarningsAsErrors>true</IlcTreatWarningsAsErrors>
     <ILLinkTreatWarningsAsErrors>true</ILLinkTreatWarningsAsErrors>
-    <!-- x64: x86-64-v2 (SSE4.2, POPCNT) – the file runs on the classroom computers without AVX (Pentium G2020).
-         The native compiler fixes the encoding of the whole file: AVX, AVX2 and FMA are used only when AVX is in
-         this baseline, so their paths of the core are not in the x64 file (the 128-bit paths are); the framework
-         build (iris.dll with dotnet) keeps choosing AVX2 + FMA at run time. ARM64 keeps its default (NEON). -->
-    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64'))">x86-64-v2</IlcInstructionSet>
+    <!-- x64: x86-64-v3 (AVX2, FMA) – the native compiler fixes the instructions of the whole file, so the AVX2 + FMA
+         paths of the core are in the file only when they are in its baseline (with x86-64-v2 the same translation took
+         2.8 times as long). Processors without AVX2 (older than about 2013, or Pentium and Celeron) take the
+         compatible file: -p:IrisCompat=true gives x86-64-v2 (SSE4.2, the 128-bit paths). The framework build (iris.dll
+         with dotnet) keeps choosing at run time. ARM64 keeps its default (NEON). iris version names the path used. -->
+    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64')) And '$(IrisCompat)' != 'true'">x86-64-v3</IlcInstructionSet>
+    <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64')) And '$(IrisCompat)' == 'true'">x86-64-v2</IlcInstructionSet>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Iris.Core\Iris.Core.csproj" />

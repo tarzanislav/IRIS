@@ -48,3 +48,26 @@ Po každej položke jeden riadok JSON: `{"done": 1, "total": 2}`.
 `format` sa zvýši, len keď sa tvar JSON zmení nekompatibilne.
 
 Pozn.: `iris lines <obrázok>` bez `--models` ostáva pôvodný príkaz – riadky textu na obrázku (OCR).
+
+## Súbory z vydania 0.6.0
+Program: `iris-0.6.0-<systém>` (jeden súbor, netreba .NET) – `win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64`,
+`osx-x64`; pre x64 procesory bez AVX2 `win-x64-compat` / `linux-x64-compat` (pomalšie). `iris version` vypíše
+verziu a použité vektorové inštrukcie. Modely (int8) do jedného priečinka `--models`, SHA-256 v `SHA256SUMS.txt`:
+
+| Smer | Súbor | Veľkosť | chrF2 FLORES-200 devtest |
+|---|---|---|---|
+| RU→CS | `opus-mt-tc-big-zle-zlw-ru-cs-int8.iris` | 235 MB | 50,94 |
+| RU→EN | `opus-mt-tc-big-zle-en-ru-en-int8.iris` | 234 MB | 62,57 |
+| CS→SK | `multislav-bidi-ces-slk-cs-sk-int8.iris` | 204 MB | 57,38 |
+| RU→SK | RU→CS + CS→SK (cez češtinu) | – | 51,89 |
+
+Rýchlosť na serveri GitHubu (vety FLORES, priemerne ~25 slov; na bežnom PC s AVX2 podobne alebo rýchlejšie):
+
+| Smer | lúč modelu | `--greedy` |
+|---|---|---|
+| RU→CS | 0,79 s/veta (chrF2 50,94) | 0,37 s/veta (50,19) |
+| CS→SK | 0,96 s/veta (57,38) | 0,32 s/veta (57,48) |
+| RU→SK | 1,72 s/veta (51,89) | 0,65 s/veta (51,05) |
+| RU→EN | 0,54 s/veta (62,57) | 0,21 s/veta (62,45) |
+
+`--greedy` je asi 2,5× rýchlejší a horší len o necelý bod chrF – vhodný na veľké množstvá textu.

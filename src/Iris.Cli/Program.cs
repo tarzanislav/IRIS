@@ -15,6 +15,7 @@ try
 {
     return args switch
     {
+        ["version"] => Version(),
         ["tokenize", var model, .. var words] when words.Length > 0 => Tokenize(model, string.Join(' ', words)),
         ["info", var model] => Info(model),
         ["translate", var model, .. var rest] => Translate(model,
@@ -92,7 +93,7 @@ static Translator Load(string modelPath, bool int8, TextWriter log, string? adap
     }
 
     log.WriteLine($"model loaded in {watch.Elapsed.TotalSeconds:0.00} s{(translator.Model.IsInt8 ? " (int8)" : "")}{learned}; " +
-                  $"{Environment.ProcessorCount} processors");
+                  $"{Environment.ProcessorCount} processors, vectors {Iris.Numerics.VectorPath.Name}");
     return translator;
 }
 
@@ -820,6 +821,19 @@ static int CheckOcrTraining(string folder, Options options)
     return failures == 0 ? 0 : 1;
 }
 
+// the version, the vector instructions of this file on this processor and the processors (programs that call iris,
+// and the native builds in CI, read it)
+static int Version()
+{
+    var version = typeof(Iris.Numerics.VectorPath).Assembly
+        .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
+        .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "?";
+    var plus = version.IndexOf('+');
+    Console.WriteLine($"iris {(plus < 0 ? version : version[..plus])}; vectors {Iris.Numerics.VectorPath.Name}; " +
+                      $"{Environment.ProcessorCount} processors; {System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}");
+    return 0;
+}
+
 static int Usage()
 {
     Console.Error.WriteLine("""
@@ -877,6 +891,7 @@ static int Usage()
                                                        the C# OCR learning against PyTorch (tools/ocr/reference_training.py)
         iris info <model.iris>                         what a model file holds
         iris tokenize <model.spm> <text>               pieces and ids of a SentencePiece model
+        iris version                                   the version, the vector instructions used here, the processors
         """);
     return 2;
 }
