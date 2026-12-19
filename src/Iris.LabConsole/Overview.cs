@@ -51,7 +51,7 @@ public sealed class OverviewPage : ConsolePage
             tests.LastOrDefault() is { } test ? $"chybovosť {Ui.Number(test["cer"], "0.00", " %")}" : "chybovosť zatiaľ nezmeraná",
             Sparkline([.. tests.Select(t => Ui.Value(t["cer"]))])));
         numbers.Children.Add(Number(Ui.Icons.Round, "Lilac", "LilacDeep", "Kolo", round is null ? "–" : $"{round["number"]}",
-            round is null ? (open ? "čaká na počítače" : "mimo času učenia") : $"{Left(round["deadline"])} · {round["done"]}/{round["taking_part"]} hotové"));
+            round is null ? (open || agents.Any(a => Ui.Bool(a["plan"]?["open"]) == true) ? "čaká na počítače" : "mimo času učenia") : $"{Left(round["deadline"])} · {round["done"]}/{round["taking_part"]} hotové"));
         _root.Children.Add(numbers);
 
         var tools = new DockPanel { Margin = new Thickness(8, 6, 8, 4), LastChildFill = false };
@@ -252,7 +252,7 @@ public sealed class OverviewPage : ConsolePage
                     // on, but its agent does not connect: something to fix (the service, the key, the network)
                     notes.Add(($"{shown} je zapnutý, ale IRIS sa nepripája – skontrolujte službu IRIS-Lab na ňom", "WarnSoft", "Warn", name));
                 }
-                else if (open && agent["settings"]?["learn"]?.GetValue<bool>() != false)
+                else if ((Ui.Bool(agent["plan"]?["open"]) ?? open) && agent["settings"]?["learn"]?.GetValue<bool>() != false)
                 {
                     notes.Add(($"{shown} je v čase učenia {(agent["on"]?.GetValue<bool>() == false ? "vypnutý" : "nepripojený")}", "SurfaceAlt", "TextMuted", name));
                 }

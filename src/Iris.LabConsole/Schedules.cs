@@ -294,6 +294,19 @@ public sealed class SchedulesPage : ConsolePage
         }
     }
 
+    /// <summary>The self-test: the page scrolled to the periods ("periods") or to its end ("end"), for a picture.</summary>
+    public void Reveal(string part)
+    {
+        if (part == "periods")
+        {
+            _periodsHost.BringIntoView();
+        }
+        else if (Content is ScrollViewer scroll)
+        {
+            scroll.ScrollToEnd();
+        }
+    }
+
     // a part with fields is built anew only while the mouse and the keyboard are elsewhere (or after a click in it)
     private void Host(Border host, Func<UIElement> build)
     {
@@ -501,10 +514,9 @@ public sealed class SchedulesPage : ConsolePage
                 "future" => Ui.Badge("plánované", "Sky", "SkyDeep"),
                 _ => Ui.Badge("skončilo", "SurfaceAlt", "TextMuted"),
             };
-            badge.Width = 96;
-            badge.Margin = new Thickness(0, 0, 12, 0);
-            DockPanel.SetDock(badge, Dock.Left);
-            line.Children.Add(badge);
+            var place = new Border { Width = 104, Child = badge, VerticalAlignment = VerticalAlignment.Center };
+            DockPanel.SetDock(place, Dock.Left);
+            line.Children.Add(place);
             var button = state switch
             {
                 "now" => Ui.Small("Ukončiť teraz", () => _ = Ask(ScheduleRequests.EndPeriod(id), "periods", $"Ukončiť obdobie „{name}“ teraz? Počítače sa vrátia k bežnému rozvrhu.", $"Obdobie „{name}“ skončilo."), danger: true),

@@ -95,6 +95,12 @@ public partial class App : Application
                 Picture(window, folder, page);
             }
 
+            // the periods and the normal schedule further down the page of schedules
+            window.Navigate("schedules");
+            window.UpdateLayout();
+            window.Schedules.Reveal("periods");
+            Picture(window, folder, "schedules-periods");
+
             // a computer opened beside the list, and the dark look
             window.Open("PC-03");
             Picture(window, folder, "computers-detail");
@@ -111,6 +117,8 @@ public partial class App : Application
             Picture(window, folder, "efficiency-dark");
             window.Navigate("schedules");
             window.Schedules.Edit("s3");
+            window.UpdateLayout();
+            window.Schedules.Reveal("end");
             Picture(window, folder, "schedules-dark");
 
             // a server older than the schedules: the page says so
