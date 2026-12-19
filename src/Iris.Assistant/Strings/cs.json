@@ -96,7 +96,7 @@
  "settings.installFile": "Nainstalovat ze souboru…",
  "settings.noCatalog": "Tato verze nemá seznam balíčků ke stažení; balíček přidáš ze souboru.",
  "settings.version": "Verze {0}",
- "settings.aboutText": "Vlastní překladač. Kód: Apache-2.0. Modely OPUS-MT (Helsinki-NLP): Apache-2.0, původ je uložen v každém souboru modelu.",
+ "settings.aboutText": "Vlastní překladač. Kód: Apache-2.0. Modely překladu: OPUS-MT (Helsinki-NLP) Apache-2.0, pro ruštinu CC BY 4.0; MultiSlav (Allegro) CC BY 4.0. Autoři a licence jsou v NOTICE.txt vydání, původ je uložen v každém souboru modelu.",
  "settings.shortcutBusy": "Zkratku {0} už používá jiný program.",
  "settings.badPack": "Tento soubor není jazykový balíček IRIS pro {0}.",
  "settings.packName": "Jméno souboru musí obsahovat směr, např. opus-mt-en-sk-int8.iris.",

@@ -96,7 +96,7 @@
  "settings.installFile": "Install from a file…",
  "settings.noCatalog": "This version has no list of packs to download; add a pack from a file.",
  "settings.version": "Version {0}",
- "settings.aboutText": "Own translator. Code: Apache-2.0. OPUS-MT models (Helsinki-NLP): Apache-2.0; the origin is stored in every model file.",
+ "settings.aboutText": "Own translator. Code: Apache-2.0. Translation models: OPUS-MT (Helsinki-NLP) Apache-2.0, for Russian CC BY 4.0; MultiSlav (Allegro) CC BY 4.0. Authors and licences are in NOTICE.txt of the release, the origin is stored in every model file.",
  "settings.shortcutBusy": "Another program already uses the shortcut {0}.",
  "settings.badPack": "This file is not an IRIS language pack for {0}.",
  "settings.packName": "The file name must contain the direction, e.g. opus-mt-en-sk-int8.iris.",

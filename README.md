@@ -5,7 +5,7 @@
 
 ## Princíp
 1. **Najprv vlastné jadro, cudzie váhy:** jadro (tokenizér, transformer, vyhľadávanie lúčom) je náš kód; na začiatok
-   načíta otvorené váhy OPUS-MT (Apache-2.0) prevedené do vlastného formátu `.iris`.
+   načíta otvorené váhy OPUS-MT (Apache-2.0, väčšie modely CC BY 4.0) a MultiSlav (CC BY 4.0) prevedené do vlastného formátu `.iris`.
 2. **Overenie proti referencii:** Python beží **len v CI** – vyrobí referenčné výstupy a jadro ich musí zopakovať.
 3. **Odpútanie:** vlastné učenie (dáta s overenou licenciou, učiteľ s otvorenou licenciou, opravy používateľa) a
    nakoniec vlastný model.
