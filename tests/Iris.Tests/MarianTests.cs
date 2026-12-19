@@ -109,6 +109,14 @@ public static class MarianTests
         Assert.Sequence(tokenizer.Encode(">>slk<< film"), labelled.Encode("film"), "the label is put before the text");
         Assert.Sequence(tokenizer.Encode(">>slk<< film"), labelled.Encode(">>slk<< film"), "a text with its own label keeps it, not twice");
         Assert.Sequence([vocabulary[">>slk<<"], 0], labelled.Encode(""), "even an empty text gets the label");
+        // ">>" of subtitles (another person speaks) is text, not a label: the target language must not get lost
+        foreach (var subtitle in new[] { ">> film", ">>film", "  >> film", ">> film << night", ">>xx<< film", ">>" })
+        {
+            var encoded = labelled.Encode(subtitle);
+            Assert.Equal(vocabulary[">>slk<<"], encoded[0], $"the label is put before \"{subtitle}\"");
+            Assert.Sequence(plain.Encode(subtitle).Select(p => vocabulary.GetValueOrDefault(p.Text, 1)), encoded[1..^1], $"all of \"{subtitle}\" is text");
+        }
+
         Assert.Throws<FormatException>(() => new MarianTokenizer(spm, spm, vocabulary, specials, 1, 0, targetToken: ">>ces<<"), "a label the model does not know");
         Assert.Sequence([0], tokenizer.Encode(""), "empty text");
         Assert.Equal("film", tokenizer.Decode([1, .. tokenizer.Encode("film"), pad]), "special tokens are left out of text");

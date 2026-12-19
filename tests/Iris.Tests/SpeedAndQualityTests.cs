@@ -34,6 +34,21 @@ public static class SpeedAndQualityTests
     }
 
     [Test]
+    public static void RussianAbbreviationsDoNotEndASentence()
+    {
+        string[] Cut(string text) => [.. Segmenter.Sentences(text)];
+
+        Assert.Sequence(["Он живёт на ул. Садовой.", "Приходи."], Cut("Он живёт на ул. Садовой. Приходи."), "a street");
+        Assert.Sequence(["Проф. Орлов и г-н Лесной приехали в г. Озёрск."], Cut("Проф. Орлов и г-н Лесной приехали в г. Озёрск."), "titles and a town");
+        Assert.Sequence(["Это т.е. Анна.", "Да."], Cut("Это т.е. Анна. Да."), "that is");
+        Assert.Sequence(["Письмо от 12 янв. 1990 года, стр. 5 и рис. 3."], Cut("Письмо от 12 янв. 1990 года, стр. 5 и рис. 3."), "before numbers");
+        Assert.Sequence(["Купи хлеб, сыр и т.д. и приходи."], Cut("Купи хлеб, сыр и т.д. и приходи."), "and so on inside a sentence");
+        Assert.Sequence(["Купи хлеб, сыр и т.д.", "Потом приходи."], Cut("Купи хлеб, сыр и т.д. Потом приходи."), "and so on at the end");
+        Assert.Sequence(["Я сказал им.", "Он ушёл."], Cut("Я сказал им. Он ушёл."), "\"им\" is also a word");
+        Assert.Sequence(["Прошло пять мин.", "Он ушёл."], Cut("Прошло пять мин. Он ушёл."), "a unit before a word ends the sentence");
+    }
+
+    [Test]
     public static void KernelsAgreeWithPlainArithmetic()
     {
         var random = new Random(3);

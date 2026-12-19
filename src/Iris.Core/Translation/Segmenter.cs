@@ -22,6 +22,9 @@ public static class Segmenter
         // Czech and Slovak
         "např", "napr", "tzv", "resp", "tj", "t.j", "mj", "pozn", "příp", "prip", "ing", "mgr", "bc", "doc", "phdr", "mudr",
         "judr", "rndr", "sv", "ul", "nám",
+        // Russian: titles and places before a name, "i.e.", "for example"; not "им." (also "to them"), "и др.", "и пр."
+        "ул", "просп", "пр-т", "пер", "пл", "наб", "бул", "пос", "дер", "оз", "св", "гр", "г-н", "г-жа", "д-р", "проф",
+        "акад", "доц", "тов", "ген", "полк", "адм", "т.е", "т.к", "т.н", "напр",
     };
 
     // abbreviations that stand before a number ("No. 5", "Jan. 12", "č. 7", "min. 3"); before a word they end a sentence
@@ -29,7 +32,13 @@ public static class Segmenter
     {
         "no", "nos", "vol", "fig", "est", "approx", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct",
         "nov", "dec", "p", "pp", "ch", "č", "čís", "str", "obr", "kap", "tab", "tel", "min", "max",
+        // Russian
+        "янв", "фев", "февр", "апр", "авг", "сен", "сент", "окт", "ноя", "нояб", "дек", "стр", "гл", "рис", "табл", "см",
+        "ст", "п", "пп", "кв", "корп", "тел", "доб", "мин", "макс", "ок", "прим", "руб", "тыс",
     };
+
+    // "and so on", "and the like": before a capital letter they end the sentence, although short words with dots do not
+    private static readonly HashSet<string> Endings = new(StringComparer.OrdinalIgnoreCase) { "т.д", "т.п" };
 
     private const string Closers = "\"'”’»)]";
     private const string Openers = "\"'“‘«([";
@@ -155,6 +164,11 @@ public static class Segmenter
         }
 
         var word = text[w..dot];
+        if (Endings.Contains(word))
+        {
+            return false;
+        }
+
         return (word.Length == 1 && char.IsLetter(word[0])) ||
                Abbreviations.Contains(word) ||
                (NumberAbbreviations.Contains(word) && char.IsDigit(next)) ||

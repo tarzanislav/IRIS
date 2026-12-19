@@ -47,6 +47,18 @@ Po každej položke jeden riadok JSON: `{"done": 1, "total": 2}`.
 
 `format` sa zvýši, len keď sa tvar JSON zmení nekompatibilne.
 
+## Prevádzka (pamäť, zrušenie, súbeh)
+- **Pamäť RAM:** RU→SK (oba modely naraz) asi 0,7–0,9 GB pri niekoľkých riadkoch, pri stovkách riadkov v jednom
+  volaní narastie a ustáli sa asi na 1,7–1,9 GB (merané na 2 vláknach; s viac vláknami o niečo viac). Počítajte
+  s **2 GB voľnej pamäte**. Po skončení procesu sa uvoľní všetko.
+- **Zrušenie:** proces sa dá kedykoľvek ukončiť, aj násilne. `iris lines` pamäť prekladov a slovník len číta, nič do nich
+  nezapisuje. Výstup sa píše až na konci – po zrušení nie je žiadny, ani čiastočný.
+- **Súbeh:** viac procesov naraz nad tou istou pamäťou a slovníkom je v poriadku. Opravu uloženú v inom programe bežiaci
+  proces použije od ďalšej vety; slovník mien sa číta raz.
+- **Počet riadkov** nie je obmedzený. Odporúčané sú dávky 100–200: zrušenie alebo chyba stojí len jednu dávku.
+- Čítajte stdout aj stderr súčasne (inak sa môže zaplniť rúra s priebehom a proces zastane).
+- `>>` na začiatku titulku (hovorí iný človek) je obyčajný text (do 0.6.1 sa pri ňom mohol stratiť cieľový jazyk).
+
 Pozn.: `iris lines <obrázok>` bez `--models` ostáva pôvodný príkaz – riadky textu na obrázku (OCR).
 
 ## Súbory z vydania 0.6.0

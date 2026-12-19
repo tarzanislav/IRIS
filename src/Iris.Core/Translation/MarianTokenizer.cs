@@ -75,12 +75,14 @@ public sealed class MarianTokenizer
 
     /// <summary>
     /// The ids of a source text, the end of sentence included. A multilingual model gets the label of its target language
-    /// first, unless the text starts with a label of its own (as the reference does with "&gt;&gt;ces&lt;&lt; text").
+    /// first, unless the text starts with a label the model knows (as the reference does with "&gt;&gt;ces&lt;&lt; text").
+    /// "&gt;&gt;" alone – subtitles mark a change of speaker with it – is ordinary text.
     /// </summary>
     public int[] Encode(string text)
     {
         var ids = new List<int>();
-        if (_targetId is { } label && !text.TrimStart().StartsWith(">>", StringComparison.Ordinal))
+        var ownLabel = LabelLength(text.AsSpan().TrimStart()) > 0;
+        if (_targetId is { } label && !ownLabel)
         {
             ids.Add(label);
         }
@@ -94,7 +96,9 @@ public sealed class MarianTokenizer
             }
 
             var rest = part;
-            if (rest.StartsWith(">>", StringComparison.Ordinal) && rest.IndexOf("<<", StringComparison.Ordinal) is var end and >= 0)
+            // a model with one target follows the reference also for a label it does not know (the unknown id); with a target
+            // label only a known one is a label, the rest is text to translate
+            if ((_targetId is null || ownLabel) && rest.StartsWith(">>", StringComparison.Ordinal) && rest.IndexOf("<<", StringComparison.Ordinal) is var end and >= 0)
             {
                 ids.Add(IdOf(rest[..(end + 2)]));
                 rest = rest[(end + 2)..];
@@ -140,6 +144,17 @@ public sealed class MarianTokenizer
     {
         var pieces = ids.Where(id => !_specialIds.Contains(id)).Select(PieceOf);
         return _target.Decode(pieces).Replace(SpaceSymbol, " ", StringComparison.Ordinal).Trim();
+    }
+
+    // the length of the label ">>xxx<<" of the vocabulary at the start of a text, 0 when there is none
+    private int LabelLength(ReadOnlySpan<char> text)
+    {
+        if (!text.StartsWith(">>", StringComparison.Ordinal) || text.IndexOf("<<", StringComparison.Ordinal) is not (> 2 and var end))
+        {
+            return 0;
+        }
+
+        return _vocabulary.ContainsKey(text[..(end + 2)].ToString()) ? end + 2 : 0;
     }
 
     private int IdOf(string piece) => _vocabulary.TryGetValue(piece, out var id) ? id : UnknownId;
