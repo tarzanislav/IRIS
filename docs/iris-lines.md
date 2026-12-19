@@ -57,7 +57,7 @@ Po každej položke jeden riadok JSON: `{"done": 1, "total": 2}`.
   proces použije od ďalšej vety; slovník mien sa číta raz.
 - **Počet riadkov** nie je obmedzený. Odporúčané sú dávky 100–200: zrušenie alebo chyba stojí len jednu dávku.
 - Čítajte stdout aj stderr súčasne (inak sa môže zaplniť rúra s priebehom a proces zastane).
-- `>>` na začiatku titulku (hovorí iný človek) je obyčajný text (do 0.6.1 sa pri ňom mohol stratiť cieľový jazyk).
+- `>>` na začiatku titulku (hovorí iný človek) je obyčajný text (vo verziách 0.6.0 a 0.6.1 sa pri ňom mohol stratiť cieľový jazyk).
 
 Pozn.: `iris lines <obrázok>` bez `--models` ostáva pôvodný príkaz – riadky textu na obrázku (OCR).
 
