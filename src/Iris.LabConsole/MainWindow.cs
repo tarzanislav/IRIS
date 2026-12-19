@@ -120,6 +120,7 @@ public sealed class MainWindow : Window, IConsoleActions
         _pages["network"] = network;
         _pages["service"] = new ServicePage();
         _pages["efficiency"] = new EfficiencyPage();
+        _pages["schedules"] = new SchedulesPage();
         _pages["test"] = new TestPage();
         _pages["server"] = new ServerPage();
         var settingsPage = new SettingsPage(settings);
@@ -170,6 +171,9 @@ public sealed class MainWindow : Window, IConsoleActions
     public EfficiencyPage Efficiency => (EfficiencyPage)_pages["efficiency"];
 
     public ServicePage Service => (ServicePage)_pages["service"];
+
+    /// <summary>The page of the schedules (the self-test opens its editor for a picture).</summary>
+    public SchedulesPage Schedules => (SchedulesPage)_pages["schedules"];
 
     public void Navigate(string name)
     {
@@ -279,6 +283,7 @@ public sealed class MainWindow : Window, IConsoleActions
                      ("network", "Sieť", "Pink", "PinkDeep", "M10,3 V7 M4,17 V13 H16 V17 M10,7 V13 M7,3 H13 V7 H7 Z M2,17 H6 V20 H2 Z M14,17 H18 V20 H14 Z"),
                      ("efficiency", "Efektivita", "Mint", "MintDeep", "M3,17 H17 M5,17 V11 M9,17 V6 M13,17 V9 M17,17 V3"),
                      ("service", "Servis", "Sky", "SkyDeep", "M10,2 V9 M5.5,5 A7,7 0 1 0 14.5,5"),
+                     ("schedules", "Rozvrhy učenia", "Lavender", "LavenderDeep", "M3,5 H17 V17 H3 Z M3,9 H17 M7,3 V6 M13,3 V6 M6.5,12.5 H8 M10,12.5 H11.5 M13.5,12.5 H15"),
                      ("test", "Testovací režim", "Peach", "PeachDeep", "M10,2 L12,8 L18,8 L13,12 L15,18 L10,14 L5,18 L7,12 L2,8 L8,8 Z"),
                      ("server", "Server", "Mint", "MintDeep", "M3,3 H17 V8 H3 Z M3,12 H17 V17 H3 Z M6,5.5 H7 M6,14.5 H7 M11,5.5 H14 M11,14.5 H14"),
                      ("settings", "Nastavenia", "Lilac", "LilacDeep", "M10,6 A4,4 0 1 1 10,14 A4,4 0 1 1 10,6 Z M10,1 V4 M10,16 V19 M1,10 H4 M16,10 H19"),
@@ -342,9 +347,25 @@ public sealed class MainWindow : Window, IConsoleActions
 
         _chips.Children.Add(Ui.Chip(_settings.Hub.Length > 0 ? $"pripojené · {_settings.Hub}" : "pripojené", "Good"));
         var schedule = snapshot["schedule"];
-        _chips.Children.Add(snapshot["open"]?.GetValue<bool>() == true
-            ? Ui.Chip($"čas učenia do {schedule?["until"]}", "Accent")
-            : Ui.Chip($"učenie od {schedule?["from"]}", "SkyDeep"));
+        if (snapshot["schedules"]?["all"] is JsonObject plan)
+        {
+            // what applies to all computers (groups and computers may have their own – on the page Rozvrhy učenia)
+            var now = ScheduleText.HubNow(_data);
+            var next = ScheduleText.Time(plan["next"]);
+            var period = Ui.String(plan["period_name"]) is { } p ? $"{p} · " : "";
+            var chip = Ui.Bool(plan["open"]) == true
+                ? Ui.Chip(period + (next is { } n ? $"čas učenia do {ScheduleText.When(n, now)}" : "učenie nonstop"), "Accent", ScheduleText.Plan(plan, now))
+                : Ui.Chip(period + (next is { } m ? $"učenie od {ScheduleText.When(m, now)}" : "bez učenia"), "SkyDeep", ScheduleText.Plan(plan, now));
+            chip.Cursor = Cursors.Hand;
+            chip.MouseLeftButtonUp += (_, _) => Navigate("schedules");
+            _chips.Children.Add(chip);
+        }
+        else
+        {
+            _chips.Children.Add(snapshot["open"]?.GetValue<bool>() == true
+                ? Ui.Chip($"čas učenia do {schedule?["until"]}", "Accent")
+                : Ui.Chip($"učenie od {schedule?["from"]}", "SkyDeep"));
+        }
         if (snapshot["round"] is JsonObject round)
         {
             _chips.Children.Add(Ui.Chip($"kolo {round["number"]} · {round["done"]}/{round["taking_part"]}", "PeachDeep"));
@@ -590,6 +611,17 @@ public sealed class MainWindow : Window, IConsoleActions
         var answer = await AskServer<JsonObject>(c => c.StopTestAsync, 15);
         await Refresh();
         return answer?["stopped"] is not null;
+    }
+
+    async Task<JsonObject?> IConsoleActions.Schedules(JsonObject? change)
+    {
+        var answer = await AskServer<JsonObject>(c => cancel => c.SchedulesAsync(change, cancel), 15);
+        if (change is not null)
+        {
+            await Refresh();
+        }
+
+        return answer;
     }
 
     async Task<JsonObject?> IConsoleActions.Efficiency(double days) => await AskServer<JsonObject>(c => cancel => c.EfficiencyAsync(days, cancel), 60);

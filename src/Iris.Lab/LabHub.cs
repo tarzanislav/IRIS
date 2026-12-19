@@ -115,9 +115,10 @@ public sealed class LabHub
     private readonly HashSet<string> _woken = new(StringComparer.OrdinalIgnoreCase);
     private Round? _round;
     private TcpListener? _listener;
-    private bool? _wasOpen;
-    private DateTime _openedAt;
-    private DateTime _lastWake;
+    private readonly LabSchedules _schedules;
+    private readonly Lock _plansGate = new();
+    private readonly Dictionary<string, CachedPlan> _plans = new(StringComparer.OrdinalIgnoreCase);
+    private DateTime _lastDrop = DateTime.MinValue;
     private DateTime _lastUpdateLook = DateTime.MinValue;
     private AvailableUpdate? _update;
     private readonly LabConfig _config;
@@ -128,7 +129,6 @@ public sealed class LabHub
     private readonly EfficiencyLog _efficiency;
     private readonly LabModels _models;
     private readonly StewardState _steward;
-    private bool _wakeReported = true;
 
     public LabHub(LabHubOptions options, OcrWeights weights, OcrLearningState state)
     {
@@ -144,6 +144,7 @@ public sealed class LabHub
         _models = new LabModels(options.Folder, weights);
         _steward = StewardState.Load(StewardPath);
         _config = LabConfig.Load(ConfigPath);
+        _schedules = LabSchedules.Load(SchedulesPath, options.Schedule);
         _tester = new(MakeTester);
         _started = options.Now();
         _fontFiles = new(CountFonts);
@@ -167,6 +168,9 @@ public sealed class LabHub
     private string ConfigPath => Path.Combine(_options.Folder, "lab-config.json");
 
     private string StewardPath => Path.Combine(_options.Folder, "plan-auto.json");
+
+    /// <summary>The schedules of learning, their normal choices and the periods of the calendar (see <see cref="LabSchedules"/>).</summary>
+    private string SchedulesPath => Path.Combine(_options.Folder, "schedules.json");
 
     /// <summary>The port it listens on (useful when 0 was asked for).</summary>
     public int Port => (_listener?.LocalEndpoint as IPEndPoint)?.Port ?? _options.Port;
@@ -294,6 +298,7 @@ public sealed class LabHub
                     ["group"] = _config.GroupOf(a.Name, Model(a)),
                     ["model"] = Model(a),
                     ["settings"] = SettingsOf(a),
+                    ["plan"] = LabSchedules.PlanJson(PlanOf(a, now)),
                     ["inventory"] = a.Inventory?.DeepClone(),
                     ["status"] = a.Status?.DeepClone(),
                 });
@@ -304,9 +309,11 @@ public sealed class LabHub
                 ["version"] = _state.Step,
                 ["minutes"] = Math.Round(_state.Minutes),
                 ["plan"] = Plan(),
-                ["open"] = _options.Schedule.IsOpen(now),
+                // for consoles before 0.6.1: the state of all computers and its times in the old form
+                ["open"] = PlanFor("*", null, null, now).Open,
                 ["auto_wake"] = _options.AutoWake,
-                ["schedule"] = _options.Schedule.ToJson(),
+                ["schedule"] = Legacy("*", null, null, now),
+                ["schedules"] = SchedulesJson(now),
                 ["hub_version"] = LabUpdates.Version,
                 ["test"] = _test is { } t && now < t.Until ? t.ToJson() : null,
                 ["consoles"] = new JsonArray([.. _consoles.Values.Select(c => c.Name.StartsWith('@') ? c.Name[1..] : "").Order(StringComparer.OrdinalIgnoreCase).Select(n => (JsonNode?)n)]),
@@ -356,7 +363,7 @@ public sealed class LabHub
     {
         var now = _options.Now();
         List<AgentEntry> toStart = [];
-        List<AgentEntry> toWait = [];
+        List<(AgentEntry Agent, DateTime? Next)> toWait = [];
         List<string> toWake = [];
         List<AgentEntry> toReturn = [];
         List<AgentEntry> toUpdate = [];
@@ -399,52 +406,99 @@ public sealed class LabHub
                 }
             }
 
-            var open = _options.Schedule.IsOpen(now);
+            // every computer by its own schedule: the hub looks only at the times it cached, a change is rare
+            if (now - _lastDrop > TimeSpan.FromHours(1))
+            {
+                _lastDrop = now;
+                DropPastPeriods(now);
+            }
+
+            var openNow = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+            List<AgentEntry> opened = [];
+            List<AgentEntry> closed = [];
+            foreach (var a in _agents.Values)
+            {
+                var open = PlanOf(a, now).Open;
+                openNow[a.Name] = open;
+                if (a.WasOpen == false && open)
+                {
+                    opened.Add(a);
+                }
+                else if (a.WasOpen == true && !open)
+                {
+                    closed.Add(a);
+                }
+
+                a.WasOpen = open;
+            }
+
+            bool Open(AgentEntry a) => openNow.GetValueOrDefault(a.Name);
             if (_options.AutoWake)
             {
-                if (open && _wasOpen == false)
+                if (opened.Count > 0)
                 {
-                    // the time of learning begins: wake every known computer that is off, and remember which
-                    _openedAt = now;
-                    _lastWake = now;
-                    foreach (var a in _agents.Values.Where(a => a.Channel is null && a.Mac is not null && Switch(a, "wake")))
+                    // the time of learning of these computers begins: wake the ones that are off, and remember which
+                    var wake = opened.Where(a => a.Channel is null && a.Mac is not null && Switch(a, "wake")).ToList();
+                    foreach (var a in wake)
                     {
                         _woken.Add(a.Name);
+                        a.WakeStarted = now;
+                        a.LastWake = now;
+                        a.WakeReported = false;
                         toWake.Add(a.Mac!);
                     }
 
-                    var noCard = _agents.Values.Where(a => a.Channel is null && a.Mac is null && Switch(a, "wake")).Select(a => a.Name).Order(StringComparer.OrdinalIgnoreCase).ToList();
-                    Note($"the time of learning begins: waking {_woken.Count} computers" + (_woken.Count > 0 ? $" ({string.Join(", ", _woken.Order(StringComparer.OrdinalIgnoreCase))})" : "") +
-                         (noCard.Count > 0 ? $"; without a known card (cannot be woken): {string.Join(", ", noCard)}" : ""));
-                    _wakeReported = false;
+                    var noCard = opened.Where(a => a.Channel is null && a.Mac is null && Switch(a, "wake")).Select(a => a.Name).Order(StringComparer.OrdinalIgnoreCase).ToList();
+                    Note($"the time of learning begins for {Names(opened)} ({Labels(opened, now)}): waking {wake.Count} computers" +
+                         (wake.Count > 0 ? $" ({Names(wake)})" : "") + (noCard.Count > 0 ? $"; without a known card (cannot be woken): {string.Join(", ", noCard)}" : ""));
                     SaveKnown();
                 }
-                else if (open && !_wakeReported && now - _openedAt >= TimeSpan.FromMinutes(30))
+
+                // once more every five minutes for those that did not wake yet; half an hour later: which never came
+                List<string> missing = [];
+                var reported = false;
+                foreach (var a in _agents.Values.Where(a => !a.WakeReported && _woken.Contains(a.Name)))
                 {
-                    // half an hour later: which of the woken computers never came
-                    _wakeReported = true;
-                    var missing = _agents.Values.Where(a => _woken.Contains(a.Name) && a.Channel is null).Select(a => a.Name).Order(StringComparer.OrdinalIgnoreCase).ToList();
+                    if (now - a.WakeStarted >= TimeSpan.FromMinutes(30))
+                    {
+                        a.WakeReported = true;
+                        reported = true;
+                        if (a.Channel is null)
+                        {
+                            missing.Add(a.Name);
+                        }
+                    }
+                    else if (a.Channel is null && a.Mac is not null && now - a.LastWake > TimeSpan.FromMinutes(5))
+                    {
+                        a.LastWake = now;
+                        toWake.Add(a.Mac);
+                    }
+                }
+
+                if (reported)
+                {
                     Note(missing.Count == 0
                         ? "all woken computers came"
-                        : $"woken but not here after 30 min (check Wake-on-LAN in the BIOS, Deep Sleep, fast startup of Windows): {string.Join(", ", missing)}");
+                        : $"woken but not here after 30 min (check Wake-on-LAN in the BIOS, Deep Sleep, fast startup of Windows): {string.Join(", ", missing.Order(StringComparer.OrdinalIgnoreCase))}");
                 }
-                else if (open && now - _openedAt < TimeSpan.FromMinutes(30) && now - _lastWake > TimeSpan.FromMinutes(5))
+
+                if (closed.Count > 0)
                 {
-                    // once more every five minutes for those that did not wake yet
-                    _lastWake = now;
-                    toWake.AddRange(_agents.Values.Where(a => _woken.Contains(a.Name) && a.Channel is null && a.Mac is not null).Select(a => a.Mac!));
-                }
-                else if (!open && _wasOpen == true)
-                {
-                    // the time of learning ends: the computers that were off go off again
-                    toReturn.AddRange(_agents.Values.Where(a => _woken.Contains(a.Name) && a.Channel is not null));
-                    Note($"the time of learning ends: {toReturn.Count} woken computers are shut down again");
-                    _woken.Clear();
+                    // the time of learning of these computers ends: the ones IRIS woke go off again (also when the
+                    // switch "wake" was turned off meanwhile); a computer that was on stays on
+                    var back = closed.Where(a => _woken.Contains(a.Name) && a.Channel is not null).ToList();
+                    toReturn.AddRange(back);
+                    Note($"the time of learning ends for {Names(closed)}: {back.Count} woken computers are shut down again" + (back.Count > 0 ? $" ({Names(back)})" : ""));
+                    foreach (var a in closed)
+                    {
+                        _woken.Remove(a.Name);
+                        a.WakeReported = true;
+                    }
+
                     SaveKnown();
                 }
             }
 
-            _wasOpen = open;
             // a round is over when no connected computer learns for it any more, or a few minutes after its deadline
             if (_round is { } round && (!_agents.Values.Any(a => a.Channel is not null && a.State == "learning") ||
                                         now > round.Deadline.AddMinutes(_options.GraceMinutes)))
@@ -452,8 +506,9 @@ public sealed class LabHub
                 Close(round, now);
             }
 
+            // a round goes on with the computers whose time it is; the others wait until their own next change
             var idle = _agents.Values.Where(a => a.Channel is not null && a.State is "idle" or "waiting" && (Switch(a, "learn") || InTest(a, now))).ToList();
-            if (_round is null && idle.Any(a => open || InTest(a, now)))
+            if (_round is null && idle.Any(a => Open(a) || InTest(a, now)))
             {
                 var number = (_rounds.LastOrDefault()?["round"]?.GetValue<int>() ?? 0) + 1;
                 var rate = RateNow();
@@ -464,16 +519,16 @@ public sealed class LabHub
             foreach (var a in idle)
             {
                 // a computer joins the round (or, after a new connection, joins it again) while a third of it is left
-                if ((open || InTest(a, now)) && _round is { } r && !r.Done.Contains(a.Name) && r.Deadline - now > TimeSpan.FromMinutes(_options.RoundMinutes / 3))
+                if ((Open(a) || InTest(a, now)) && _round is { } r && !r.Done.Contains(a.Name) && r.Deadline - now > TimeSpan.FromMinutes(_options.RoundMinutes / 3))
                 {
                     r.Participants.Add(a.Name);
                     a.State = "learning";
                     toStart.Add(a);
                 }
-                else if (!open && !InTest(a, now) && a.State != "waiting")
+                else if (!Open(a) && !InTest(a, now) && a.State != "waiting")
                 {
                     a.State = "waiting";
-                    toWait.Add(a);
+                    toWait.Add((a, PlanOf(a, now).Next));
                 }
             }
         }
@@ -537,9 +592,11 @@ public sealed class LabHub
             await SendModel(a, cancel);
         }
 
-        foreach (var a in toWait)
+        foreach (var (a, next) in toWait)
         {
-            await Send(a, new LabMessage(MessageKind.Wait, new JsonObject { ["seconds"] = Math.Round(_options.Schedule.UntilChange(now).TotalSeconds) }), cancel);
+            // until its own next change (a week at most, as before; the agents wait for the hub anyway)
+            var seconds = Math.Clamp(((next ?? now.AddDays(7)) - now).TotalSeconds, 1, TimeSpan.FromDays(7).TotalSeconds);
+            await Send(a, new LabMessage(MessageKind.Wait, new JsonObject { ["seconds"] = Math.Round(seconds) }), cancel);
         }
     }
 
@@ -1038,6 +1095,9 @@ public sealed class LabHub
                         // the best model the tests have seen, as a reader file for IRIS (none: an empty answer)
                         var bestFile = _models.BestFile();
                         await channel.SendAsync(new LabMessage(MessageKind.Server, _models.Best ?? new JsonObject { ["none"] = true }, bestFile ?? []), cancel);
+                        break;
+                    case MessageKind.Server when message.Header["what"]?.GetValue<string>() == "schedules":
+                        await channel.SendAsync(new LabMessage(MessageKind.Server, SchedulesRequest(message.Header, ConsoleName(channel))), cancel);
                         break;
                     case MessageKind.Server when message.Header["what"]?.GetValue<string>() is "test" or "test-stop":
                         await Test(channel, message.Header, cancel);
@@ -1694,6 +1754,135 @@ public sealed class LabHub
         }
     }
 
+    // ------------------------------------------------------------------ the schedules of learning
+
+    // what applies to a computer now (its group may change with its model or by hand)
+    private SchedulePlan PlanOf(AgentEntry agent, DateTime now) => PlanFor("c:" + agent.Name, agent.Name, _config.GroupOf(agent.Name, Model(agent)), now);
+
+    private SchedulePlan PlanFor(string key, string? computer, string? group, DateTime now) => Cached(key, computer, group, now).Plan;
+
+    // the plan of a computer ("c:…"), a group ("g:…") or all ("*"), made again only when it no longer holds: at its next
+    // change (or of its period), after a change of the schedules, of its group, or when the clock went back by hours
+    // (an hour back at the end of summer time keeps the plan – no learning twice in the repeated hour)
+    private CachedPlan Cached(string key, string? computer, string? group, DateTime now)
+    {
+        group = string.IsNullOrEmpty(group) ? null : group;
+        lock (_plansGate)
+        {
+            if (_plans.TryGetValue(key, out var cached) && cached.Version == _schedules.Version && string.Equals(cached.Group, group, StringComparison.OrdinalIgnoreCase) &&
+                now >= cached.At.AddHours(-2) && (cached.Plan.ValidUntil is not { } valid || now < valid))
+            {
+                return cached;
+            }
+
+            var fresh = new CachedPlan(_schedules.Version, group, now, _schedules.Plan(computer, group, now));
+            _plans[key] = fresh;
+            return fresh;
+        }
+    }
+
+    // the old form of the schedule (from, until, weekends) that consoles before 0.6.1 show: the hub's own times while
+    // "Školský týždeň" applies without a period, otherwise the next start and end ("00:00"–"00:00" = always)
+    private JsonObject Legacy(string key, string? computer, string? group, DateTime now)
+    {
+        var cached = Cached(key, computer, group, now);
+        lock (_plansGate)
+        {
+            if (cached.Legacy is null)
+            {
+                var plan = cached.Plan;
+                if (plan.Schedule.Id == WeeklySchedule.School && plan.Period is null)
+                {
+                    cached.Legacy = _options.Schedule.ToJson();
+                }
+                else
+                {
+                    var after = plan.Next is { } next ? _schedules.NextChange(computer, string.IsNullOrEmpty(group) ? null : group, next) : null;
+                    var (from, until) = plan.Open ? (after, plan.Next) : (plan.Next, after);
+                    string Clock(DateTime? time) => time is { } t ? t.ToString("HH:mm", CultureInfo.InvariantCulture) : plan.Open ? "00:00" : "--:--";
+                    cached.Legacy = new JsonObject { ["from"] = Clock(from), ["until"] = Clock(until), ["weekends"] = plan.Open && plan.Next is null };
+                }
+            }
+
+            return (JsonObject)cached.Legacy.DeepClone();
+        }
+    }
+
+    // the schedules for the console: the list, the normal choices, the periods, and what applies to all and to each group
+    private JsonObject SchedulesJson(DateTime now)
+    {
+        JsonObject json;
+        List<string> groups;
+        lock (_plansGate)
+        {
+            json = _schedules.ToJson(now);
+            groups = [.. _schedules.NormalGroups.Keys];
+        }
+
+        groups.AddRange(_agents.Values.Select(a => _config.GroupOf(a.Name, Model(a))).Where(g => g.Length > 0));
+        json["all"] = LabSchedules.PlanJson(PlanFor("*", null, null, now));
+        json["groups"] = new JsonObject(groups.Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.OrdinalIgnoreCase)
+            .Select(g => KeyValuePair.Create(g, (JsonNode?)LabSchedules.PlanJson(PlanFor("g:" + g, null, g, now)))));
+        return json;
+    }
+
+    // a change of the schedules from the console: checked, saved, written into the log with the console's name
+    internal JsonObject SchedulesRequest(JsonObject header, string console)
+    {
+        var now = _options.Now();
+        if (header["action"] is null)
+        {
+            return new JsonObject { ["schedules"] = SchedulesJson(now) };
+        }
+
+        ScheduleChange change;
+        lock (_plansGate)
+        {
+            change = _schedules.Apply(header, console, now, name => _agents.ContainsKey(name));
+            if (change.Ok && !SaveSchedules())
+            {
+                change.Answer["warning"] = "not saved";
+            }
+        }
+
+        Note(change.Ok ? $"console {console}: {change.Log}" : $"console {console}: a change of the schedules was refused – {change.Log}");
+        change.Answer["schedules"] = SchedulesJson(now);
+        return change.Answer;
+    }
+
+    // inside the lock of the plans
+    private bool SaveSchedules()
+    {
+        try
+        {
+            _schedules.Save(SchedulesPath);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Note($"the schedules were not saved: {e.Message}");
+            return false;
+        }
+    }
+
+    private void DropPastPeriods(DateTime now)
+    {
+        lock (_plansGate)
+        {
+            if (_schedules.DropPast(now))
+            {
+                SaveSchedules();
+            }
+        }
+    }
+
+    private static string Names(IEnumerable<AgentEntry> agents) => string.Join(", ", agents.Select(a => a.Name).Order(StringComparer.OrdinalIgnoreCase));
+
+    // what begins for these computers: the schedules and periods by name (for the log)
+    private string Labels(IEnumerable<AgentEntry> agents, DateTime now) => string.Join("; ", agents.Select(a => PlanOf(a, now))
+        .Select(p => p.Period is { } period ? $"period \"{period.Name}\", {p.Schedule.Name}" : $"schedule \"{p.Schedule.Name}\"")
+        .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
+
     // what every computer gets unless the console set something else
     private JsonObject Defaults() => new()
     {
@@ -1730,7 +1919,7 @@ public sealed class LabHub
         }
 
         settings["batch"] = _options.BatchSize;
-        settings["schedule"] = _options.Schedule.ToJson();
+        settings["schedule"] = Legacy("c:" + agent.Name, agent.Name, _config.GroupOf(agent.Name, Model(agent)), _options.Now());
         return settings;
     }
 
@@ -1759,6 +1948,13 @@ public sealed class LabHub
                 _woken.Remove(forget);
                 SaveKnown();
                 _config.Forget(forget);
+                lock (_plansGate)
+                {
+                    if (_schedules.Forget(forget))
+                    {
+                        SaveSchedules();
+                    }
+                }
             }
             else if (!_config.Apply(change))
             {
@@ -1842,6 +2038,31 @@ public sealed class LabHub
 
         /// <summary>It said it removes itself (until it connects again, e.g. installed anew).</summary>
         public bool Uninstalled { get; set; }
+
+        /// <summary>Whether its time of learning was on at the last step (null: not looked at yet since the hub started).</summary>
+        public bool? WasOpen { get; set; }
+
+        /// <summary>When the hub woke it at the start of its time of learning, and sent the last magic packet.</summary>
+        public DateTime WakeStarted { get; set; }
+
+        public DateTime LastWake { get; set; }
+
+        /// <summary>Whether the hub already told if it came after being woken.</summary>
+        public bool WakeReported { get; set; } = true;
+    }
+
+    // a plan of the schedules with the moment it was made (it holds until its state, schedule or period changes)
+    private sealed class CachedPlan(int version, string? group, DateTime at, SchedulePlan plan)
+    {
+        public int Version { get; } = version;
+
+        public string? Group { get; } = group;
+
+        public DateTime At { get; } = at;
+
+        public SchedulePlan Plan { get; } = plan;
+
+        public JsonObject? Legacy { get; set; }
     }
 
     private sealed record TestRun(DateTime Started, DateTime Until, HashSet<string>? Computers, double Duty, double Cores, bool Eco, string Console)

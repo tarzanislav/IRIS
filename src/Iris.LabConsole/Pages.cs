@@ -119,6 +119,12 @@ public interface IConsoleActions
     /// <summary>The history of one computer over the last hours in buckets of minutes; null when it cannot be asked.</summary>
     Task<JsonObject?> History(string computer, double hours, int bucketMinutes);
 
+    /// <summary>
+    /// The schedules of learning (hubs from 0.6.1): one change built by <see cref="Iris.Lab.ScheduleRequests"/>, or only
+    /// a read (null); the hub's answer, or null when it cannot be asked. The window reads the news after it.
+    /// </summary>
+    Task<JsonObject?> Schedules(JsonObject? change);
+
     /// <summary>Opens a computer on the page of computers.</summary>
     void Open(string computer);
 }
@@ -393,9 +399,10 @@ public sealed class NetworkPage : ConsolePage
         _root.Children.Add(tools);
         var auto = data.Snapshot?["auto_wake"]?.GetValue<bool>() == true;
         var schedule = data.Snapshot?["schedule"];
-        _root.Children.Add(Ui.Text(auto
-            ? $"Automatické budenie je zapnuté: o {schedule?["from"]} server zobudí vypnuté počítače učebne a o {schedule?["until"]} ich zasa vypne (tie, ktoré boli zapnuté, nechá tak)."
-            : "Automatické budenie je vypnuté (iris-hub --wake no).", 13, brush: "TextMuted"));
+        _root.Children.Add(Ui.Text(!auto ? "Automatické budenie je vypnuté (iris-hub --wake no)."
+            : data.Snapshot?["schedules"] is JsonObject
+                ? "Automatické budenie je zapnuté: na začiatku času učenia každého počítača (podľa jeho rozvrhu alebo obdobia, aj pri „Učiť hneď“) server zobudí vypnuté počítače a na konci ich zasa vypne (tie, ktoré boli zapnuté, nechá tak; počas Nonstop ostanú zapnuté). Rozvrhy sú na stránke Rozvrhy učenia."
+                : $"Automatické budenie je zapnuté: o {schedule?["from"]} server zobudí vypnuté počítače učebne a o {schedule?["until"]} ich zasa vypne (tie, ktoré boli zapnuté, nechá tak).", 13, brush: "TextMuted"));
         ((TextBlock)_root.Children[^1]).MaxWidth = 900;
         ((TextBlock)_root.Children[^1]).Margin = new Thickness(8, 0, 8, 6);
         if (_note is not null)

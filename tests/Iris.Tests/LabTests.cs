@@ -7,7 +7,7 @@ using Iris.Vision.Training;
 namespace Iris.Tests;
 
 /// <summary>The classroom learning: the signed channel, the averaging, the schedule, and a hub with two computers.</summary>
-public static class LabTests
+public static partial class LabTests
 {
     [Test]
     public static async Task ChannelSignsEveryMessage()

@@ -469,6 +469,14 @@ public sealed class ComputersPage : ConsolePage
         }
 
         _live.Children.Add(badges);
+        if (agent["plan"] is JsonObject plan)
+        {
+            // its schedule (its own, its group's, all's, or a period) and the next change
+            var line = Ui.Text($"rozvrh: {ScheduleText.Plan(plan, ScheduleText.HubNow(data))}", 13, brush: Ui.Bool(plan["open"]) == true ? "Text" : "TextMuted");
+            line.Margin = new Thickness(0, 0, 0, 6);
+            _live.Children.Add(line);
+        }
+
         if (status?["moving"] is JsonObject moving)
         {
             var holding = Ui.String(moving["holding"]) switch

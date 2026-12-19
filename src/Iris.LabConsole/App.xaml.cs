@@ -109,6 +109,16 @@ public partial class App : Application
             Picture(window, folder, "test-dark");
             window.Navigate("efficiency");
             Picture(window, folder, "efficiency-dark");
+            window.Navigate("schedules");
+            window.Schedules.Edit("s3");
+            Picture(window, folder, "schedules-dark");
+
+            // a server older than the schedules: the page says so
+            window.SetTheme("light");
+            window.Data.Snapshot!.Remove("schedules");
+            window.Data.Snapshot["hub_version"] = "0.6.0";
+            window.Navigate("schedules");
+            Picture(window, folder, "schedules-old");
             window.Close();
             return 0;
         }
@@ -225,6 +235,7 @@ public partial class App : Application
                     ["duty_max"] = i <= 6 ? 0.75 : 1.0,
                     ["cores_max"] = i <= 6 ? 0.7 : 1.0,
                 },
+                ["plan"] = i is 2 or 5 ? FakePlans(now).LearnNow : FakePlans(now).Holidays,
                 ["inventory"] = Inventory(i, model),
                 ["address"] = $"10.0.0.{100 + i}",
                 ["mac"] = $"00-11-22-33-44-{i:X2}",
@@ -325,6 +336,7 @@ public partial class App : Application
             },
             ["auto_wake"] = true,
             ["schedule"] = new JsonObject { ["from"] = "15:00", ["until"] = "06:00", ["weekends"] = true },
+            ["schedules"] = FakeSchedules(now),
             ["round"] = new JsonObject { ["number"] = 61, ["deadline"] = now.AddMinutes(7).ToString("o", CultureInfo.InvariantCulture), ["taking_part"] = 16, ["done"] = 3 },
             ["agents"] = agents,
             ["rounds"] = rounds,
@@ -375,6 +387,98 @@ public partial class App : Application
             },
         };
         data.History = new JsonObject { ["series"] = series, ["bucket"] = 5 };
+    }
+
+    // invented schedules (the shape the hub sends): the holidays run for all, two computers learn now, a period is
+    // planned for one group and one is over
+    private static JsonObject FakeSchedules(DateTime now)
+    {
+        static string Iso(DateTime t) => t.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+        static JsonObject W(string from, string until) => new() { ["from"] = from, ["until"] = until };
+        static JsonArray Days(params JsonObject[][] days) => new([.. days.Select(d => (JsonNode?)new JsonArray([.. d.Select(w => (JsonNode?)w)]))]);
+        JsonObject[] none = [];
+        var holidaysEnd = now.Date.AddDays(18).AddHours(6);
+        JsonObject Period(string id, string name, string schedule, string scheduleName, DateTime from, DateTime until, string scope, string? group, string[]? computers, string state) => new()
+        {
+            ["id"] = id,
+            ["name"] = name,
+            ["schedule"] = schedule,
+            ["schedule_name"] = scheduleName,
+            ["from"] = Iso(from),
+            ["until"] = Iso(until),
+            ["scope"] = scope,
+            ["group"] = group,
+            ["computers"] = computers is null ? null : new JsonArray([.. computers.Select(c => (JsonNode?)c)]),
+            ["console"] = "notebook-skola",
+            ["state"] = state,
+        };
+        var (holidays, _) = FakePlans(now);
+        return new JsonObject
+        {
+            ["now"] = Iso(now),
+            ["list"] = new JsonArray(
+                new JsonObject
+                {
+                    ["id"] = "school",
+                    ["name"] = "Školský týždeň",
+                    ["builtin"] = true,
+                    ["days"] = Days([W("00:00", "06:00"), W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("00:00", "24:00")], [W("00:00", "24:00")]),
+                },
+                new JsonObject { ["id"] = "nonstop", ["name"] = "Nonstop", ["builtin"] = true, ["days"] = Days([.. Enumerable.Range(0, 7).Select(_ => new[] { W("00:00", "24:00") })]) },
+                new JsonObject
+                {
+                    ["id"] = "s3",
+                    ["name"] = "Krúžky do večera",
+                    ["builtin"] = false,
+                    ["days"] = Days([W("18:00", "06:00")], [W("18:00", "06:00")], [W("18:00", "06:00")], [W("18:00", "06:00")], [W("18:00", "24:00")], [W("00:00", "24:00")], [W("00:00", "24:00")]),
+                },
+                new JsonObject { ["id"] = "s4", ["name"] = "Údržba", ["builtin"] = false, ["days"] = Days(none, none, none, none, [W("12:00", "16:00")], none, none) }),
+            ["normal"] = new JsonObject
+            {
+                ["all"] = "school",
+                ["groups"] = new JsonObject { ["Example Desk 5000"] = "s3" },
+                ["computers"] = new JsonObject { ["PC-07"] = "s4" },
+            },
+            ["periods"] = new JsonArray(
+                Period("p5", "Skúška siete", "school", "Školský týždeň", now.AddDays(-5), now.AddDays(-4), "group", "Example Desk 3000", null, "past"),
+                Period("p6", "Vianoce", "nonstop", "Nonstop", now.AddDays(-2), holidaysEnd, "all", null, null, "now"),
+                Period("p8", "Učiť hneď", "nonstop", "Nonstop", now.AddMinutes(-30), now.AddHours(2), "computers", null, ["PC-02", "PC-05"], "now"),
+                Period("p7", "Údržba po sviatkoch", "s4", "Údržba", holidaysEnd.Date.AddDays(1).AddHours(12), holidaysEnd.Date.AddDays(1).AddHours(16), "group", "Example Desk 5000", null, "future")),
+            ["limits"] = new JsonObject { ["schedules"] = 20, ["periods"] = 50, ["name"] = 40, ["windows"] = 6, ["period_days"] = 120, ["ahead_days"] = 366, ["keep_days"] = 7 },
+            ["all"] = holidays.DeepClone(),
+            ["groups"] = new JsonObject { ["Example Desk 3000"] = holidays.DeepClone(), ["Example Desk 5000"] = holidays.DeepClone() },
+        };
+    }
+
+    // the plans of the invented computers: the holidays (Nonstop) for all, learning now for two
+    private static (JsonObject Holidays, JsonObject LearnNow) FakePlans(DateTime now)
+    {
+        static string Iso(DateTime t) => t.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
+        var holidaysEnd = now.Date.AddDays(18).AddHours(6);
+        JsonObject Holidays() => new()
+        {
+            ["schedule"] = "nonstop",
+            ["name"] = "Nonstop",
+            ["period"] = "p6",
+            ["period_name"] = "Vianoce",
+            ["period_until"] = Iso(holidaysEnd),
+            ["open"] = true,
+            ["next"] = Iso(holidaysEnd),
+            ["after"] = new JsonObject { ["schedule"] = "school", ["name"] = "Školský týždeň", ["open"] = false, ["next"] = Iso(holidaysEnd.Date.AddHours(15)) },
+        };
+        var learnNow = new JsonObject
+        {
+            ["schedule"] = "nonstop",
+            ["name"] = "Nonstop",
+            ["period"] = "p8",
+            ["period_name"] = "Učiť hneď",
+            ["period_until"] = Iso(now.AddHours(2)),
+            ["open"] = true,
+            ["next"] = Iso(holidaysEnd),
+            ["after"] = Holidays(),
+        };
+        ((JsonObject)learnNow["after"]!).Remove("after");
+        return (Holidays(), learnNow);
     }
 
     // an invented diagnosis (the shape the agents send): the fourth one with an agent that grew, the sixth short of memory

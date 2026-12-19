@@ -155,6 +155,18 @@ public sealed class LabConsoleClient : IDisposable
     /// <summary>Ends the test mode gently: a round that runs is finished and used, then the computers wait.</summary>
     public Task<JsonObject> StopTestAsync(CancellationToken cancel) => Server("test-stop", [], cancel);
 
+    /// <summary>
+    /// The schedules of learning (hubs from 0.6.1): only read them (null), or one change built by
+    /// <see cref="ScheduleRequests"/>. The answer has "schedules" as they are after it, "ok" and "id" when it was taken,
+    /// "error" and "code" (and "used" for a schedule in use) when it was refused. Older hubs answer "unknown request".
+    /// </summary>
+    public Task<JsonObject> SchedulesAsync(JsonObject? change, CancellationToken cancel) =>
+        Server("schedules", change?.DeepClone() as JsonObject ?? [], cancel);
+
+    /// <summary>"Učiť hneď do…": the computers (all; a group; or chosen ones) learn from now until the time.</summary>
+    public Task<JsonObject> LearnNowAsync(DateTime until, string? group, IEnumerable<string>? computers, CancellationToken cancel) =>
+        SchedulesAsync(ScheduleRequests.LearnNow(until, group, computers), cancel);
+
     private Task<JsonObject> Server(string what, JsonObject header, CancellationToken cancel)
     {
         header["what"] = what;

@@ -44,7 +44,8 @@ public sealed class OverviewPage : ConsolePage
         var numbers = new UniformGrid { Columns = 5 };
         numbers.Children.Add(Number(Ui.Icons.Computers, "Sky", "SkyDeep", "Počítače", $"{connected} / {agents.Count}", "pripojené"));
         numbers.Children.Add(Number(Ui.Icons.Learning, "Mint", "MintDeep", "Učia sa", learning.Count.ToString(CultureInfo.InvariantCulture),
-            open ? $"čas učenia do {schedule?["until"]}" : $"učenie od {schedule?["from"]}"));
+            snapshot?["schedules"]?["all"] is JsonObject allPlan ? ScheduleText.State(allPlan, ScheduleText.HubNow(data))
+                : open ? $"čas učenia do {schedule?["until"]}" : $"učenie od {schedule?["from"]}"));
         numbers.Children.Add(Number(Ui.Icons.Speed, "Peach", "PeachDeep", "Riadky/s", speed.ToString("0.0", CultureInfo.InvariantCulture), "celá učebňa"));
         numbers.Children.Add(Number(Ui.Icons.Model, "Lavender", "LavenderDeep", "Model", $"v{snapshot?["version"] ?? 0}",
             tests.LastOrDefault() is { } test ? $"chybovosť {Ui.Number(test["cer"], "0.00", " %")}" : "chybovosť zatiaľ nezmeraná",
