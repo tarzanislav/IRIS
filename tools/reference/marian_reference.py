@@ -334,8 +334,6 @@ def architecture(model, tokenizer) -> tuple:
 
 
 def convert(model_dir: Path, out: Path, target_token: str = None, pair: str = None) -> None:
-    import torch
-    import transformers
     from transformers import MarianTokenizer
 
     model = load_model(model_dir)
