@@ -1,0 +1,18 @@
+IRIS – inštalácia na počítače v učebni
+
+PRÍPRAVA (raz)
+1. Celý priečinok skopírujte na USB kľúč.
+2. Zo servera doň pridajte súbor agent.key (na serveri je v /var/lib/iris-hub/agent.key).
+   Nie console.key – ten patrí len do konzoly.
+
+NA KAŽDOM POČÍTAČI (asi minúta)
+1. Zapojte USB kľúč a dvakrát kliknite na INSTALUJ.cmd.
+2. Ak sa ukáže modré okno Windows: Ďalšie informácie → Napriek tomu spustiť.
+3. Potvrďte „Áno“. Na prvom počítači zadajte adresu servera, potom si ju kľúč pamätá.
+4. Zelené okno HOTOVO = v poriadku. Červené okno povie, čo chýba.
+
+PO SKONČENÍ
+Súbory agent.key a server.txt z USB kľúča zmažte.
+
+Čo inštalátor zmení vo Windows: pridá službu IRIS-Lab, vypne rýchle spustenie a povolí budenie po sieti.
+Odinštalovanie: konzola → Počítače → počítač → Odinštalovať…

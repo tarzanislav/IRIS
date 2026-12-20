@@ -1,2 +1,3 @@
 # cmd needs CRLF in batch files
 *.bat text eol=crlf
+tools/lab/windows/* -text

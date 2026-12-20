@@ -1,0 +1,58 @@
+name: Classroom installer (Windows)
+
+# tools/lab/windows/INSTALUJ.cmd on a real Windows: installs the released agent as the service, again over itself, and
+# says what is wrong when something is missing. The server is only an open port here.
+on:
+  push:
+    branches: ['feat/lab-installer']
+  pull_request:
+    paths: ['tools/lab/windows/**', 'src/Iris.Agent/Installer.cs', '.github/workflows/lab-installer.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install, install again, and the errors
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $d = Join-Path $env:RUNNER_TEMP 'IRIS ucebna'
+          New-Item -ItemType Directory $d | Out-Null
+          Copy-Item tools/lab/windows/* $d
+          Invoke-WebRequest https://github.com/tarzanislav/IRIS/releases/download/v0.6.3/iris-agent-win-x64.exe -OutFile "$d/iris-agent.exe"
+          (Get-FileHash "$d/iris-agent.exe").Hash.ToLower() | Set-Content -Encoding ascii "$d/iris-agent.sha256"
+          $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 47620)
+          function Run($expected, $text, $why) {
+            $out = cmd /d /c "`"$d\INSTALUJ.cmd`" < nul" 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            Write-Host "--- $why (exit $code)"; Write-Host $out
+            if ($code -ne $expected -or -not $out.Contains($text)) { throw "$why`: expected exit $expected and '$text'" }
+          }
+          Run 1 'Chyba subor agent.key' 'no key'
+          $key = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+          Set-Content -Encoding ascii "$d/agent.key" $key, 'console skuska'
+          Run 1 'kluc konzoly' 'the key of a console'
+          Set-Content -Encoding ascii "$d/agent.key" $key
+          Run 1 'Chyba adresa servera' 'no address given'
+          Set-Content -Encoding ascii "$d/server.txt" '127.0.0.1 '
+          Run 1 'Server neodpoveda' 'no server'
+          $listener.Start()
+          Run 0 'HOTOVO' 'installation'
+          if ((Get-Service IRIS-Lab).Status -ne 'Running') { throw 'the service does not run' }
+          $power = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power'
+          if ($power.HiberbootEnabled -ne 0) { throw 'fast startup is on' }
+          if ((Get-Content "$env:ProgramData/IRIS Lab/agent.json" -Raw | ConvertFrom-Json).hub -ne '127.0.0.1') { throw 'wrong hub' }
+          Run 0 'HOTOVO' 'installation over a running one'
+          if ((Get-Content "$d/server.txt" -Raw).Trim() -ne '127.0.0.1') { throw 'server.txt changed' }
+          'x' | Set-Content -Encoding ascii "$d/iris-agent.exe"
+          Run 1 'poskodeny' 'a damaged program'
+          & "$env:ProgramFiles/IRIS Lab/iris-agent.exe" uninstall
+          if (Get-Service IRIS-Lab -ErrorAction SilentlyContinue) { throw 'the service is still there' }
