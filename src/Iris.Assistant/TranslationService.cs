@@ -25,20 +25,26 @@ public sealed record AppTranslation(string Text, IReadOnlyList<SentenceTranslati
 /// each step with its own glossary.
 /// </summary>
 public sealed class TranslationService(PackStore packs, Func<LanguagePair, TranslationMemory> memoryOf, Func<LanguagePair, Glossary> glossaryOf,
-    Func<LanguagePair, string>? learnedOf = null)
+    Func<LanguagePair, string>? learnedOf = null, Func<LanguagePair, Terms?>? termsOf = null)
 {
     private bool _useLearned = true;
 
     private readonly ConcurrentDictionary<LanguagePair, Lazy<Translator>> _translators = new();
     private readonly ConcurrentDictionary<LanguagePair, TranslationMemory> _memories = new();
     private readonly ConcurrentDictionary<LanguagePair, Glossary> _glossaries = new();
+    private readonly ConcurrentDictionary<LanguagePair, Terms?> _terms = new();
 
     /// <summary>The service with the files of this computer (IrisPaths): models, memories and glossaries.</summary>
     public static TranslationService ForThisComputer() => new(
         new PackStore(IrisPaths.Models),
         pair => TranslationMemory.Open(IrisPaths.Memory(pair.ToString())),
         pair => File.Exists(IrisPaths.Glossary(pair.ToString())) ? Glossary.Load(IrisPaths.Glossary(pair.ToString())) : new Glossary(),
-        pair => IrisPaths.Learned(pair.ToString()));
+        pair => IrisPaths.Learned(pair.ToString()),
+        TermsOfThisComputer);
+
+    /// <summary>The terms of a direction from the files of this computer, null when there are none.</summary>
+    public static Terms? TermsOfThisComputer(LanguagePair pair) =>
+        File.Exists(IrisPaths.Terms(pair.ToString())) ? Terms.Load(IrisPaths.Terms(pair.ToString())) : null;
 
     /// <summary>
     /// Whether translations use what IRIS learned for a direction (its adapter, if one passed its check). Changing it
@@ -71,6 +77,9 @@ public sealed class TranslationService(PackStore packs, Func<LanguagePair, Trans
 
     /// <summary>The glossary of names and titles of a direction.</summary>
     public Glossary GlossaryFor(LanguagePair pair) => _glossaries.GetOrAdd(pair, glossaryOf);
+
+    /// <summary>The terms with inflected forms of a direction, null when there are none.</summary>
+    public Terms? TermsFor(LanguagePair pair) => _terms.GetOrAdd(pair, p => termsOf?.Invoke(p));
 
     /// <summary>Whether a text can be translated from one language to another with the installed packs.</summary>
     public bool CanTranslate(string source, string target) => Packs.Route(source, target) is not null;
@@ -107,6 +116,7 @@ public sealed class TranslationService(PackStore packs, Func<LanguagePair, Trans
     {
         _memories.Clear();
         _glossaries.Clear();
+        _terms.Clear();
     }
 
     /// <summary>Forgets a loaded model, e.g. after its pack was removed or replaced.</summary>
@@ -121,7 +131,7 @@ public sealed class TranslationService(PackStore packs, Func<LanguagePair, Trans
 
         if (route.Count == 1)
         {
-            return TranslatorOf(route[0]).TranslateSentence(sentence, beams, null, GlossaryFor(route[0]));
+            return TranslatorOf(route[0]).TranslateSentence(sentence, beams, null, GlossaryFor(route[0]), TermsFor(route[0]));
         }
 
         // through other languages: each pack with its own glossary, the text of one step is the source of the next
@@ -129,7 +139,7 @@ public sealed class TranslationService(PackStore packs, Func<LanguagePair, Trans
         var text = sentence;
         foreach (var pair in route)
         {
-            var step = TranslatorOf(pair).TranslateSentence(text, beams, null, GlossaryFor(pair));
+            var step = TranslatorOf(pair).TranslateSentence(text, beams, null, GlossaryFor(pair), TermsFor(pair));
             steps.Add(step);
             text = step.Target;
         }

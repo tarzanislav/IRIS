@@ -146,6 +146,12 @@ public sealed class MarianTokenizer
         return _target.Decode(pieces).Replace(SpaceSymbol, " ", StringComparison.Ordinal).Trim();
     }
 
+    /// <summary>The text a token adds to a translation, a space where a word begins; nothing for a special token.</summary>
+    internal string TextOf(int id) => _specialIds.Contains(id) ? "" : PieceOf(id).Replace(SpaceSymbol, " ", StringComparison.Ordinal);
+
+    /// <summary>Whether a token ends the word before it: it begins with a space or with a character that is in no word.</summary>
+    internal bool StartsWord(int id) => !_specialIds.Contains(id) && PieceOf(id) is { Length: > 0 } piece && !Memory.Words.IsWordCharacter(piece[0]);
+
     // the length of the label ">>xxx<<" of the vocabulary at the start of a text, 0 when there is none
     private int LabelLength(ReadOnlySpan<char> text)
     {

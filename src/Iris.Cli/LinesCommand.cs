@@ -39,7 +39,8 @@ internal static class LinesCommand
             var service = new TranslationService(
                 store,
                 pair => options.Has("--no-memory") ? TranslationMemory.InMemory() : TranslationMemory.Open(IrisPaths.Memory(pair.ToString())),
-                pair => !options.Has("--no-glossary") && File.Exists(IrisPaths.Glossary(pair.ToString())) ? Glossary.Load(IrisPaths.Glossary(pair.ToString())) : new Glossary());
+                pair => !options.Has("--no-glossary") && File.Exists(IrisPaths.Glossary(pair.ToString())) ? Glossary.Load(IrisPaths.Glossary(pair.ToString())) : new Glossary(),
+                termsOf: pair => options.Has("--no-glossary") ? null : TranslationService.TermsOfThisComputer(pair));
 
             var translations = new JsonArray();
             var error = Console.Error;

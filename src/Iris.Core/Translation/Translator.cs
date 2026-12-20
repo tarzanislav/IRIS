@@ -16,7 +16,7 @@ public enum TranslationOrigin
     /// <summary>The translation memory (a correction of the owner).</summary>
     Memory,
 
-    /// <summary>The model, with glossary terms put in by the glossary.</summary>
+    /// <summary>The model, with names put in by the glossary or with a wanted form of a term.</summary>
     Glossary,
 }
 
@@ -99,7 +99,7 @@ public sealed class Translator
     /// Cancellation is checked before each sentence; progress counts translated sentences.
     /// </summary>
     public TextTranslation TranslateText(string text, int? beams = null, TranslationMemory? memory = null, Glossary? glossary = null,
-        CancellationToken cancellation = default, IProgress<TranslationProgress>? progress = null)
+        CancellationToken cancellation = default, IProgress<TranslationProgress>? progress = null, Terms? terms = null)
     {
         var segments = Segmenter.Split(text);
         var sources = segments.Where(s => s.IsSentence).ToList();
@@ -107,45 +107,43 @@ public sealed class Translator
         foreach (var source in sources)
         {
             cancellation.ThrowIfCancellationRequested();
-            sentences.Add(TranslateSentence(source.Text, beams, memory, glossary));
+            sentences.Add(TranslateSentence(source.Text, beams, memory, glossary, terms));
             progress?.Report(new TranslationProgress(sentences.Count, sources.Count));
         }
 
         return new TextTranslation(segments, sentences);
     }
 
-    /// <summary>Translates one sentence with the memory and the glossary (see <see cref="TranslateText"/>).</summary>
-    public SentenceTranslation TranslateSentence(string sentence, int? beams = null, TranslationMemory? memory = null, Glossary? glossary = null)
+    /// <summary>Translates one sentence with the memory, the glossary and the terms (see <see cref="TranslateText"/>).</summary>
+    public SentenceTranslation TranslateSentence(string sentence, int? beams = null, TranslationMemory? memory = null, Glossary? glossary = null,
+        Terms? terms = null)
     {
         if (memory is not null && memory.TryGet(sentence, out var remembered))
         {
             return new SentenceTranslation(sentence, remembered, TranslationOrigin.Memory);
         }
 
+        string? refused = null;
         var matches = glossary?.Find(sentence) ?? [];
         if (matches.Count > 0)
         {
             var (hidden, marks) = Placeholders.Protect(sentence, matches);
-            if (marks.Count == 0)
+            if (marks.Count > 0)
             {
-                var (plain, longNote) = ModelText(sentence, beams);
-                return new SentenceTranslation(sentence, plain, TranslationOrigin.Model,
-                    Join("the sentence has no free placeholder numbers; translated without the glossary", longNote));
+                var named = ModelText(hidden, beams, terms);
+                if (Placeholders.TryRestore(named.Text, marks, out var restored))
+                {
+                    return new SentenceTranslation(sentence, restored, TranslationOrigin.Glossary, named.Note);
+                }
             }
 
-            var (protectedText, note) = ModelText(hidden, beams);
-            if (Placeholders.TryRestore(protectedText, marks, out var restored))
-            {
-                return new SentenceTranslation(sentence, restored, TranslationOrigin.Glossary, note);
-            }
-
-            var (fallback, fallbackNote) = ModelText(sentence, beams);
-            return new SentenceTranslation(sentence, fallback, TranslationOrigin.Model,
-                Join("the glossary terms did not survive the translation; translated without the glossary", fallbackNote));
+            refused = marks.Count == 0
+                ? "the sentence has no free placeholder numbers; translated without the glossary"
+                : "the glossary terms did not survive the translation; translated without the glossary";
         }
 
-        var (text, sentenceNote) = ModelText(sentence, beams);
-        return new SentenceTranslation(sentence, text, TranslationOrigin.Model, sentenceNote);
+        var (text, withTerms, note) = ModelText(sentence, beams, terms);
+        return new SentenceTranslation(sentence, text, withTerms ? TranslationOrigin.Glossary : TranslationOrigin.Model, Join(refused, note));
     }
 
     /// <summary>
@@ -170,17 +168,47 @@ public sealed class Translator
 
     // the model's translation of a sentence; one too long for the model is cut into parts that fit – at ", ; :" or
     // between words, as near the middle as possible – whose translations are joined
-    private (string Text, string? Note) ModelText(string sentence, int? beams)
+    private (string Text, bool WithTerms, string? Note) ModelText(string sentence, int? beams, Terms? terms)
     {
         if (Fits(sentence))
         {
-            return (RunModel(sentence, beams).Text, null);
+            return WithTerms(sentence, beams, terms);
         }
 
         var parts = new List<string>();
         Cut(sentence, parts);
-        return (string.Join(" ", parts.Select(p => RunModel(p, beams).Text)),
-            $"the sentence was too long for the model and was translated in {parts.Count} parts");
+        var translated = parts.Select(p => WithTerms(p, beams, terms)).ToList();
+        var note = $"the sentence was too long for the model and was translated in {parts.Count} parts";
+        return (string.Join(" ", translated.Select(t => t.Text)), translated.Any(t => t.WithTerms),
+            translated.Aggregate(note, (all, t) => Join(all, t.Note)!));
+    }
+
+    // the translation of a sentence that fits: the model's own when it already has a wanted form of every term, else the
+    // best one that has them
+    private (string Text, bool WithTerms, string? Note) WithTerms(string sentence, int? beams, Terms? terms)
+    {
+        var wanted = terms?.Find(sentence) ?? [];
+        var own = RunModel(sentence, beams);
+        if (wanted.Count == 0)
+        {
+            return (own.Text, false, null);
+        }
+
+        if (TermSearch.ContainsAll(own.Text, wanted))
+        {
+            return (own.Text, true, null);
+        }
+
+        if (wanted.Count > TermSearch.MaxTerms)
+        {
+            return (own.Text, false, $"the sentence has more than {TermSearch.MaxTerms} terms; translated without them");
+        }
+
+        var session = Model.StartDecoding(Model.Encode(own.SourceIds), TermSearch.Rows(beams ?? Settings.NumBeams, wanted.Count));
+        var found = TermSearch.Find(session, Settings, Tokenizer, wanted, own.OutputIds.Length);
+        return found is null
+            ? (own.Text, false, "no translation with the terms was found; translated without them")
+            : (Tokenizer.Decode(found.Tokens), true, null);
     }
 
     private bool Fits(string text) => Tokenizer.Encode(text).Length <= Model.Config.MaxPositions;
@@ -224,5 +252,5 @@ public sealed class Translator
         return best;
     }
 
-    private static string Join(string first, string? second) => second is null ? first : $"{first}; {second}";
+    private static string? Join(string? first, string? second) => first is null ? second : second is null ? first : $"{first}; {second}";
 }

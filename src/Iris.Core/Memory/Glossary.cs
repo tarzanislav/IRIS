@@ -110,12 +110,12 @@ public sealed class Glossary
             while (i < sentence.Length)
             {
                 GlossaryEntry? found = null;
-                if (i == 0 || !IsWordCharacter(sentence[i - 1]))
+                if (i == 0 || !Words.IsWordCharacter(sentence[i - 1]))
                 {
                     foreach (var length in lengths)
                     {
                         var end = i + length;
-                        if (end <= sentence.Length && (end == sentence.Length || !IsWordCharacter(sentence[end])) &&
+                        if (end <= sentence.Length && (end == sentence.Length || !Words.IsWordCharacter(sentence[end])) &&
                             lookup.TryGetValue(sentence.AsSpan(i, length), out found))
                         {
                             break;
@@ -136,6 +136,4 @@ public sealed class Glossary
             return matches;
         }
     }
-
-    private static bool IsWordCharacter(char c) => char.IsLetterOrDigit(c) || c == '_';
 }

@@ -26,6 +26,9 @@ public static class IrisPaths
     /// <summary>The glossary of names and titles of a language pair, e.g. "en-sk".</summary>
     public static string Glossary(string pair) => Path.Combine(Home, $"glossary-{Pair(pair)}.tsv");
 
+    /// <summary>The terms with inflected forms of a language pair, e.g. "ru-cs".</summary>
+    public static string Terms(string pair) => Path.Combine(Home, $"terms-{Pair(pair)}.tsv");
+
     /// <summary>Verified pairs of sentences the owner wants IRIS to learn from (the study room), e.g. "en-sk".</summary>
     public static string Study(string pair) => Path.Combine(Home, $"study-{Pair(pair)}.jsonl");
 

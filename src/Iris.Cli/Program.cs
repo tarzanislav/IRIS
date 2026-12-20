@@ -19,7 +19,7 @@ try
         ["tokenize", var model, .. var words] when words.Length > 0 => Tokenize(model, string.Join(' ', words)),
         ["info", var model] => Info(model),
         ["translate", var model, .. var rest] => Translate(model,
-            Options.Parse(rest, ["--greedy", "--ids", "--int8"], ["--beams", "--memory", "--glossary", "--adapter"])),
+            Options.Parse(rest, ["--greedy", "--ids", "--int8"], ["--beams", "--memory", "--glossary", "--terms", "--adapter"])),
         ["learn", var model, var pairs, var adapter, .. var rest] => Learn(model, pairs, adapter,
             Options.Parse(rest, ["--int8"], ["--epochs", "--batch", "--rate", "--rank", "--smoothing", "--limit", "--layers"])),
         ["check-learning", var model, var adapter, var reference] => CheckLearning(model, adapter, reference),
@@ -269,15 +269,16 @@ static int Translate(string modelPath, Options options)
     int? beams = options.Has("--greedy") ? 1 : options.Int("--beams", 1);
     var memory = options.Value("--memory") is { } memoryPath ? TranslationMemory.Open(memoryPath) : null;
     var glossary = options.Value("--glossary") is { } glossaryPath ? Glossary.Load(glossaryPath) : null;
+    var terms = options.Value("--terms") is { } termsPath ? Terms.Load(termsPath) : null;
     if (memory is not null && options.Value("--adapter") is { } sealedAdapter && Iris.Privacy.Vault.IsVault(sealedAdapter))
     {
         throw new UsageException("a private adapter does not write into a translation memory (what it translates must not reach public learning)");
     }
 
     var showIds = options.Has("--ids");
-    if (showIds && (memory is not null || glossary is not null))
+    if (showIds && (memory is not null || glossary is not null || terms is not null))
     {
-        throw new UsageException("--ids shows the bare model and cannot be used with --memory or --glossary");
+        throw new UsageException("--ids shows the bare model and cannot be used with --memory, --glossary or --terms");
     }
 
     var translator = Load(modelPath, options.Has("--int8"), Console.Error, options.Value("--adapter"));
@@ -296,7 +297,7 @@ static int Translate(string modelPath, Options options)
             return;
         }
 
-        var translation = translator.TranslateText(text, beams, memory, glossary);
+        var translation = translator.TranslateText(text, beams, memory, glossary, terms: terms);
         Console.WriteLine(translation.Text);
         foreach (var sentence in translation.Sentences.Where(s => s.Origin != TranslationOrigin.Model || s.Note is not null))
         {
@@ -842,7 +843,8 @@ static int Usage()
             --int8                                     int8 weights (float32 models are turned into int8 when read)
             --memory <file>                            translation memory (corrected sentences, JSON lines)
             --glossary <file>                          names and titles: "term" or "term TAB translation" per line
-            --ids                                      the bare model, with token ids (not with --memory, --glossary)
+            --terms <file>                             inflected terms: "source|forms TAB target|forms" per line
+            --ids                                      the bare model, with token ids (not with --memory, --glossary, --terms)
             --adapter <file>                           what IRIS learned (iris learn) for this model file
         iris learn <model.iris> <pairs.tsv> <adapter.iris> [options]
                                                        learns from pairs "sentence TAB translation" (F3); the model stays
