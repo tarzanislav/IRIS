@@ -12,7 +12,8 @@ iris lines --models <priečinok> --from <xx> --to <yy> [--beams N | --greedy] [-
 - `--from`, `--to` – dvojpísmenové kódy (ISO 639-1): `ru`, `cs`, `sk`, `en`.
 - Bez priameho modelu ide preklad **cez češtinu, potom cez angličtinu** (najkratšia cesta, najviac tri modely):
   ru → sk = ru → cs → sk; ru → en priamo.
-- `--beams N` – šírka lúča (predvolene podľa modelu, zvyčajne 4–6), `--greedy` = 1 (rýchlejšie).
+- `--beams N` – šírka lúča (predvolene podľa modelu, zvyčajne 4–6; **odporúčané**), `--greedy` = 1 (rýchlejšie, ale
+  častejšie stratí zmysel – pozri „Lúč alebo `--greedy`“).
 - Použije sa **pamäť prekladov** smeru (`memory-ru-sk.jsonl`) a **slovník mien** každého kroku (`glossary-ru-cs.tsv`,
   `glossary-cs-sk.tsv`) z priečinka údajov IRIS (Windows `%LOCALAPPDATA%\IRIS`, Linux `~/.local/share/IRIS`, macOS
   `~/Library/Application Support/IRIS`, alebo `IRIS_HOME`). `--no-memory` / `--no-glossary` ich vypnú.
@@ -73,7 +74,7 @@ verziu a použité vektorové inštrukcie. Modely (int8) do jedného priečinka 
 | CS→SK | `multislav-bidi-ces-slk-cs-sk-int8.iris` | 204 MB | 57,38 |
 | RU→SK | RU→CS + CS→SK (cez češtinu) | – | 51,89 |
 
-Rýchlosť na serveri GitHubu (vety FLORES, priemerne ~25 slov; na bežnom PC s AVX2 podobne alebo rýchlejšie):
+Rýchlosť a kvalita na serveri GitHubu (vety FLORES, priemerne ~25 slov; na bežnom PC s AVX2 podobne alebo rýchlejšie):
 
 | Smer | lúč modelu | `--greedy` |
 |---|---|---|
@@ -82,4 +83,15 @@ Rýchlosť na serveri GitHubu (vety FLORES, priemerne ~25 slov; na bežnom PC s 
 | RU→SK | 1,72 s/veta (51,89) | 0,65 s/veta (51,05) |
 | RU→EN | 0,54 s/veta (62,57) | 0,21 s/veta (62,45) |
 
-`--greedy` je asi 2,5× rýchlejší a horší len o necelý bod chrF – vhodný na veľké množstvá textu.
+### Lúč alebo `--greedy`
+Na písaných vetách FLORES je `--greedy` horší len o necelý bod chrF. **Na hovorenej reči je rozdiel oveľa väčší** –
+120 vymyslených hovorených viet (`tools/reference/spoken`, modely z vydania 0.6.0):
+
+| Smer | lúč modelu: chrF2 / zmysel zachovaný | `--greedy`: chrF2 / zmysel zachovaný |
+|---|---|---|
+| RU→CS | 62,21 / 85 % | 58,09 / 79 % |
+| RU→SK | 62,08 / 84 % | 57,48 / 77 % |
+
+(Zmysel sa posudzuje automaticky podľa kľúčových slov – je to hrubý odhad.) Preto:
+- **titulky, rozhovory a všetko, čo bude niekto čítať: predvolený lúč**;
+- `--greedy` (asi 2,5× rýchlejší) len na rýchly náhľad alebo keď na chybách zmyslu nezáleží.

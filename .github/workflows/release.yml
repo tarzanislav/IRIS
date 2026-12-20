@@ -274,6 +274,8 @@ jobs:
               echo "Linux Libertine) – no text or picture of anyone. ${OCR_SOURCE:-}"
             fi
           } > out/assets/NOTICE.txt
+          # the application gets its notices into its archive, too
+          zip -qj "out/assets/iris-app-$VERSION-win-x64.zip" out/assets/NOTICE.txt
           (cd out/assets && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
       - name: The wall of the vault – nothing private in the release
         run: tools/ci/no-private.sh out/assets

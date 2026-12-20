@@ -38,6 +38,8 @@ jobs:
         run: bash tools/ci/dotnet.sh format Iris.slnx --verify-no-changes
       - name: The wall of the vault – nothing private committed
         run: bash tools/ci/no-private.sh
+      - name: The set of spoken sentences is sound
+        run: python3 -I tools/reference/spoken.py check
       - name: Tests
         run: dotnet run --project tests/Iris.Tests -c Release --no-build
       # the same tests on the paths of older processors: AVX without AVX2 and FMA (Sandy and Ivy Bridge), 128-bit
@@ -338,6 +340,9 @@ jobs:
         run: bash tools/reference/prepare-opus.sh
       - name: ${{ matrix.chain }} – FLORES-200 with transformers and IRIS (iris lines)
         run: bash tools/reference/chain.sh ${{ matrix.chain }}
+      # spoken sentences show what FLORES-200 (written texts) does not: greedy loses the sense more often
+      - name: ru→cs and ru→sk – invented spoken sentences, beams and greedy
+        run: bash tools/reference/spoken.sh /tmp/chain-ru-cs+cs-sk-bidi
 
   # F2: int8, speed (no slower than the base commit; target title + introduction ≤ 1 s) and quality (chrF on FLORES-200 devtest, int8 not worse than float32)
   quality:

@@ -74,6 +74,10 @@ float32. **Brána rýchlosti je relatívna:** int8 (greedy aj lúč) nesmie byť
 na tom istom runneri (zdieľané runnery majú veľmi rozdielnu rýchlosť pamäte). Cieľ **≤ 1 s** sa v CI len hlási
 a overuje sa na počítačoch vlastníka (`iris bench`).
 
+Úloha **Language chain** meria aj **120 vymyslených hovorených viet** RU→CS a RU→SK (`tools/reference/spoken`, CC0;
+len meranie, nikdy učenie): okrem chrF aj to, či preklad zachoval zmysel (kľúčové slová každej vety), lúčom aj greedy.
+Výsledok sa len hlási, nie je to brána.
+
 Úloha **Windows**: zostavenie a testy na Windows, `iris.exe` ako vo vydaní a skript hardvéru (PowerShell 5.1 aj 7).
 Testy bežia aj bez AVX2 a bez vektorových inštrukcií (cesty starších procesorov).
 
