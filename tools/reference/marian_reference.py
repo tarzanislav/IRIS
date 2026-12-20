@@ -19,7 +19,6 @@ program. The C# core must repeat what this script writes.
                                       pairs of invented sentences, the loss and its gradient as PyTorch computes them
 """
 import argparse
-import datetime
 import hashlib
 import json
 import math
@@ -193,7 +192,6 @@ def download(repo: str, out: Path, revision: str) -> None:
     (out / SOURCE_FILE).write_text(json.dumps({
         "repo": repo, "revision": info.sha, "license": allowed[0],
         "url": f"https://huggingface.co/{repo}/tree/{info.sha}",
-        "downloaded": datetime.date.today().isoformat(),
         "files": {f: sha256(out / f) for f in wanted if (out / f).exists()},
     }, indent=1), encoding="utf-8")
     pinned = "" if revision == info.sha else f" – NOT PINNED (asked for {revision!r}): pin {info.sha} in models.json"
@@ -444,8 +442,9 @@ def convert(model_dir: Path, out: Path, target_token: str = None, pair: str = No
         config["target_token"] = target_token
     if pair:
         config["pair"] = pair
-    provenance = dict(source, converted=datetime.date.today().isoformat(),
-                      converter=f"tools/reference/marian_reference.py (transformers {transformers.__version__}, torch {torch.__version__})")
+    # no dates and no versions of tools: the same revision always gives the same file, byte for byte – adapters (F3) know
+    # their model by its SHA-256 (the versions are in requirements.txt and requirements-torch.txt)
+    provenance = dict(source, converter="tools/reference/marian_reference.py")
     spm_files = [Path(f) for f in tokenizer.spm_files]
     blobs = {"source.spm": spm_files[0].read_bytes(), "target.spm": spm_files[1].read_bytes(),
              "vocab.json": vocab_path.read_bytes()}
