@@ -80,6 +80,10 @@ Mená ľudí a názvy filmov či seriálov model nesmie prekladať. Pred preklad
 Hľadajú sa celé slová s presnými písmenami, najdlhší termín vyhráva; aj 20 000 termínov je rýchlych.
 Ak názov prekladom „neprežije“, IRIS vetu preloží bez slovníka a povie to v `Note`.
 
+**Pojmy, ktoré sa skloňujú** (od 0.6.3), patria do `Terms`, nie do slovníka mien: `Terms.Load(cesta)` načíta riadky „tvary|originálu
+TAB tvary|prekladu“ a `TranslateText(…, terms: terms)` použije niektorý z tvarov – pád vyberie model. `AvoidedWords` (parameter
+`avoid`) sú slová, ktorým sa má preklad vyhnúť. Podrobnosti o oboch súboroch: [`iris-lines.md`](iris-lines.md).
+
 ## 5. Čo ukázať používateľovi
 
 - Pôvod vety (`Origin`): model, pamäť (tvoja oprava) alebo slovník – napr. jemné zvýraznenie.

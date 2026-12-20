@@ -48,6 +48,63 @@ public static class LinesTests
     }
 
     [Test]
+    public static void LinesTakesTermsAdaptersAndWordsToAvoid()
+    {
+        var folder = Directory.CreateTempSubdirectory("iris-lines-").FullName;
+        var home = Directory.CreateTempSubdirectory("iris-home-").FullName;
+        try
+        {
+            using var tiny = TinyModel.Create();
+            using var other = TinyModel.Create(d: 8);
+            var model = Path.Combine(folder, "ru-cs.iris");
+            File.Copy(tiny.Path, model);
+            string[] call = ["lines", "--models", folder, "--from", "ru", "--to", "cs"];
+            const string input = """["the night is new."]""";
+            string Line(string output) => JsonNode.Parse(output)!["lines"]![0]!.GetValue<string>();
+            string Error(string output) => JsonNode.Parse(output)!["error"]!["code"]!.GetValue<string>();
+            var plain = Line(Run(call, input, home).Output);
+
+            // the terms of the direction lie with the other files of the user
+            File.WriteAllText(Path.Combine(home, "terms-ru-cs.tsv"), "night|nights\tfilm\n", new UTF8Encoding(false));
+            Assert.True(Line(Run(call, input, home).Output).Contains("film", StringComparison.Ordinal), "a wanted term is there");
+            Assert.Equal(plain, Line(Run([.. call, "--no-glossary"], input, home).Output), "--no-glossary leaves the terms out, too");
+            File.WriteAllText(Path.Combine(home, "terms-ru-cs.tsv"), "night\n", new UTF8Encoding(false));
+            var (code, output, _) = Run(call, input, home);
+            Assert.True(code == 1 && Error(output) == "failed" && output.Contains("line 1", StringComparison.Ordinal), $"a damaged file of terms is named: {output}");
+            File.Delete(Path.Combine(home, "terms-ru-cs.tsv"));
+
+            var word = plain.Split(' ').First(w => w.Length > 0 && w.All(char.IsLetter));
+            var avoid = Path.Combine(home, "avoid.txt");
+            File.WriteAllText(avoid, word + "*\n", new UTF8Encoding(false));
+            Assert.True(!Line(Run([.. call, "--avoid", avoid], input, home).Output).Split(' ').Contains(word), "a word to avoid is not there");
+            (code, output, _) = Run([.. call, "--avoid", Path.Combine(home, "none.txt")], input, home);
+            Assert.True(code == 1 && Error(output) == "avoid", $"a missing list is an error, not silence: {output}");
+
+            // an adapter that changes the translation; one of another model is refused
+            var adapter = Iris.Learning.Adapter.Create(Iris.Translation.Translator.Load(model).Model, Iris.Model.ModelFile.Sha256(model), rank: 2);
+            foreach (var low in adapter.Layers.Values)
+            {
+                Array.Fill(low.B, 1f);
+            }
+
+            var learned = Path.Combine(home, "adapter.iris");
+            adapter.Save(learned);
+            (code, output, _) = Run([.. call, "--adapter", learned], input, home);
+            Assert.True(code == 0 && Line(output) != plain, $"the adapter is used: {plain} → {output}");
+            (code, output, _) = Run([.. call, "--adapter", learned, "--adapter", learned], input, home);
+            Assert.True(code == 1 && Error(output) == "adapter", "two adapters for one model");
+            Iris.Learning.Adapter.Create(Iris.Translation.Translator.Load(other.Path).Model, Iris.Model.ModelFile.Sha256(other.Path)).Save(learned);
+            (code, output, _) = Run([.. call, "--adapter", learned], input, home);
+            Assert.True(code == 1 && Error(output) == "adapter", $"an adapter of another model is an error: {output}");
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+            Directory.Delete(home, recursive: true);
+        }
+    }
+
+    [Test]
     public static void VersionNamesTheVectorInstructions()
     {
         var home = Directory.CreateTempSubdirectory("iris-home-").FullName;

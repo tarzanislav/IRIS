@@ -21,6 +21,7 @@ public static class UserData
 
         static bool Own(string name) =>
             name.StartsWith("memory-", StringComparison.Ordinal) || name.StartsWith("glossary-", StringComparison.Ordinal) ||
+            name.StartsWith("terms-", StringComparison.Ordinal) ||
             name.StartsWith("history.", StringComparison.Ordinal) || name.StartsWith("settings.", StringComparison.Ordinal) ||
             name.StartsWith("study-", StringComparison.Ordinal) || name.StartsWith("learned-", StringComparison.Ordinal);
         return [.. Directory.EnumerateFiles(home).Where(f => Own(Path.GetFileName(f))).Order(StringComparer.Ordinal)];

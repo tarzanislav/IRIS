@@ -12,7 +12,7 @@ internal sealed class UsageException(string message) : Exception(message);
 internal sealed class Options
 {
     private readonly HashSet<string> _flags = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<string>> _values = new(StringComparer.Ordinal);
 
     private Options()
     {
@@ -32,7 +32,11 @@ internal sealed class Options
             }
             else if (valued.Contains(arg))
             {
-                options._values[arg] = i + 1 < args.Length ? args[++i] : throw new UsageException($"{arg} needs a value");
+                var value = i + 1 < args.Length ? args[++i] : throw new UsageException($"{arg} needs a value");
+                if (!options._values.TryAdd(arg, [value]))
+                {
+                    options._values[arg].Add(value);
+                }
             }
             else if (arg.StartsWith("--", StringComparison.Ordinal))
             {
@@ -49,7 +53,11 @@ internal sealed class Options
 
     public bool Has(string flag) => _flags.Contains(flag);
 
-    public string? Value(string name) => _values.GetValueOrDefault(name);
+    /// <summary>The value of an option, the last one when it was given several times.</summary>
+    public string? Value(string name) => _values.GetValueOrDefault(name)?[^1];
+
+    /// <summary>Every value of an option that may be given several times.</summary>
+    public IReadOnlyList<string> Values(string name) => _values.GetValueOrDefault(name) ?? [];
 
     /// <summary>A whole number of at least min, or null when the option is not given.</summary>
     public int? Int(string name, int min) =>

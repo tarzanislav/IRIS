@@ -37,10 +37,10 @@ public static class TermsTests
     public static void ATranslationHasItsTermsAsWholeWords()
     {
         TermEntry desk = new(["пульт"], ["pult", "pultu"]), supervisor = new(["x"], ["vedoucí směny"]);
-        Assert.True(TermSearch.ContainsAll("Sedí u pultu.", [desk]) && TermSearch.ContainsAll("Pult", [desk]), "a form, also a capital letter at the end of the text");
-        Assert.True(!TermSearch.ContainsAll("Sedí u pultíku.", [desk]), "not a part of another word");
-        Assert.True(!TermSearch.ContainsAll("Sedí u pultu.", [desk, desk]) && TermSearch.ContainsAll("Od pultu k pultu.", [desk, desk]), "twice wanted, twice there");
-        Assert.True(TermSearch.ContainsAll("U pultu je vedoucí směny.", [supervisor, desk]), "several words, any order");
+        Assert.True(WishSearch.ContainsAll("Sedí u pultu.", [desk]) && WishSearch.ContainsAll("Pult", [desk]), "a form, also a capital letter at the end of the text");
+        Assert.True(!WishSearch.ContainsAll("Sedí u pultíku.", [desk]), "not a part of another word");
+        Assert.True(!WishSearch.ContainsAll("Sedí u pultu.", [desk, desk]) && WishSearch.ContainsAll("Od pultu k pultu.", [desk, desk]), "twice wanted, twice there");
+        Assert.True(WishSearch.ContainsAll("U pultu je vedoucí směny.", [supervisor, desk]), "several words, any order");
     }
 
     [Test]
@@ -85,13 +85,42 @@ public static class TermsTests
 
         TermEntry term = new(["x"], ["film", "night"]), other = new(["y"], ["film"]);
         var expected = 3 * the.Length + 1;
-        var found = TermSearch.Find(Model(TermSearch.Rows(4, 1)), settings, tokenizer, [term], expected)!;
+        var found = WishSearch.Find(Model(WishSearch.Rows(4, 1)), settings, tokenizer, [term], null, expected)!;
         var text = tokenizer.Decode(found.Tokens);
         Assert.True(text.StartsWith("the night", StringComparison.Ordinal) && !text.Contains("film", StringComparison.Ordinal) && found.Tokens[^1] == 0,
             $"the likelier form at its likelier place: {text}");
-        var both = tokenizer.Decode(TermSearch.Find(Model(TermSearch.Rows(1, 2)), settings, tokenizer, [term, other], expected)!.Tokens);
-        Assert.True(TermSearch.ContainsAll(both, [term, other]), $"both terms: {both}");
-        Assert.True(TermSearch.Find(Model(6), settings, tokenizer, [new(["z"], ["ЖЖЖ"])], expected) is null, "a form the model cannot write: nothing found");
+        var both = tokenizer.Decode(WishSearch.Find(Model(WishSearch.Rows(1, 2)), settings, tokenizer, [term, other], null, expected)!.Tokens);
+        Assert.True(WishSearch.ContainsAll(both, [term, other]), $"both terms: {both}");
+        Assert.True(WishSearch.Find(Model(6), settings, tokenizer, [new(["z"], ["ЖЖЖ"])], null, expected) is null, "a form the model cannot write: nothing found");
+
+        var words = new AvoidedWords(["nights", "nigh*"]);
+        var other2 = tokenizer.Decode(WishSearch.Find(Model(WishSearch.Rows(4, 1)), settings, tokenizer, [term], words, expected)!.Tokens);
+        Assert.True(WishSearch.ContainsAll(other2, [other]) && !words.StandIn(other2), $"the likelier form is to be avoided, so the other: {other2}");
+        var own = tokenizer.Decode(WishSearch.Find(Model(WishSearch.Rows(4, 0)), settings, tokenizer, [], words, expected)!.Tokens);
+        Assert.Equal("the the the", own, "only words to avoid, and none comes: the model's own way");
+        Assert.True(WishSearch.Find(Model(WishSearch.Rows(4, 1)), settings, tokenizer, [other], new(["film"]), expected) is null, "wanted and avoided at once: nothing");
+    }
+
+    [Test]
+    public static void WordsToAvoidAreWholeWordsOrBeginnings()
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "# comment\r\nčert\r\nhlup*\r\n\r\n");
+            var words = AvoidedWords.Load(path);
+            Assert.Equal(2, words.Count, "two words");
+            Assert.True(words.StandIn("Čert!") && words.StandIn("To je hlúpe a hlupák.") && words.StandIn("Hlup"), "this form, every word with the beginning, capital letters");
+            Assert.True(!words.StandIn("Čertica je pohlupáčená, nehlupák."), "not inside other words");
+            Assert.True(!words.StandIn("Ten čert", finished: false) && words.StandIn("Ten čert ", finished: false) && words.StandIn("Ten hlup", finished: false),
+                "the last word of an unfinished text may grow, a beginning may not");
+            File.WriteAllText(path, "dve slová\n");
+            Assert.Throws<FormatException>(() => AvoidedWords.Load(path), "one word per line");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     [Test]
@@ -105,7 +134,7 @@ public static class TermsTests
         foreach (var beams in new int?[] { null, 1 })
         {
             var wanted = translator.TranslateSentence("the night is new.", beams, terms: terms);
-            Assert.True(TermSearch.ContainsAll(wanted.Target, terms.Entries) && wanted.Origin == TranslationOrigin.Glossary && wanted.Note is null,
+            Assert.True(WishSearch.ContainsAll(wanted.Target, terms.Entries) && wanted.Origin == TranslationOrigin.Glossary && wanted.Note is null,
                 $"the wanted form is there: {wanted.Target} ({wanted.Origin}, {wanted.Note})");
         }
 
@@ -116,7 +145,10 @@ public static class TermsTests
         var impossible = translator.TranslateSentence("the night is new.", terms: new Terms([new TermEntry(["night"], ["ЖЖЖ"])]));
         Assert.True(impossible.Target == plain.Target && impossible.Origin == TranslationOrigin.Model && impossible.Note is not null,
             $"a term that cannot be had leaves the translation and says so: {impossible.Note}");
-        var many = translator.TranslateSentence(string.Join(' ', Enumerable.Repeat("night", TermSearch.MaxTerms + 1)), terms: terms);
+        var plainWord = plain.Target.Split(' ').First(w => w.Length > 0 && w.All(char.IsLetter));
+        var avoided = translator.TranslateSentence("the night is new.", avoid: new AvoidedWords([plainWord + "*"]));
+        Assert.True(!avoided.Target.Split(' ').Contains(plainWord) && avoided.Note is null, $"the word is avoided: {plain.Target} → {avoided.Target} ({avoided.Note})");
+        var many = translator.TranslateSentence(string.Join(' ', Enumerable.Repeat("night", WishSearch.MaxTerms + 1)), terms: terms);
         Assert.True(many.Origin == TranslationOrigin.Model && many.Note is not null, "too many terms: the model's own, and a note");
     }
 

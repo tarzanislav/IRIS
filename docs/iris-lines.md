@@ -5,6 +5,7 @@ na štandardnom výstupe v rovnakom poradí. Od verzie 0.6.0.
 
 ```
 iris lines --models <priečinok> --from <xx> --to <yy> [--beams N | --greedy] [--no-memory] [--no-glossary]
+           [--adapter <súbor>]... [--avoid <súbor>]
 ```
 
 - `--models` – priečinok s modelmi `.iris`. Smer sa pozná podľa konca názvu: `ru-cs.iris`, `opus-mt-en-sk-int8.iris`,
@@ -17,6 +18,35 @@ iris lines --models <priečinok> --from <xx> --to <yy> [--beams N | --greedy] [-
 - Použije sa **pamäť prekladov** smeru (`memory-ru-sk.jsonl`) a **slovník mien** každého kroku (`glossary-ru-cs.tsv`,
   `glossary-cs-sk.tsv`) z priečinka údajov IRIS (Windows `%LOCALAPPDATA%\IRIS`, Linux `~/.local/share/IRIS`, macOS
   `~/Library/Application Support/IRIS`, alebo `IRIS_HOME`). `--no-memory` / `--no-glossary` ich vypnú.
+- Od 0.6.3 sa z toho istého priečinka použijú aj **pojmy so skloňovaním** (`terms-ru-cs.tsv`, `terms-cs-sk.tsv`);
+  `--no-glossary` vypne aj tie.
+- `--avoid <súbor>` (od 0.6.3) – **slová, ktorým sa má preklad vyhnúť**; bez tejto voľby sa nevynecháva nič.
+- `--adapter <súbor>` (od 0.6.3) – čo sa IRIS naučil z opráv (`iris learn`). Voľba sa môže opakovať, po jednom adaptéri
+  na model trasy; ku ktorému patrí, sa pozná podľa SHA-256 modelu. Adaptér, ktorý nepatrí k žiadnemu modelu trasy, je
+  chyba. Zapečatený (súkromný) adaptér tento príkaz neotvorí.
+
+## Pojmy so skloňovaním (od 0.6.3)
+Na odborné slová, ktoré model prekladá zle a ktoré sa v preklade skloňujú (mená a názvy patria do slovníka mien).
+Jeden pojem na riadok: tvary v zdrojovom jazyku, **tabulátor**, tvary v cieľovom jazyku; tvary oddeľuje `|`, `#` začína
+poznámku:
+```
+пульт|пульта|пульту|пультом|пульте	pult|pultu|pultem
+руководитель смены|руководителя смены|руководителем смены	vedoucí směny|vedoucího směny|vedoucím směny
+```
+- Keď je vo vete niektorý zdrojový tvar, preklad musí obsahovať niektorý cieľový tvar. **Pád, číslo a miesto vo vete
+  vyberie model** a prispôsobí aj okolité slová („tři chlopně a dvě z nich“ → „tři ventily a dva z nich“).
+- Hľadajú sa celé slová, na veľkosti písmen nezáleží. Vypíšte všetky tvary, ktoré sa môžu vyskytnúť – tvar, ktorý
+  v zozname nie je, sa nepoužije.
+- **RU→SK ide cez češtinu**, preto treba dva súbory: `terms-ru-cs.tsv` a `terms-cs-sk.tsv` (v ňom sú zdrojom české tvary).
+- Vety bez pojmov sa nemenia ani nespomalia. Veta, v ktorej model použije správny pojem sám, tiež nie; inak trvá asi
+  2–3× dlhšie. Najviac 8 pojmov na vetu.
+- Keď sa preklad s pojmom nenájde, ostane preklad modelu. Chybný súbor pojmov je chyba `failed` s číslom riadka.
+
+## Slová, ktorým sa vyhnúť (`--avoid`)
+Jedno slovo na riadok: `slovo` platí pre tento tvar, `začiatok*` pre všetky slová, ktoré sa tak začínajú; `#` začína
+poznámku. Zoznam platí **pre každý krok trasy** – pri RU→SK doň dajte české aj slovenské tvary. IRIS vlastný zoznam nemá
+(vo filme môže byť aj vulgarizmus správny preklad). Neplatí pre vety z pamäte prekladov a mená zo slovníka. Keď sa preklad
+bez takého slova nenájde, ostane v ňom – kto to potrebuje mať isté, nech výstup skontroluje.
 
 ## Vstup (stdin, UTF-8)
 ```json
@@ -44,6 +74,8 @@ Po každej položke jeden riadok JSON: `{"done": 1, "total": 2}`.
 | `input` | vstup nie je JSON alebo položka nie je text | 1 |
 | `models` | priečinok modelov neexistuje | 1 |
 | `route` | žiadny model ani reťaz modelov pre daný smer | 1 |
+| `adapter` | adaptér sa nedá prečítať, nepatrí k modelu trasy alebo sú dva pre jeden model | 1 |
+| `avoid` | zoznam `--avoid` sa nedá prečítať | 1 |
 | `failed` | iná chyba (poškodený model, súbor…) | 1 |
 
 `format` sa zvýši, len keď sa tvar JSON zmení nekompatibilne.

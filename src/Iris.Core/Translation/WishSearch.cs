@@ -5,13 +5,13 @@ using Iris.Numerics;
 namespace Iris.Translation;
 
 /// <summary>
-/// A beam search for a translation that contains wanted terms, each in one of its forms; the model chooses the form and
-/// its place. Every hypothesis also tries to begin a wanted form at each step. Hypotheses are compared only with those
+/// A beam search for a translation with wishes: it contains wanted terms, each in one of its forms – the model chooses the
+/// form and its place – and does without the words to avoid. Every hypothesis also tries to begin a wanted form at each step. Hypotheses are compared only with those
 /// that have as much of the terms done as they have (a hypothesis that has just begun a form would otherwise always
 /// lose to one that has not), and each such class keeps its share of the beams. Only a translation with all the terms
 /// may end. Wanted forms are recognized in the text itself, whatever tokens the model used for them.
 /// </summary>
-internal static class TermSearch
+internal static class WishSearch
 {
     /// <summary>The most terms of one sentence the search can look after.</summary>
     public const int MaxTerms = 8;
@@ -26,15 +26,15 @@ internal static class TermSearch
     public static bool ContainsAll(string text, IReadOnlyList<TermEntry> terms) => Met(text, terms, 0, finished: true) == All(terms);
 
     /// <summary>
-    /// The best translation with all the terms, or null when none was found. Expected is the length (in tokens) of the
+    /// The best translation with all the terms and none of the words to avoid, or null when none was found. Expected is the length (in tokens) of the
     /// model's own translation: tokens beyond it do not improve the average of a longer one – else repeating an easy word
     /// would pay for a hard one.
     /// </summary>
-    public static Hypothesis? Find(IDecoderSession session, GenerationSettings settings, MarianTokenizer tokenizer, IReadOnlyList<TermEntry> terms, int expected)
+    public static Hypothesis? Find(IDecoderSession session, GenerationSettings settings, MarianTokenizer tokenizer, IReadOnlyList<TermEntry> terms, AvoidedWords? avoid, int expected)
     {
-        if (terms.Count is 0 or > MaxTerms)
+        if (terms.Count > MaxTerms)
         {
-            throw new ArgumentException($"1 to {MaxTerms} terms, not {terms.Count}");
+            throw new ArgumentException($"at most {MaxTerms} terms, not {terms.Count}");
         }
 
         int rows = session.Rows, vocab = session.VocabSize, all = All(terms);
@@ -43,7 +43,7 @@ internal static class TermSearch
         var finished = new List<Hypothesis>();
         var last = new int[rows];
         Array.Fill(last, settings.DecoderStartId);
-        var maxLength = Math.Min(2 * expected + 10 * terms.Count, settings.MaxLength - 1);
+        var maxLength = Math.Min(2 * expected + 10 * (terms.Count + 1), settings.MaxLength - 1);
         for (var length = 1; length <= maxLength; length++)
         {
             var logits = session.Step(last);
@@ -59,7 +59,7 @@ internal static class TermSearch
                 }
 
                 Kernels.LogSoftmax(values);
-                if (Met(row.Text, terms, row.Met, finished: true) == all)
+                if (Met(row.Text, terms, row.Met, finished: true) == all && avoid?.StandIn(row.Text) != true)
                 {
                     finished.Add(new Hypothesis([.. row.Tokens, settings.EosId], (row.Score + values[settings.EosId]) / divisor));
                 }
@@ -91,6 +91,11 @@ internal static class TermSearch
                     }
 
                     var text = row.Text + tokenizer.TextOf(token);
+                    if (avoid?.StandIn(text, finished: false) == true)
+                    {
+                        continue;
+                    }
+
                     var met = Met(text, terms, row.Met, finished: false);
                     var next = row.Form is { } begun && begun.Next.TryGetValue(token, out var longer) ? longer : root.Next.GetValueOrDefault(token);
                     if (next is not null && (next.Terms & ~met) == 0)

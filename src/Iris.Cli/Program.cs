@@ -19,13 +19,13 @@ try
         ["tokenize", var model, .. var words] when words.Length > 0 => Tokenize(model, string.Join(' ', words)),
         ["info", var model] => Info(model),
         ["translate", var model, .. var rest] => Translate(model,
-            Options.Parse(rest, ["--greedy", "--ids", "--int8"], ["--beams", "--memory", "--glossary", "--terms", "--adapter"])),
+            Options.Parse(rest, ["--greedy", "--ids", "--int8"], ["--beams", "--memory", "--glossary", "--terms", "--avoid", "--adapter"])),
         ["learn", var model, var pairs, var adapter, .. var rest] => Learn(model, pairs, adapter,
             Options.Parse(rest, ["--int8"], ["--epochs", "--batch", "--rate", "--rank", "--smoothing", "--limit", "--layers"])),
         ["check-learning", var model, var adapter, var reference] => CheckLearning(model, adapter, reference),
         // translation for other programs (Kometa) – the lines of a picture are the same word without --models
         ["lines", .. var rest] when rest.Contains("--models") =>
-            LinesCommand.Run(Options.Parse(rest, ["--greedy", "--no-memory", "--no-glossary"], ["--models", "--from", "--to", "--beams"])),
+            LinesCommand.Run(Options.Parse(rest, ["--greedy", "--no-memory", "--no-glossary"], ["--models", "--from", "--to", "--beams", "--adapter", "--avoid"])),
         ["lines", var picture, .. var rest] => Lines(picture, Options.Parse(rest, [], ["--out"])),
         ["ocr", var model, var picture] => Ocr(model, picture),
         ["check-ocr", var model, var folder, .. var rest] => CheckOcr(model, folder, Options.Parse(rest, [], ["--min-text"])),
@@ -270,15 +270,16 @@ static int Translate(string modelPath, Options options)
     var memory = options.Value("--memory") is { } memoryPath ? TranslationMemory.Open(memoryPath) : null;
     var glossary = options.Value("--glossary") is { } glossaryPath ? Glossary.Load(glossaryPath) : null;
     var terms = options.Value("--terms") is { } termsPath ? Terms.Load(termsPath) : null;
+    var avoid = options.Value("--avoid") is { } avoidPath ? AvoidedWords.Load(avoidPath) : null;
     if (memory is not null && options.Value("--adapter") is { } sealedAdapter && Iris.Privacy.Vault.IsVault(sealedAdapter))
     {
         throw new UsageException("a private adapter does not write into a translation memory (what it translates must not reach public learning)");
     }
 
     var showIds = options.Has("--ids");
-    if (showIds && (memory is not null || glossary is not null || terms is not null))
+    if (showIds && (memory is not null || glossary is not null || terms is not null || avoid is not null))
     {
-        throw new UsageException("--ids shows the bare model and cannot be used with --memory, --glossary or --terms");
+        throw new UsageException("--ids shows the bare model and cannot be used with --memory, --glossary, --terms or --avoid");
     }
 
     var translator = Load(modelPath, options.Has("--int8"), Console.Error, options.Value("--adapter"));
@@ -297,7 +298,7 @@ static int Translate(string modelPath, Options options)
             return;
         }
 
-        var translation = translator.TranslateText(text, beams, memory, glossary, terms: terms);
+        var translation = translator.TranslateText(text, beams, memory, glossary, terms: terms, avoid: avoid);
         Console.WriteLine(translation.Text);
         foreach (var sentence in translation.Sentences.Where(s => s.Origin != TranslationOrigin.Model || s.Note is not null))
         {
@@ -844,7 +845,8 @@ static int Usage()
             --memory <file>                            translation memory (corrected sentences, JSON lines)
             --glossary <file>                          names and titles: "term" or "term TAB translation" per line
             --terms <file>                             inflected terms: "source|forms TAB target|forms" per line
-            --ids                                      the bare model, with token ids (not with --memory, --glossary, --terms)
+            --avoid <file>                             words to do without: "word" or "beginning*" per line
+            --ids                                      the bare model, with token ids (not with the files above)
             --adapter <file>                           what IRIS learned (iris learn) for this model file
         iris learn <model.iris> <pairs.tsv> <adapter.iris> [options]
                                                        learns from pairs "sentence TAB translation" (F3); the model stays
@@ -860,6 +862,7 @@ static int Usage()
                                                        translates a test set line by line, chrF against the references
         iris chrf <translations.txt> <references.txt>  chrF (character 6-grams, β = 2, as sacreBLEU)
         iris lines --models <folder> --from <xx> --to <yy> [--beams N | --greedy] [--no-memory] [--no-glossary]
+                   [--adapter <file>]... [--avoid <file>]
                                                        for other programs: JSON {"lines": ["…", …]} on stdin → JSON
                                                        {"format":1,"from","to","route":[…],"lines":[…]} on stdout, same order;
                                                        progress {"done","total"} lines on stderr; an error is

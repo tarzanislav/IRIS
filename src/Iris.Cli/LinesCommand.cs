@@ -2,7 +2,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Iris.Assistant;
 using Iris.Assistant.Packs;
+using Iris.Learning;
 using Iris.Memory;
+using Iris.Model;
 
 namespace Iris.Cli;
 
@@ -10,7 +12,8 @@ namespace Iris.Cli;
 /// iris lines – translation for other programs: a JSON list of texts on the standard input, the JSON list of their
 /// translations in the same order on the standard output. The models come from a folder (one file per direction,
 /// named after it or as in a release); without a direct one the texts go through other languages (Czech before English:
-/// ru → cs → sk). The owner's translation memory of the direction and the glossaries of names of each step are used.
+/// ru → cs → sk). The owner's translation memory of the direction, the glossaries of names and the terms of each step are
+/// used; adapters (what IRIS learned) and words to avoid when the caller gives them.
 /// Progress goes to the standard error as JSON lines; an error is one JSON object on the standard output.
 /// </summary>
 internal static class LinesCommand
@@ -36,11 +39,15 @@ internal static class LinesCommand
             var store = new PackStore(models);
             var route = store.Route(from, to)
                 ?? throw new LinesException("route", $"no model or chain of models translates {from} → {to} (installed: {string.Join(", ", store.Installed())})");
+            var adapters = Adapters(options.Values("--adapter"), route, store);
+            var avoid = Avoided(options.Value("--avoid"));
             var service = new TranslationService(
                 store,
                 pair => options.Has("--no-memory") ? TranslationMemory.InMemory() : TranslationMemory.Open(IrisPaths.Memory(pair.ToString())),
                 pair => !options.Has("--no-glossary") && File.Exists(IrisPaths.Glossary(pair.ToString())) ? Glossary.Load(IrisPaths.Glossary(pair.ToString())) : new Glossary(),
-                termsOf: pair => options.Has("--no-glossary") ? null : TranslationService.TermsOfThisComputer(pair));
+                learnedOf: pair => adapters.GetValueOrDefault(pair, ""),
+                termsOf: pair => options.Has("--no-glossary") ? null : TranslationService.TermsOfThisComputer(pair),
+                avoid: avoid);
 
             var translations = new JsonArray();
             var error = Console.Error;
@@ -67,6 +74,57 @@ internal static class LinesCommand
         catch (Exception e) when (e is IOException or FormatException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
         {
             return Fail("failed", e.Message, 1);
+        }
+    }
+
+    // each adapter belongs to the model file it was learned on; one that fits no model of the route is an error, so nobody
+    // believes that it is used
+    private static Dictionary<LanguagePair, string> Adapters(IReadOnlyList<string> paths, IReadOnlyList<LanguagePair> route, PackStore store)
+    {
+        var result = new Dictionary<LanguagePair, string>();
+        if (paths.Count == 0)
+        {
+            return result;
+        }
+
+        var models = route.Select(pair => (Pair: pair, Sha256: ModelFile.Sha256(store.PathOf(pair)))).ToList();
+        foreach (var path in paths)
+        {
+            try
+            {
+                var adapter = Adapter.Load(path);
+                var pairs = models.Where(m => string.Equals(m.Sha256, adapter.BaseSha256, StringComparison.OrdinalIgnoreCase)).Select(m => m.Pair).ToList();
+                if (pairs.Count == 0)
+                {
+                    throw new LinesException("adapter", $"{path} was learned on another model file than those of the route ({string.Join(", ", route)})");
+                }
+
+                foreach (var pair in pairs)
+                {
+                    if (!result.TryAdd(pair, path))
+                    {
+                        throw new LinesException("adapter", $"two adapters for {pair}: {result[pair]} and {path}");
+                    }
+                }
+            }
+            catch (Exception e) when (e is IOException or FormatException or InvalidDataException or UnauthorizedAccessException)
+            {
+                throw new LinesException("adapter", $"{path}: {e.Message}");
+            }
+        }
+
+        return result;
+    }
+
+    private static AvoidedWords? Avoided(string? path)
+    {
+        try
+        {
+            return path is null ? null : AvoidedWords.Load(path);
+        }
+        catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException)
+        {
+            throw new LinesException("avoid", $"{path}: {e.Message}");
         }
     }
 
@@ -122,7 +180,7 @@ internal static class LinesCommand
     }
 }
 
-/// <summary>An error of iris lines with its code (usage, input, models, route, failed).</summary>
+/// <summary>An error of iris lines with its code (usage, input, models, route, adapter, avoid, failed).</summary>
 internal sealed class LinesException(string code, string message) : Exception(message)
 {
     public string Code { get; } = code;

@@ -25,7 +25,7 @@ public sealed record AppTranslation(string Text, IReadOnlyList<SentenceTranslati
 /// each step with its own glossary.
 /// </summary>
 public sealed class TranslationService(PackStore packs, Func<LanguagePair, TranslationMemory> memoryOf, Func<LanguagePair, Glossary> glossaryOf,
-    Func<LanguagePair, string>? learnedOf = null, Func<LanguagePair, Terms?>? termsOf = null)
+    Func<LanguagePair, string>? learnedOf = null, Func<LanguagePair, Terms?>? termsOf = null, AvoidedWords? avoid = null)
 {
     private bool _useLearned = true;
 
@@ -131,7 +131,7 @@ public sealed class TranslationService(PackStore packs, Func<LanguagePair, Trans
 
         if (route.Count == 1)
         {
-            return TranslatorOf(route[0]).TranslateSentence(sentence, beams, null, GlossaryFor(route[0]), TermsFor(route[0]));
+            return TranslatorOf(route[0]).TranslateSentence(sentence, beams, null, GlossaryFor(route[0]), TermsFor(route[0]), avoid);
         }
 
         // through other languages: each pack with its own glossary, the text of one step is the source of the next
@@ -139,7 +139,7 @@ public sealed class TranslationService(PackStore packs, Func<LanguagePair, Trans
         var text = sentence;
         foreach (var pair in route)
         {
-            var step = TranslatorOf(pair).TranslateSentence(text, beams, null, GlossaryFor(pair), TermsFor(pair));
+            var step = TranslatorOf(pair).TranslateSentence(text, beams, null, GlossaryFor(pair), TermsFor(pair), avoid);
             steps.Add(step);
             text = step.Target;
         }
