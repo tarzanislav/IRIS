@@ -3,8 +3,6 @@ name: Classroom installer (Windows)
 # tools/lab/windows/INSTALUJ.cmd on a real Windows: installs the released agent as the service, again over itself, and
 # says what is wrong when something is missing. The server is only an open port here.
 on:
-  push:
-    branches: ['feat/lab-installer']
   pull_request:
     paths: ['tools/lab/windows/**', 'src/Iris.Agent/Installer.cs', '.github/workflows/lab-installer.yml']
   workflow_dispatch:

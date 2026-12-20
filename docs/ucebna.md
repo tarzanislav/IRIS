@@ -334,6 +334,12 @@ sudo /opt/iris-hub/iris-hub console-key remove notebook-skola
   (odpovedá naň aj Windows, ktorý neodpovedá na ping), kartu z tabuľky ARP a názov v DNS. Porty neskúša.
 
 ## Počítač v učebni (ako správca)
+**Najjednoduchšie – USB kľúč:** do jedného priečinka dajte `INSTALUJ.cmd` z `tools/lab/windows`, `iris-agent.exe` (z vydania
+súbor `iris-agent-win-x64.exe`, premenovaný) a `agent.key` zo servera. Na každom počítači dvojklik na `INSTALUJ.cmd` a potvrdiť
+práva správcu; adresu servera sa opýta len raz a uloží do `server.txt`. Overí spojenie, nainštaluje službu, vypne rýchle
+spustenie Windows a povolí budenie sieťovej karty. Dá sa spustiť aj znova. Po skončení `agent.key` a `server.txt` z kľúča zmažte.
+
+Ručne:
 ```
 iris-agent.exe install --hub <adresa servera> --key agent.key
 iris-agent.exe uninstall
