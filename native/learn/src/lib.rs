@@ -9,6 +9,7 @@
 //! - [`network`] – the whole reader there and back, to the loss and the gradients, from a batch of lines,
 //! - [`adamw`] – the optimizer, [`trainer`] – a step, the error rate and a round of a classroom computer,
 //! - [`draw`] – pictures of lines to learn from: own fonts, rasterizer and spoiling, as the C# line artist,
+//! - [`drawn`] – those lines drawn ahead on a thread of their own while the network learns,
 //! - [`files`] – the files of the learning, of the finished reader and of lines,
 //! - `lanes` – registers of floats and e^x, σ, tanh on them, one source for every processor.
 //!
@@ -19,6 +20,7 @@ pub mod adamw;
 pub mod conv;
 pub mod ctc;
 pub mod draw;
+pub mod drawn;
 pub mod files;
 pub mod gemm;
 mod lanes;
