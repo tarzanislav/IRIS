@@ -282,7 +282,7 @@ fn letter(c: char) -> bool {
 }
 
 /// `char.IsDigit` – category Nd.
-fn digit(c: char) -> bool {
+pub(crate) fn digit(c: char) -> bool {
     in_table(DIGITS, c)
 }
 

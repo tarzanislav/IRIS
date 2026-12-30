@@ -4,8 +4,8 @@ It has no dependencies; it contains the following parts of others:
 1. src/kernels/exp.rs – e^x, a rewrite of VectorMath.ExpSingle of .NET (https://github.com/dotnet/runtime, branch
    release/10.0, src/libraries/System.Private.CoreLib/src/System/Runtime/Intrinsics/VectorMath.cs), which follows
    vrs4_expf of https://github.com/amd/aocl-libm-ose.
-2. src/characters.rs – classes of characters generated from .NET 10.0.16; the data come from the Unicode Character
-   Database.
+2. src/characters.rs – classes of characters generated from .NET 10.0.16 – and src/nfc_data.rs – decompositions and
+   combining classes generated from Python; both data come from the Unicode Character Database.
 
 ===== .NET (dotnet/runtime) =====
 

@@ -5,8 +5,9 @@
   compare.py --iris "<command>" --native <path of lines> --models <folder> [--to cs sk] [--search beam greedy wishes]
              [--same 100] [--max-time 1.0] [--max-memory 0.6] [--max-overhead 150]
 
-The search "wishes" is a beam search with the terms of tools/reference/spoken, a few words to avoid and an adapter of
-small random numbers for the pack of ru→cs, so that every part of a translation is compared.
+The search "wishes" is a beam search with the terms of tools/reference/spoken, a glossary, a memory with one sentence, a
+few words to avoid and an adapter of small random numbers for the pack of ru→cs, so that every part of a translation is
+compared.
 --same is the least share of equal lines in percent; --max-time and --max-memory are the greatest ratios Rust / C#;
 --max-overhead is the most memory in MB the Rust core may take above the size of the packs of the route.
 Standard library only. Memory is measured on Linux and macOS.
@@ -25,6 +26,9 @@ def sentences():
 
 # words that the packs use in the translations of these sentences, so that they have to look for others
 AVOID = "# words to avoid, only for the comparison\nmotor*\ndobře\ndobre\nještě\nešte\nteď\nteraz\nvod*\n"
+# forms that stand in the sentences, as if they were names
+GLOSSARY = "# only for the comparison\nкрышку\tKRYT\nминутку\tMINUTU\nТы\tTY\nон\tON\nсейчас\n"
+MEMORY = '{"source":"Погоди,  дай мне минутку, я сеи\u0306час вернусь.","target":"Corrected by hand."}\n'
 
 
 def write_adapter(model, path):
@@ -95,14 +99,17 @@ def main():
             avoid.write_text(AVOID, encoding="utf-8")
             for terms in SPOKEN.parent.glob("terms-*.tsv"):
                 shutil.copy(terms, home)
+            Path(home, "glossary-ru-cs.tsv").write_text(GLOSSARY, encoding="utf-8")
+            for to in o.to:
+                Path(home, f"memory-ru-{to}.jsonl").write_text(MEMORY, encoding="utf-8")
             write_adapter(next(Path(o.models).glob("*ru-cs*.iris")), adapter)
         wishes = ["--avoid", str(avoid), "--adapter", str(adapter)]
         for to in o.to:
             for search in o.search:
                 options = ["--models", o.models, "--from", "ru", "--to", to] + (["--greedy"] if search == "greedy" else [])
                 plain = search != "wishes"
-                old, t0, m0 = run(iris + ["lines", "--no-memory"] + options + (["--no-glossary"] if plain else wishes), data, env)
-                new, t1, m1 = run([o.native] + options + ([] if plain else ["--terms", home] + wishes), data, env)
+                old, t0, m0 = run(iris + ["lines"] + options + (["--no-memory", "--no-glossary"] if plain else wishes), data, env)
+                new, t1, m1 = run([o.native] + options + ([] if plain else ["--home", home] + wishes), data, env)
                 where = f"ru→{to} {search}"
                 if old["route"] != new["route"] or not len(old["lines"]) == len(new["lines"]) == len(lines):
                     sys.exit(f"{where}: another route or number of lines")

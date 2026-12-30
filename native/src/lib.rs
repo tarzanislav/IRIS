@@ -10,6 +10,7 @@
 //! - [`sentencepiece`], [`tokenizer`] – text ↔ ids; [`sentences`] – text ↔ sentences,
 //! - [`kernels`] – the arithmetic (AVX2 + FMA, NEON, plain Rust), [`marian`] – the model, [`search`] – the search,
 //! - [`words`], [`wishes`] – terms with inflected forms, words to avoid and the search for them,
+//! - [`memory`] – the memory of corrected sentences and the glossary of names,
 //! - [`adapter`] – what IRIS learned from corrections for one model,
 //! - [`translator`] – all of it together, and routes through other languages,
 //! - [`json`], [`sha256`], [`error`] – own small tools.
@@ -21,7 +22,10 @@ pub mod json;
 pub mod kernels;
 pub mod marian;
 pub mod matrix;
+pub mod memory;
 pub mod model_file;
+mod nfc;
+mod nfc_data;
 mod normalizer;
 pub mod search;
 pub mod sentencepiece;
@@ -48,6 +52,7 @@ pub use adapter::Adapter;
 pub use config::MarianConfig;
 pub use error::Error;
 pub use marian::Marian;
+pub use memory::{Glossary, TranslationMemory};
 pub use model_file::ModelFile;
 pub use tokenizer::MarianTokenizer;
 pub use translator::{Origin, Packs, Pair, RouteTranslator, TranslatedSentence, Translator, Wishes};

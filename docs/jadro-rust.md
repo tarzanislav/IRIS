@@ -7,7 +7,7 @@ učebňa, učenie a čítanie z obrázkov ostávajú v C#.
 ## Zásady
 - **Len štandardná knižnica Rustu**, žiadne crates – ani na zostavenie, ani na testy (kontroluje to CI).
 - **Rovnaké preklady ako C#, na bit:** tie isté výpočty v tom istom poradí. Zlaté súbory v `native/testdata` sú zmrazené.
-- Jadro súbory modelov len číta, nič nezapisuje a nejde na sieť.
+- Jadro súbory modelov aj údaje používateľa (pamäť, slovník, pojmy) len číta, nič nezapisuje a nejde na sieť.
 - Cudzie časti (e^x z .NET podľa AMD, triedy znakov Unicode) sú v `native/NOTICE.txt`.
 
 ## Brány
@@ -18,8 +18,7 @@ učebňa, učenie a čítanie z obrázkov ostávajú v C#.
 | Rovnaké skóre ako C# | splnená na malých modeloch (zlaté súbory), na skutočných príde s rozhraním C |
 | Čas ≤ C# | splnená na všetkých systémoch (0,24–0,60 ×), stráži ju CI |
 | Pamäť ≤ 60 % C# | splnená na referenčnom stroji (0,31–0,51 ×), **na runneroch CI nie** (0,55–1,08 ×, pozri nižšie) |
-| Pojmy, `--avoid` a adaptér ako v C# | splnená, CI ich porovnáva naraz na skutočných balíkoch (`--search wishes`) |
-| Pamäť prekladov, slovník mien | chýba |
+| Pojmy, `--avoid`, adaptér, pamäť prekladov a slovník mien ako v C# | splnená, CI ich porovnáva naraz na skutočných balíkoch (`--search wishes`) |
 | Rozhranie C, prepínač v `iris`, vydanie pre všetky systémy | chýba |
 
 Prvé meranie (120 hovorených viet, 2 vlákna, ten istý stroj, IRIS 0.6.3 → Rust):

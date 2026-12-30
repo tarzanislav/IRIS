@@ -167,7 +167,15 @@ fn translator_wants_the_terms() {
     let sentence = "the night is new.";
     let translate = |sentence: &str, beams, terms: Option<&Terms>, avoid: Option<&AvoidedWords>| {
         translator
-            .translate_sentence(sentence, beams, Wishes { terms, avoid })
+            .translate_sentence(
+                sentence,
+                beams,
+                Wishes {
+                    glossary: None,
+                    terms,
+                    avoid,
+                },
+            )
             .expect("translation")
     };
     let plain = translate(sentence, None, None, None);
@@ -185,7 +193,7 @@ fn translator_wants_the_terms() {
         let texts = [sentence, "the film is new.", sentence].map(str::to_string);
         let wishes = Wishes {
             terms: Some(&terms),
-            avoid: None,
+            ..Wishes::default()
         };
         let batch = translator.translate_sentences(&texts, beams, wishes).expect("batch");
         assert_eq!((&batch[0], &batch[2]), (&wanted, &wanted));

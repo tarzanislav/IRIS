@@ -291,14 +291,14 @@ impl AvoidedWords {
 }
 
 /// A text file; a byte order mark is left out and bytes that are not UTF-8 are replaced, as in .NET.
-fn read_text(path: &Path) -> Result<String, Error> {
+pub(crate) fn read_text(path: &Path) -> Result<String, Error> {
     let bytes = std::fs::read(path)?;
     let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
     Ok(text.into_owned())
 }
 
 /// Lines with their numbers (from 1), without empty ones and comments; a line ends with \n, \r\n or \r.
-fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+pub(crate) fn content_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
     let mut rest = text;
     let mut number = 0;
     std::iter::from_fn(move || loop {

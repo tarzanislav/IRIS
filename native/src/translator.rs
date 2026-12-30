@@ -1,7 +1,6 @@
 //! The translator – tokenizer, model and search together (`Translator.cs`): sentence by sentence, a sentence that is too
 //! long in parts – and routes through other languages (`PackStore.Route`, `TranslationService`): a direct model, else
-//! through Czech, then through English (RU→SK = ru-cs + cs-sk). The translation memory and the glossary of names are not
-//! here yet.
+//! through Czech, then through English (RU→SK = ru-cs + cs-sk).
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -11,6 +10,7 @@ use crate::error::Error;
 
 use super::adapter::Adapter;
 use super::marian::Marian;
+use super::memory::{Glossary, Hidden, TranslationMemory};
 use super::search::{self, Hypothesis};
 use super::sentences;
 use super::wishes;
@@ -34,7 +34,9 @@ pub struct ModelResult {
 pub enum Origin {
     /// The model.
     Model,
-    /// The model with a wanted form of a term.
+    /// The memory of corrected sentences.
+    Memory,
+    /// The model with names put in by the glossary or with a wanted form of a term.
     Glossary,
 }
 
@@ -50,6 +52,8 @@ pub struct TranslatedSentence {
 /// What a translation should contain and do without; by default nothing.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Wishes<'a> {
+    /// names that are hidden from the model and come back in their wanted form
+    pub glossary: Option<&'a Glossary>,
     pub terms: Option<&'a Terms>,
     pub avoid: Option<&'a AvoidedWords>,
 }
@@ -121,15 +125,99 @@ impl Translator {
         Ok((sentences::join_segments(&segments, &texts), translated))
     }
 
-    /// Translation of a sentence by the model; a sentence too long for the model is split into parts that fit – at ", ; :" or
-    /// between words, as near the middle as possible – and their translations are joined with a space. A term of the wishes
-    /// is translated with one of its forms and the words to avoid are avoided where the model can do it.
+    /// Translation of a sentence. Names of the glossary are hidden from the model behind numbers and come back in their
+    /// wanted form; a term of the wishes is translated with one of its forms and the words to avoid are avoided where the
+    /// model can do it; a sentence too long for the model is translated in parts.
     pub fn translate_sentence(
         &self,
         sentence: &str,
         beams: Option<usize>,
         wishes: Wishes,
     ) -> Result<TranslatedSentence, Error> {
+        Ok(self
+            .translate_sentences(&[sentence.to_string()], beams, wishes)?
+            .remove(0))
+    }
+
+    /// Translations of sentences (each as [`Translator::translate_sentence`]). Greedy translates the sentences that fit in
+    /// batches of [`BATCH`] (one decoder session, each sentence its own source) – so the weights of the model are read once for
+    /// the whole batch; the result is the same to the bit as one by one.
+    pub fn translate_sentences(
+        &self,
+        sentences: &[String],
+        beams: Option<usize>,
+        wishes: Wishes,
+    ) -> Result<Vec<TranslatedSentence>, Error> {
+        let hidden: Vec<Option<Hidden>> = sentences
+            .iter()
+            .map(|s| wishes.glossary.and_then(|glossary| glossary.hide(s)))
+            .collect();
+        // what the model sees: a sentence with hidden names, or as it is
+        let seen: Vec<&str> = sentences
+            .iter()
+            .zip(&hidden)
+            .map(|(sentence, hidden)| match hidden {
+                Some(hidden) if !hidden.marks.is_empty() => hidden.text.as_str(),
+                _ => sentence.as_str(),
+            })
+            .collect();
+        let mut own: Vec<Option<ModelResult>> = vec![None; seen.len()];
+        if beams.unwrap_or_else(|| self.model_beams()) == 1 {
+            let max = self.model.config().max_positions;
+            let mut fitting: Vec<(usize, Vec<Id>)> = seen
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (i, self.tokenizer.encode(s)))
+                .filter(|(_, ids)| ids.len() <= max)
+                .collect();
+            for chunk in fitting.chunks_mut(BATCH) {
+                let sources = chunk
+                    .iter()
+                    .map(|(_, ids)| self.model.encode(ids))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut session = self.model.session(sources.iter().collect());
+                let hypotheses = search::greedy_batch(&mut session, &self.model.config().search)?;
+                for ((i, source), best) in chunk.iter_mut().zip(hypotheses) {
+                    own[*i] = Some(self.result(std::mem::take(source), best));
+                }
+            }
+        }
+        let mut results = Vec::with_capacity(sentences.len());
+        for (((sentence, hidden), seen), own) in sentences.iter().zip(&hidden).zip(seen).zip(own) {
+            let mut result = self.model_text(seen, own, beams, wishes)?;
+            if let Some(hidden) = hidden {
+                let mut refused = None;
+                if hidden.marks.is_empty() {
+                    refused = Some("the sentence has no free placeholder numbers; translated without the glossary");
+                } else if let Some(text) = hidden.restore(&result.translation) {
+                    result.translation = text;
+                    result.origin = Origin::Glossary;
+                } else {
+                    refused =
+                        Some("the glossary terms did not survive the translation; translated without the glossary");
+                    result = self.model_text(sentence, None, beams, wishes)?;
+                }
+                result.note = join_notes(refused.map(str::to_string), result.note);
+            }
+            result.source.clone_from(sentence);
+            results.push(result);
+        }
+        Ok(results)
+    }
+
+    /// The model's translation of a sentence (`own` when it is already known) with the terms and without the words to avoid; a
+    /// sentence too long for the model is split into parts that fit – at ", ; :" or between words, as near the middle as
+    /// possible – and their translations are joined with a space.
+    fn model_text(
+        &self,
+        sentence: &str,
+        own: Option<ModelResult>,
+        beams: Option<usize>,
+        wishes: Wishes,
+    ) -> Result<TranslatedSentence, Error> {
+        if let Some(own) = own {
+            return self.fulfil(sentence, own, beams, wishes);
+        }
         if self.fits(sentence) {
             return self.fulfil(sentence, self.run_model(sentence, beams)?, beams, wishes);
         }
@@ -156,46 +244,6 @@ impl Translator {
             result.note = join_notes(result.note, part.note);
         }
         Ok(result)
-    }
-
-    /// Translations of sentences (each as [`Translator::translate_sentence`]). Greedy translates the sentences that fit in
-    /// batches of [`BATCH`] (one decoder session, each sentence its own source) – so the weights of the model are read once for
-    /// the whole batch; the result is the same to the bit as one by one.
-    pub fn translate_sentences(
-        &self,
-        sentences: &[String],
-        beams: Option<usize>,
-        wishes: Wishes,
-    ) -> Result<Vec<TranslatedSentence>, Error> {
-        let mut own: Vec<Option<ModelResult>> = vec![None; sentences.len()];
-        if beams.unwrap_or_else(|| self.model_beams()) == 1 {
-            let max = self.model.config().max_positions;
-            let mut fitting: Vec<(usize, Vec<Id>)> = sentences
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i, self.tokenizer.encode(s)))
-                .filter(|(_, ids)| ids.len() <= max)
-                .collect();
-            for chunk in fitting.chunks_mut(BATCH) {
-                let sources = chunk
-                    .iter()
-                    .map(|(_, ids)| self.model.encode(ids))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut session = self.model.session(sources.iter().collect());
-                let hypotheses = search::greedy_batch(&mut session, &self.model.config().search)?;
-                for ((i, source), best) in chunk.iter_mut().zip(hypotheses) {
-                    own[*i] = Some(self.result(std::mem::take(source), best));
-                }
-            }
-        }
-        sentences
-            .iter()
-            .zip(own)
-            .map(|(sentence, own)| match own {
-                Some(own) => self.fulfil(sentence, own, beams, wishes),
-                None => self.translate_sentence(sentence, beams, wishes),
-            })
-            .collect()
     }
 
     /// The translation of a sentence that fits: the model's own when it already has a wanted form of every term and no word to
@@ -503,8 +551,10 @@ pub fn route_from(pairs: &HashSet<Pair>, source: &str, target: &str) -> Option<V
 pub struct RouteTranslator {
     route: Vec<Pair>,
     translators: HashMap<Pair, Translator>,
+    glossaries: HashMap<Pair, Glossary>,
     terms: HashMap<Pair, Terms>,
     avoid: Option<AvoidedWords>,
+    memory: Option<TranslationMemory>,
 }
 
 impl RouteTranslator {
@@ -512,8 +562,10 @@ impl RouteTranslator {
         Self {
             route,
             translators,
+            glossaries: HashMap::new(),
             terms: HashMap::new(),
             avoid: None,
+            memory: None,
         }
     }
 
@@ -583,6 +635,16 @@ impl RouteTranslator {
         self.translators.values_mut()
     }
 
+    /// The memory of corrected sentences of the whole direction (e.g. ru → sk): a sentence in it is not translated at all.
+    pub fn set_memory(&mut self, memory: TranslationMemory) {
+        self.memory = Some(memory);
+    }
+
+    /// Names of one step of the route.
+    pub fn set_glossary(&mut self, pair: Pair, glossary: Glossary) {
+        self.glossaries.insert(pair, glossary);
+    }
+
     /// Terms with inflected forms of one step of the route (e.g. of ru-cs and of cs-sk for ru → sk).
     pub fn set_terms(&mut self, pair: Pair, terms: Terms) {
         self.terms.insert(pair, terms);
@@ -603,11 +665,21 @@ impl RouteTranslator {
     /// shared batches.
     pub fn translate_texts(&self, texts: &[&str], beams: Option<usize>) -> Result<Vec<String>, Error> {
         let segments: Vec<Vec<sentences::Segment>> = texts.iter().map(|t| sentences::split(t)).collect();
-        let mut sentences: Vec<String> = segments
+        let sources: Vec<&str> = segments
             .iter()
             .flatten()
-            .filter(|u| u.sentence)
-            .map(|u| u.text.clone())
+            .filter(|s| s.sentence)
+            .map(|s| s.text.as_str())
+            .collect();
+        let mut translations: Vec<Option<String>> = match &self.memory {
+            Some(memory) => sources.iter().map(|s| memory.get(s)).collect::<Result<_, _>>()?,
+            None => vec![None; sources.len()],
+        };
+        let mut sentences: Vec<String> = sources
+            .iter()
+            .zip(&translations)
+            .filter(|(_, t)| t.is_none())
+            .map(|(s, _)| s.to_string())
             .collect();
         for pair in &self.route {
             let translator = self
@@ -615,13 +687,18 @@ impl RouteTranslator {
                 .get(pair)
                 .ok_or_else(|| Error::Invalid(format!("model {pair} is missing")))?;
             let wishes = Wishes {
+                glossary: self.glossaries.get(pair),
                 terms: self.terms.get(pair),
                 avoid: self.avoid.as_ref(),
             };
             let translated = translator.translate_sentences(&sentences, beams, wishes)?;
             sentences = translated.into_iter().map(|t| t.translation).collect();
         }
-        let mut translations = sentences.into_iter();
+        let missing = translations.iter_mut().filter(|t| t.is_none());
+        missing
+            .zip(sentences)
+            .for_each(|(place, translation)| *place = Some(translation));
+        let mut translations = translations.into_iter().flatten();
         Ok(segments
             .iter()
             .map(|u| {
