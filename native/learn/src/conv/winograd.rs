@@ -60,10 +60,9 @@ pub(super) fn fits(p: &ConvParameters, pad: usize, pool: (usize, usize)) -> bool
 #[derive(Default)]
 pub struct Workspace {
     threads: usize,
-    /// V of a chunk (on the way back dV takes its place), M, U and dU
+    /// V of a chunk (on the way back dV takes its place), M and dU
     v: Buffer,
     m: Buffer,
-    u: Buffer,
     du: Buffer,
     packed: Vec<PackedB>,
     /// the gradients of the neighbourhoods of another convolution
@@ -85,7 +84,7 @@ impl Workspace {
 
     /// Bytes of memory it holds, without the packed filters (as many again as the filters).
     pub fn bytes(&self) -> usize {
-        let buffers = [&self.v, &self.m, &self.u, &self.du, &self.gathered];
+        let buffers = [&self.v, &self.m, &self.du, &self.gathered];
         buffers.iter().map(|b| b.bytes()).sum()
     }
 }
@@ -228,7 +227,9 @@ macro_rules! with_tiles {
     }};
 }
 
-/// z = the convolution of x [pixels, inputs] with the weights; the moments of z are gathered on the way when asked for.
+/// z = the convolution of x [pixels, inputs] with the weights; the moments of z are gathered on the way when asked for. The
+/// turned filters are left in `filters` for the way back.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn convolve(
     path: KernelPath,
     p: &ConvParameters,
@@ -236,14 +237,16 @@ pub(super) fn convolve(
     level: &Level,
     z: &mut [f32],
     learning: bool,
+    filters: &mut Buffer,
     work: &mut Workspace,
 ) -> Option<Moments> {
     assert!(x.len() == level.pixels() * p.inputs && z.len() == level.pixels() * p.outputs);
     let pass = Pass { path, p, x, level };
-    with_tiles!(pass.convolve(z, learning, work))
+    with_tiles!(pass.convolve(z, learning, filters, work))
 }
 
-/// Adds the gradient of the weights to `gw`, and writes the gradient of the input into `dx` when it is given.
+/// Adds the gradient of the weights to `gw`, and writes the gradient of the input into `dx` when it is given; `filters`
+/// are those that [`convolve`] turned, with the same weights.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn backward(
     path: KernelPath,
@@ -253,13 +256,14 @@ pub(super) fn backward(
     slopes: &Slopes,
     gw: &mut [f32],
     dx: Option<&mut [f32]>,
+    filters: &mut Buffer,
     work: &mut Workspace,
 ) {
     let level = back.conv;
     assert!(x.len() == level.pixels() * p.inputs && gw.len() == p.weight.len());
     assert!(dx.as_ref().is_none_or(|dx| dx.len() == x.len()));
     let pass = Pass { path, p, x, level };
-    with_tiles!(pass.backward(back, slopes, gw, dx, work));
+    with_tiles!(pass.backward(back, slopes, gw, dx, filters, work));
 }
 
 impl Pass<'_> {
@@ -268,10 +272,14 @@ impl Pass<'_> {
         points: &Points<f32, K>,
         z: &mut [f32],
         learning: bool,
+        filters: &mut Buffer,
         work: &mut Workspace,
     ) -> Option<Moments> {
         let (inputs, outputs) = (self.p.inputs, self.p.outputs);
-        clocked!("wino filters", self.turn_filters::<K, N>(points, work, false));
+        clocked!("wino filters", {
+            let u = self.turn_filters::<K, N>(points, filters);
+            self.pack_filters::<N>(u, work, false);
+        });
         let z = Shared::new(z);
         let zeros = vec![0.0; inputs];
         let mut sums = vec![0f64; 2 * outputs];
@@ -346,6 +354,7 @@ impl Pass<'_> {
         dispatch(self.path, input);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn backward<const K: usize, const M: usize, const N: usize>(
         &self,
         points: &Points<f32, K>,
@@ -353,11 +362,13 @@ impl Pass<'_> {
         slopes: &Slopes,
         gw: &mut [f32],
         dx: Option<&mut [f32]>,
+        filters: &mut Buffer,
         work: &mut Workspace,
     ) {
         let (inputs, outputs, level) = (self.p.inputs, self.p.outputs, self.level);
         if dx.is_some() {
-            clocked!("wino filters", self.turn_filters::<K, N>(points, work, true));
+            let u = Turned::new(filters, N, outputs, inputs);
+            clocked!("wino filters", self.pack_filters::<N>(u, work, true));
         }
         let du = Turned::new(&mut work.du, N, outputs, inputs);
         let dx = dx.map(Shared::new);
@@ -482,15 +493,24 @@ impl Pass<'_> {
         );
     }
 
-    /// U packed for the products: [inputs, outputs], or for the way back Uᵀ.
-    fn turn_filters<const K: usize, const N: usize>(&self, points: &Points<f32, K>, work: &mut Workspace, back: bool) {
+    /// U of the filters, kept with a row per output, as the weights are.
+    fn turn_filters<'a, const K: usize, const N: usize>(
+        &self,
+        points: &Points<f32, K>,
+        filters: &'a mut Buffer,
+    ) -> Turned<'a> {
         let (inputs, outputs) = (self.p.inputs, self.p.outputs);
-        // U is kept with a row per output, as the weights are
-        let u = Turned::new(&mut work.u, N, outputs, inputs);
+        let u = Turned::new(filters, N, outputs, inputs);
         share(outputs, N * WIDE_POINTS * inputs * outputs, |output| {
             let w = &self.p.weight[output * 9 * inputs..(output + 1) * 9 * inputs];
             dispatch(self.path, Filter::<K, N> { points, w, u, output });
         });
+        u
+    }
+
+    /// U packed for the products: [inputs, outputs], or for the way back Uᵀ.
+    fn pack_filters<const N: usize>(&self, u: Turned, work: &mut Workspace, back: bool) {
+        let (inputs, outputs) = (self.p.inputs, self.p.outputs);
         let all = N * WIDE_POINTS;
         if work.packed.len() < all {
             work.packed.resize_with(all, PackedB::default);

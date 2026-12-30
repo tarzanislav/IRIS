@@ -119,6 +119,8 @@ pub struct ConvLayer {
     z: Buffer,
     output: Buffer,
     input_gradient: Buffer,
+    /// the turned filters of Winograd's way, from the way there for the way back
+    filters: Buffer,
     normal: Normal,
     /// the sums of the picture for the gradient of the first convolution
     neighbours: Option<first::Neighbours>,
@@ -153,6 +155,7 @@ impl ConvLayer {
             z: Buffer::default(),
             output: Buffer::default(),
             input_gradient: Buffer::default(),
+            filters: Buffer::default(),
             normal: Normal::default(),
             neighbours: None,
         }
@@ -175,7 +178,7 @@ impl ConvLayer {
 
     /// Bytes of memory the layer holds.
     pub fn bytes(&self) -> usize {
-        self.z.bytes() + self.output.bytes() + self.input_gradient.bytes()
+        self.z.bytes() + self.output.bytes() + self.input_gradient.bytes() + self.filters.bytes()
     }
 
     /// Forward in learning: x has the pixels of `level` × inputs. Normalizes by the statistics of the batch (all pixels of
@@ -233,7 +236,8 @@ impl ConvLayer {
             _ => self.z.sized(self.conv.pixels() * p.outputs),
         };
         if self.way == Way::Winograd {
-            return winograd::convolve(self.path, p, x, &self.conv, z, learning, work);
+            let filters = &mut self.filters;
+            return winograd::convolve(self.path, p, x, &self.conv, z, learning, filters, work);
         }
         clocked!(
             "general",
@@ -317,7 +321,8 @@ impl ConvLayer {
         let slopes = normal.slopes(&sums, conv.pixels(), g);
         let dx = input_gradient.then(|| self.input_gradient.sized(x.len()));
         if self.way == Way::Winograd {
-            winograd::backward(path, p, x, &back, &slopes, &mut g.weight, dx, work);
+            let filters = &mut self.filters;
+            winograd::backward(path, p, x, &back, &slopes, &mut g.weight, dx, filters, work);
             return;
         }
         clocked!("general back", {
