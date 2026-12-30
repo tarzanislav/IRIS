@@ -6,7 +6,7 @@
 
 use std::ops::Range;
 
-use super::lanes::{dispatch, Kernel, Lanes};
+use super::lanes::{dispatch, prefetch, Kernel, Lanes};
 use super::{share, ConvParameters, KernelPath, Level, Shared, EPSILON, MOMENTUM};
 
 /// `$body` for the vectors of `$count` channels: channel `$k`, lanes `$n` (all but the last vector are whole).
@@ -422,6 +422,7 @@ impl Back<'_> {
         part: Range<usize>,
         target: *mut f32,
         (apart, stride): (usize, usize),
+        ahead: bool,
     ) {
         let channels = self.normal.channels();
         let (high, wide) = self.pool;
@@ -449,10 +450,24 @@ impl Back<'_> {
         let mut r = 0;
         while r < rows {
             let z = self.z.as_ptr().add(self.conv.pixel(line, y + r, x) * channels);
+            if ahead {
+                for row in 0..high.min(rows - r) {
+                    prefetch::<L>(
+                        z.wrapping_add(row * width + columns * channels + part.start),
+                        columns,
+                        channels,
+                        part.len(),
+                    );
+                }
+            }
             let target = target.add(r * stride);
             if (y + r) / high < self.out.height() {
                 let gradient = self.out.pixel(line, (y + r) / high, 0) + x / wide;
                 let gradient = self.gradient.as_ptr().wrapping_add(gradient * channels);
+                if ahead {
+                    let next = gradient.wrapping_add(count * channels + part.start);
+                    prefetch::<L>(next, count, channels, part.len());
+                }
                 self.normal
                     .spread::<L>(z, windows, gradient, slopes, part.clone(), target, places);
                 // the columns at the right that the pooling leaves over
@@ -479,7 +494,7 @@ impl Back<'_> {
                 let Row(back, slopes, line, y, rows, target) = self;
                 let (width, channels) = (back.conv.widths()[line], back.normal.channels());
                 let steps = (channels, width * channels);
-                back.block::<L>(slopes, (line, y, 0), (rows, width), 0..channels, target, steps);
+                back.block::<L>(slopes, (line, y, 0), (rows, width), 0..channels, target, steps, false);
             }
         }
         let channels = self.normal.channels();

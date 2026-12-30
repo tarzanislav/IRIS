@@ -38,6 +38,10 @@ pub(crate) trait Lanes: Copy {
     /// a where the mask is zero.
     unsafe fn without(a: Self::V, mask: Self::V) -> Self::V;
 
+    /// Asks for a line of the cache before it is needed; any address will do.
+    #[inline(always)]
+    fn prefetch(_p: *const f32) {}
+
     #[inline(always)]
     unsafe fn zero() -> Self::V {
         Self::splat(0.0)
@@ -63,6 +67,17 @@ pub(crate) trait Lanes: Copy {
         let mut lanes = [0f32; 8];
         Self::store(lanes.as_mut_ptr(), v);
         std::ptr::copy_nonoverlapping(lanes.as_ptr(), p, n);
+    }
+}
+
+/// Asks for `count` values of pixels in the row of pixels at `p`, before a tile needs them. The processor does that itself for
+/// what is read in order; tiles jump from row to row, and each row goes on only some pixels.
+#[inline(always)]
+pub(crate) fn prefetch<L: Lanes>(p: *const f32, pixels: usize, channels: usize, count: usize) {
+    for pixel in 0..pixels {
+        for line in (0..count).step_by(16) {
+            L::prefetch(p.wrapping_add(pixel * channels + line));
+        }
     }
 }
 
@@ -157,6 +172,11 @@ macro_rules! eight_lanes {
             unsafe fn store(p: *mut f32, v: __m256) {
                 _mm256_storeu_ps(p, v)
             }
+            #[inline(always)]
+            fn prefetch(p: *const f32) {
+                // SAFETY: every x86-64 processor has this, and it reads nothing
+                unsafe { _mm_prefetch::<_MM_HINT_T0>(p.cast()) }
+            }
             instructions! { __m256;
                 add(a, b) => _mm256_add_ps(a, b);
                 sub(a, b) => _mm256_sub_ps(a, b);
@@ -208,6 +228,11 @@ impl Lanes for Sse2 {
     #[inline(always)]
     unsafe fn store(p: *mut f32, v: __m128) {
         _mm_storeu_ps(p, v)
+    }
+    #[inline(always)]
+    fn prefetch(p: *const f32) {
+        // SAFETY: every x86-64 processor has this, and it reads nothing
+        unsafe { _mm_prefetch::<_MM_HINT_T0>(p.cast()) }
     }
     instructions! { __m128;
         add(a, b) => _mm_add_ps(a, b);

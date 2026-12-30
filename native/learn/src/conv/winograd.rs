@@ -24,7 +24,7 @@ use std::ops::Range;
 
 use iris_core::team;
 
-use super::lanes::{dispatch, Kernel, Lanes};
+use super::lanes::{dispatch, prefetch, Kernel, Lanes};
 use super::norm::{Back, Moments, Slopes};
 use super::{share, Buffer, ConvParameters, KernelPath, Level, Shared};
 use crate::gemm::{multiply, multiply_long, Columns, PackedB, Rows};
@@ -556,6 +556,9 @@ impl<const K: usize, const N: usize> Kernel for Input<'_, K, N> {
             }
             for from in (0..inputs).step_by(STRETCH) {
                 let count = STRETCH.min(inputs - from);
+                for row in &pixels {
+                    prefetch::<L>(row[1].wrapping_add(WIDE * inputs + from), WIDE, inputs, count);
+                }
                 for j in (0..count).step_by(L::N) {
                     let k = from + j;
                     // Bᵀ x: column by column
@@ -614,6 +617,10 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Output<'_, K, M,
             for from in (0..outputs).step_by(STRETCH) {
                 let count = STRETCH.min(outputs - from);
                 self.m.take::<L>(group.place + t, from, count, desk);
+                for r in 0..rows {
+                    let next = z.wrapping_add(r * stride + WIDE * outputs + from);
+                    prefetch::<L>(next, WIDE, outputs, count);
+                }
                 for j in (0..count).step_by(L::N) {
                     let k = from + j;
                     // Aᵀ M: column by column
@@ -677,6 +684,7 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Gradient<'_, K, 
                     from..from + count,
                     dz,
                     (STRETCH, WIDE * STRETCH),
+                    true,
                 );
                 for k in (0..count).step_by(L::N) {
                     // A dz: column by column
