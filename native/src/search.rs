@@ -84,7 +84,8 @@ pub fn search(
         while !is_last && running.len() < at_once.max(1) {
             match sources()? {
                 Some(source) => {
-                    session.push(&Arc::new(source), beams);
+                    // all the beams start the same, so the first step needs one row
+                    session.push(&Arc::new(source), 1);
                     running.push((started, State::new(beams, settings)));
                     started += 1;
                 }
@@ -94,25 +95,30 @@ pub fn search(
         if running.is_empty() {
             return Ok(());
         }
-        let tokens: Vec<Id> = running
+        // each row of the session: its sentence, its beam and the token to continue with
+        let rows: Vec<(&State, usize, Id)> = running
             .iter()
-            .flat_map(|(_, state)| state.last_tokens())
-            .copied()
+            .flat_map(|(_, state)| state.last_tokens().iter().enumerate().map(move |(b, &t)| (state, b, t)))
             .collect();
+        let tokens: Vec<Id> = rows.iter().map(|row| row.2).collect();
         let logits = session.step(&tokens)?;
-        let found = team::each(logits.chunks_exact_mut(vocabulary), |r, row| {
-            running[r / beams].1.look(r % beams, row, path, settings)
-        });
-        let mut parents = Vec::with_capacity(tokens.len());
+        let found = team::each(
+            logits.chunks_exact_mut(vocabulary).zip(rows),
+            |_, (logits, (state, beam, _))| state.look(beam, logits, path, settings),
+        );
+        let mut parents = Vec::with_capacity(running.len() * beams);
         let mut still_running = Vec::with_capacity(running.len());
-        for (s, ((sentence, mut state), found)) in running.into_iter().zip(found.chunks(beams)).enumerate() {
-            match state.advance(found, settings) {
+        let mut first = 0;
+        for (sentence, mut state) in running {
+            let count = state.last_tokens().len();
+            match state.advance(&found[first..first + count], settings) {
                 Step::Ended(best) => done(sentence, best)?,
                 Step::GoesOn(from) => {
-                    parents.extend(from.into_iter().map(|b| s * beams + b));
+                    parents.extend(from.into_iter().map(|b| first + b));
                     still_running.push((sentence, state));
                 }
             }
+            first += count;
         }
         running = still_running;
         session.reorder(&parents);
@@ -206,6 +212,7 @@ impl Greedy {
 struct Beams {
     running: Vec<Vec<Id>>,
     running_scores: Vec<f32>,
+    /// one per row of the session: at the start all the beams are the same, so one row stands for them
     last_tokens: Vec<Id>,
     finished: Vec<Vec<Id>>,
     finished_scores: Vec<f32>,
@@ -219,7 +226,7 @@ impl Beams {
         Self {
             running: vec![Vec::new(); beams],
             running_scores: (0..beams).map(|b| if b == 0 { 0.0 } else { EXCLUDE }).collect(),
-            last_tokens: vec![n.start_id; beams],
+            last_tokens: vec![n.start_id],
             finished: vec![Vec::new(); beams],
             finished_scores: vec![EXCLUDE; beams],
             is_finished: vec![false; beams],
@@ -307,18 +314,13 @@ impl Beams {
         self.finished_scores = new_scores;
         self.is_finished = new_is_finished;
 
-        let mut parents = vec![0usize; beams];
-        let mut new_running = Vec::with_capacity(beams);
-        for b in 0..beams {
-            let c = next_beams[b];
-            parents[b] = best[c].0;
-            let mut h = self.running[best[c].0].clone();
-            h.push(best[c].1);
-            new_running.push(h);
-            self.running_scores[b] = open_scores[c];
-            self.last_tokens[b] = best[c].1;
-        }
-        self.running = new_running;
+        let parents: Vec<usize> = next_beams.iter().map(|&c| best[c].0).collect();
+        self.last_tokens = next_beams.iter().map(|&c| best[c].1).collect();
+        self.running_scores = next_beams.iter().map(|&c| open_scores[c]).collect();
+        let continued = parents.iter().zip(&self.last_tokens);
+        self.running = continued
+            .map(|(&p, &token)| self.running[p].iter().copied().chain([token]).collect())
+            .collect();
         self.length += 1;
 
         // can a running beam still beat the worst finished one?
