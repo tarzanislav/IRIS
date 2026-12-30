@@ -56,14 +56,19 @@ fn bench(start: &str, lines: &str, threads: &str, seconds: &str) -> Outcome {
     for _ in 0..2 {
         trainer.step(&batch, 1e-6);
     }
+    #[cfg(feature = "clock")]
+    iris_learn::clock::take();
     let (mut best, mut count) = (f64::MAX, 0);
+    let mut parts = Parts::default();
     let watch = Instant::now();
     while watch.elapsed().as_secs_f64() < seconds || count < 3 {
         let start = Instant::now();
         trainer.step(&batch, 1e-6);
         best = best.min(start.elapsed().as_secs_f64());
+        parts.add();
         count += 1;
     }
+    parts.print(best);
     let mean = watch.elapsed().as_secs_f64() / count as f64;
     println!(
         "Rust {} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s (krokov {count})",
@@ -75,6 +80,31 @@ fn bench(start: &str, lines: &str, threads: &str, seconds: &str) -> Outcome {
         batch.len() as f64 / best
     );
     Ok(())
+}
+
+/// The quickest time of every part over the steps (see the feature `clock`); without it nothing.
+#[derive(Default)]
+struct Parts(Vec<(&'static str, f64)>);
+
+impl Parts {
+    #[cfg(feature = "clock")]
+    fn add(&mut self) {
+        for (name, seconds, _) in iris_learn::clock::take() {
+            match self.0.iter_mut().find(|(n, _)| *n == name) {
+                Some(part) => part.1 = part.1.min(seconds),
+                None => self.0.push((name, seconds)),
+            }
+        }
+    }
+
+    #[cfg(not(feature = "clock"))]
+    fn add(&mut self) {}
+
+    fn print(&self, step: f64) {
+        for (name, seconds) in &self.0 {
+            println!("  {name:<16} {:7.1} ms {:5.1} %", seconds * 1e3, 100.0 * seconds / step);
+        }
+    }
 }
 
 fn cer(start: &str, learn: &str, test: &str, steps: &str, rate: &str, threads: &str) -> Outcome {

@@ -18,6 +18,7 @@ mod tests;
 
 use iris_core::kernels::KernelPath;
 
+use crate::clock::clocked;
 use crate::weights::ConvParameters;
 
 pub use buffer::Buffer;
@@ -180,13 +181,18 @@ impl ConvLayer {
     /// Forward in learning: x has the pixels of `level` × inputs. Normalizes by the statistics of the batch (all pixels of
     /// all lines) and moves the running ones.
     pub fn learn(&mut self, p: &mut ConvParameters, x: &[f32], level: &Level, work: &mut Workspace) {
+        clocked!("conv forward", self.learn_timed(p, x, level, work))
+    }
+
+    fn learn_timed(&mut self, p: &mut ConvParameters, x: &[f32], level: &Level, work: &mut Workspace) {
         self.neighbours = (self.way == Way::First).then(|| first::Neighbours::new(x, level));
         self.set_levels(p, x, level);
         let moments = match &self.neighbours {
             Some(neighbours) => neighbours.moments(&p.weight),
             None => {
                 let gathered = self.convolve(p, x, true, work);
-                gathered.unwrap_or_else(|| norm::Moments::of(self.path, &self.z, &p.mean))
+                let of = || clocked!("conv moments", norm::Moments::of(self.path, &self.z, &p.mean));
+                gathered.unwrap_or_else(of)
             }
         };
         self.normal.learn(p, &moments);
@@ -229,7 +235,10 @@ impl ConvLayer {
         if self.way == Way::Winograd {
             return winograd::convolve(self.path, p, x, &self.conv, z, learning, work);
         }
-        general::convolve(self.path, p, self.pad, x, &self.input, &self.conv, z);
+        clocked!(
+            "general",
+            general::convolve(self.path, p, self.pad, x, &self.input, &self.conv, z)
+        );
         None
     }
 
@@ -237,9 +246,15 @@ impl ConvLayer {
         let output = self.output.sized(self.out.pixels() * p.outputs);
         let (path, normal, pool, conv) = (self.path, &self.normal, self.pool, &self.conv);
         if self.way == Way::First {
-            first::forward(path, p, x, conv, normal, pool, &self.out, output);
+            clocked!(
+                "first forward",
+                first::forward(path, p, x, conv, normal, pool, &self.out, output)
+            );
         } else {
-            norm::activate(path, normal, pool, &self.z, conv, &self.out, output);
+            clocked!(
+                "conv activate",
+                norm::activate(path, normal, pool, &self.z, conv, &self.out, output)
+            );
         }
     }
 
@@ -247,6 +262,21 @@ impl ConvLayer {
     /// parameters to `g`, and works out the gradient of the input when asked for it. The first convolution has none to
     /// give: nothing is learned before it.
     pub fn backward(
+        &mut self,
+        p: &ConvParameters,
+        x: &[f32],
+        gradient: &[f32],
+        g: &mut ConvParameters,
+        input_gradient: bool,
+        work: &mut Workspace,
+    ) {
+        clocked!(
+            "conv backward",
+            self.backward_timed(p, x, gradient, g, input_gradient, work)
+        )
+    }
+
+    fn backward_timed(
         &mut self,
         p: &ConvParameters,
         x: &[f32],
@@ -268,7 +298,9 @@ impl ConvLayer {
                 "the first convolution gives no gradient of the picture"
             );
             let neighbours = self.neighbours.as_ref().expect("backward follows learn");
-            first::backward(path, p, x, conv, neighbours, normal, self.pool, &self.out, gradient, g);
+            clocked!("first backward", {
+                first::backward(path, p, x, conv, neighbours, normal, self.pool, &self.out, gradient, g)
+            });
             return;
         }
         let back = Back {
@@ -281,18 +313,21 @@ impl ConvLayer {
             output: &self.output,
             gradient,
         };
-        let slopes = normal.slopes(&back.sums(&p.beta), conv.pixels(), g);
+        let sums = clocked!("conv back sums", back.sums(&p.beta));
+        let slopes = normal.slopes(&sums, conv.pixels(), g);
         let dx = input_gradient.then(|| self.input_gradient.sized(x.len()));
         if self.way == Way::Winograd {
             winograd::backward(path, p, x, &back, &slopes, &mut g.weight, dx, work);
             return;
         }
-        let mut dz = Buffer::default();
-        let dz = dz.sized(self.z.len());
-        back.whole(&slopes, dz);
-        general::weight_gradient(path, p, self.pad, x, &self.input, conv, dz, &mut g.weight);
-        if let Some(dx) = dx {
-            general::input_gradient(path, p, self.pad, &self.input, conv, dz, dx, work.gathered());
-        }
+        clocked!("general back", {
+            let mut dz = Buffer::default();
+            let dz = dz.sized(self.z.len());
+            back.whole(&slopes, dz);
+            general::weight_gradient(path, p, self.pad, x, &self.input, conv, dz, &mut g.weight);
+            if let Some(dx) = dx {
+                general::input_gradient(path, p, self.pad, &self.input, conv, dz, dx, work.gathered());
+            }
+        })
     }
 }

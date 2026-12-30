@@ -31,6 +31,7 @@ use iris_core::team;
 use super::lanes::{dispatch, prefetch, Kernel, Lanes};
 use super::norm::{Back, Moments, Slopes};
 use super::{share, Buffer, ConvParameters, KernelPath, Level, Shared};
+use crate::clock::clocked;
 use crate::gemm::{multiply, multiply_long, Columns, PackedB, Rows};
 use points::*;
 
@@ -270,7 +271,7 @@ impl Pass<'_> {
         work: &mut Workspace,
     ) -> Option<Moments> {
         let (inputs, outputs) = (self.p.inputs, self.p.outputs);
-        self.turn_filters::<K, N>(points, work, false);
+        clocked!("wino filters", self.turn_filters::<K, N>(points, work, false));
         let z = Shared::new(z);
         let zeros = vec![0.0; inputs];
         let mut sums = vec![0f64; 2 * outputs];
@@ -281,36 +282,45 @@ impl Pass<'_> {
             let m = Turned::new(&mut work.m, N, tiles, outputs);
             let packed = &work.packed;
             let values = N * WIDE_POINTS * tiles;
-            share(groups.len(), values * inputs, |i| {
-                self.turn_group::<K, N>(points, &zeros, groups[i], v);
-            });
+            clocked!(
+                "wino input",
+                share(groups.len(), values * inputs, |i| {
+                    self.turn_group::<K, N>(points, &zeros, groups[i], v);
+                })
+            );
             let products = Products::new(N, tiles, work.threads);
-            share(products.count(), values * inputs * outputs, |i| {
-                let (point, rows) = products.piece(i);
-                // SAFETY: V is only read now, and every product writes its own part of M
-                let (v, m) = unsafe { (v.rows(point, rows.clone()), m.rows(point, rows.clone())) };
-                let v = Rows {
-                    data: v,
-                    stride: inputs,
-                };
-                multiply(self.path, &v, &packed[point], rows.len(), m, outputs, false);
-            });
+            clocked!(
+                "wino mul",
+                share(products.count(), values * inputs * outputs, |i| {
+                    let (point, rows) = products.piece(i);
+                    // SAFETY: V is only read now, and every product writes its own part of M
+                    let (v, m) = unsafe { (v.rows(point, rows.clone()), m.rows(point, rows.clone())) };
+                    let v = Rows {
+                        data: v,
+                        stride: inputs,
+                    };
+                    multiply(self.path, &v, &packed[point], rows.len(), m, outputs, false);
+                })
+            );
             parts.clear();
             parts.resize(groups.len() * 2 * outputs, 0.0);
             let places = Shared::new(&mut parts);
-            share(groups.len(), values * outputs, |i| {
-                let output = Output::<K, M, N> {
-                    points,
-                    m,
-                    level: self.level,
-                    group: groups[i],
-                    z,
-                    center: &self.p.mean,
-                    // SAFETY: every group has a place of its own
-                    sums: learning.then(|| unsafe { places.part(i * 2 * outputs..(i + 1) * 2 * outputs) }),
-                };
-                dispatch(self.path, output);
-            });
+            clocked!(
+                "wino output",
+                share(groups.len(), values * outputs, |i| {
+                    let output = Output::<K, M, N> {
+                        points,
+                        m,
+                        level: self.level,
+                        group: groups[i],
+                        z,
+                        center: &self.p.mean,
+                        // SAFETY: every group has a place of its own
+                        sums: learning.then(|| unsafe { places.part(i * 2 * outputs..(i + 1) * 2 * outputs) }),
+                    };
+                    dispatch(self.path, output);
+                })
+            );
             for part in parts.chunks_exact(2 * outputs) {
                 sums.iter_mut().zip(part).for_each(|(sum, &v)| *sum += f64::from(v));
             }
@@ -347,7 +357,7 @@ impl Pass<'_> {
     ) {
         let (inputs, outputs, level) = (self.p.inputs, self.p.outputs, self.level);
         if dx.is_some() {
-            self.turn_filters::<K, N>(points, work, true);
+            clocked!("wino filters", self.turn_filters::<K, N>(points, work, true));
         }
         let du = Turned::new(&mut work.du, N, outputs, inputs);
         let dx = dx.map(Shared::new);
@@ -359,22 +369,25 @@ impl Pass<'_> {
             let m = Turned::new(&mut work.m, N, tiles, outputs);
             let packed = &work.packed;
             let values = N * WIDE_POINTS * tiles;
-            share(groups.len(), values * (inputs + outputs), |i| {
-                let group = groups[i];
-                if let Some(dx) = dx {
-                    // SAFETY: groups of a chunk clear pixels of their own, before anything is added to them
-                    unsafe { group.clear::<M>(level, inputs, dx) };
-                }
-                self.turn_group::<K, N>(points, &zeros, group, v);
-                let gradient = Gradient::<K, M, N> {
-                    points,
-                    back,
-                    slopes,
-                    group,
-                    m,
-                };
-                dispatch(self.path, gradient);
-            });
+            clocked!(
+                "wino back turn",
+                share(groups.len(), values * (inputs + outputs), |i| {
+                    let group = groups[i];
+                    if let Some(dx) = dx {
+                        // SAFETY: groups of a chunk clear pixels of their own, before anything is added to them
+                        unsafe { group.clear::<M>(level, inputs, dx) };
+                    }
+                    self.turn_group::<K, N>(points, &zeros, group, v);
+                    let gradient = Gradient::<K, M, N> {
+                        points,
+                        back,
+                        slopes,
+                        group,
+                        m,
+                    };
+                    dispatch(self.path, gradient);
+                })
+            );
             let add_to_filters = |point: usize| {
                 // SAFETY: every point has its own dU; V and M are only read until it is ready
                 let (v, m, du) = unsafe { (v.matrix(point), m.matrix(point), du.matrix(point)) };
@@ -405,59 +418,68 @@ impl Pass<'_> {
             };
             let all = N * WIDE_POINTS;
             let work_of_all = 2 * values * inputs * outputs;
-            if work.threads <= FEW {
-                // both products of a point at once, while its matrices are in the cache
-                share(all, work_of_all, |point| {
-                    add_to_filters(point);
-                    if dx.is_some() {
-                        to_input(point, 0..tiles);
-                    }
-                });
-            } else {
-                // many small pieces, so that nobody waits long for the last one: first all dU, then all dV
-                let products = Products::new(N, tiles, work.threads);
-                let ready: Vec<AtomicBool> = (0..all).map(|_| AtomicBool::new(false)).collect();
-                let more = if dx.is_some() { products.count() } else { 0 };
-                share(all + more, work_of_all, |i| {
-                    if i < all {
-                        let _ready = Ready(&ready[i]);
-                        return add_to_filters(i);
-                    }
-                    let (point, rows) = products.piece(i - all);
-                    // pieces are taken in order, so another thread is at this dU already, if it is not done yet
-                    while !ready[point].load(Acquire) {
-                        std::thread::yield_now();
-                    }
-                    to_input(point, rows);
-                });
-            }
+            clocked!(
+                "wino back mul",
+                if work.threads <= FEW {
+                    // both products of a point at once, while its matrices are in the cache
+                    share(all, work_of_all, |point| {
+                        add_to_filters(point);
+                        if dx.is_some() {
+                            to_input(point, 0..tiles);
+                        }
+                    });
+                } else {
+                    // many small pieces, so that nobody waits long for the last one: first all dU, then all dV
+                    let products = Products::new(N, tiles, work.threads);
+                    let ready: Vec<AtomicBool> = (0..all).map(|_| AtomicBool::new(false)).collect();
+                    let more = if dx.is_some() { products.count() } else { 0 };
+                    share(all + more, work_of_all, |i| {
+                        if i < all {
+                            let _ready = Ready(&ready[i]);
+                            return add_to_filters(i);
+                        }
+                        let (point, rows) = products.piece(i - all);
+                        // pieces are taken in order, so another thread is at this dU already, if it is not done yet
+                        while !ready[point].load(Acquire) {
+                            std::thread::yield_now();
+                        }
+                        to_input(point, rows);
+                    });
+                }
+            );
             first = false;
             let Some(dx) = dx else { return };
             // neighbours in a line add to the same pixels, so every other group waits (see `chunks`)
             for odd in [false, true] {
                 let turn = groups.iter().filter(|g| g.odd() == odd);
                 let turn: Vec<Group> = turn.copied().collect();
-                share(turn.len(), values * inputs, |i| {
-                    let input = InputGradient::<K, M, N> {
-                        points,
-                        v,
-                        level,
-                        group: turn[i],
-                        dx,
-                    };
-                    dispatch(self.path, input);
-                });
+                clocked!(
+                    "wino back dx",
+                    share(turn.len(), values * inputs, |i| {
+                        let input = InputGradient::<K, M, N> {
+                            points,
+                            v,
+                            level,
+                            group: turn[i],
+                            dx,
+                        };
+                        dispatch(self.path, input);
+                    })
+                );
             }
         });
         if first {
             return; // no pixels
         }
         let gw = Shared::new(gw);
-        share(outputs, N * WIDE_POINTS * inputs * outputs, |output| {
-            // SAFETY: every output has weights of its own
-            let gw = unsafe { gw.part(output * 9 * inputs..(output + 1) * 9 * inputs) };
-            dispatch(self.path, FilterGradient::<K, N> { points, du, output, gw });
-        });
+        clocked!(
+            "wino back dw",
+            share(outputs, N * WIDE_POINTS * inputs * outputs, |output| {
+                // SAFETY: every output has weights of its own
+                let gw = unsafe { gw.part(output * 9 * inputs..(output + 1) * 9 * inputs) };
+                dispatch(self.path, FilterGradient::<K, N> { points, du, output, gw });
+            })
+        );
     }
 
     /// U packed for the products: [inputs, outputs], or for the way back Uᵀ.
