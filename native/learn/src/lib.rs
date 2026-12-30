@@ -7,4 +7,5 @@
 //! Every result is the same to the bit for any number of threads: work is cut into pieces by its size, never by the
 //! number of threads, and parts are summed in their order.
 
+pub mod draw;
 pub mod gemm;
