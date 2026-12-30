@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""The Rust core against the C# core on real packs: the same invented Russian sentences (tools/reference/spoken) through
+`iris lines` and through the example `lines` of native/ – every line must be the same; time and peak memory are reported.
+
+  compare.py --iris "<command>" --native <path of lines> --models <folder> [--to cs sk] [--search beam greedy]
+             [--same 100] [--max-time 1.0] [--max-memory 0.6]
+
+--same is the least share of equal lines in percent; --max-time and --max-memory are the greatest ratios Rust / C#.
+Standard library only. Memory is measured on Linux and macOS.
+"""
+import argparse, json, os, shlex, subprocess, sys, tempfile, time
+from pathlib import Path
+
+SPOKEN = Path(__file__).resolve().parent.parent / "reference" / "spoken" / "ru-cs-sk.tsv"
+
+
+def sentences():
+    rows = [l.split("\t") for l in SPOKEN.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
+    column = rows[0].index("ru")
+    return [r[column] for r in rows[1:]]
+
+
+def run(command, data, env):
+    """Output, seconds and peak memory in MB (None on Windows)."""
+    with tempfile.TemporaryFile() as given, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        given.write(data)
+        given.seek(0)
+        start = time.perf_counter()
+        process = subprocess.Popen(command, stdin=given, stdout=out, stderr=err, env=env)
+        memory = None
+        if hasattr(os, "wait4"):
+            _, status, usage = os.wait4(process.pid, 0)
+            process.returncode = os.waitstatus_to_exitcode(status)
+            memory = usage.ru_maxrss / (2**20 if sys.platform == "darwin" else 2**10)
+        else:
+            process.wait()
+        seconds = time.perf_counter() - start
+        out.seek(0)
+        err.seek(0)
+        if process.returncode:
+            sys.exit(f"{command[0]} failed: {out.read()[-500:]!r} {err.read()[-500:]!r}")
+        return json.loads(out.read()), seconds, memory
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--iris", required=True)
+    p.add_argument("--native", required=True)
+    p.add_argument("--models", required=True)
+    p.add_argument("--to", nargs="+", default=["cs", "sk"])
+    p.add_argument("--search", nargs="+", default=["beam", "greedy"], choices=["beam", "greedy"])
+    p.add_argument("--same", type=float, default=100)
+    p.add_argument("--max-time", type=float)
+    p.add_argument("--max-memory", type=float)
+    o = p.parse_args()
+    # a command is a path, or a line for the shell ("dotnet …/iris.dll")
+    iris = [o.iris] if Path(o.iris).is_file() else shlex.split(o.iris)
+    lines = sentences()
+    data = json.dumps({"lines": lines}, ensure_ascii=False).encode()
+    problems, table = [], ["| direction | search | same lines | time C# → Rust | memory C# → Rust |", "|---|---|---|---|---|"]
+    with tempfile.TemporaryDirectory() as home:
+        env = {**os.environ, "IRIS_HOME": home}
+        for to in o.to:
+            for search in o.search:
+                options = ["--models", o.models, "--from", "ru", "--to", to] + (["--greedy"] if search == "greedy" else [])
+                old, t0, m0 = run(iris + ["lines", "--no-memory", "--no-glossary"] + options, data, env)
+                new, t1, m1 = run([o.native] + options, data, env)
+                where = f"ru→{to} {search}"
+                if old["route"] != new["route"] or not len(old["lines"]) == len(new["lines"]) == len(lines):
+                    sys.exit(f"{where}: another route or number of lines")
+                other = [(s, a, b) for s, a, b in zip(lines, old["lines"], new["lines"]) if a != b]
+                for s, a, b in other[:10]:
+                    print(f"  {s}\n    C#:   {a}\n    Rust: {b}")
+                same = 100 * (1 - len(other) / len(lines))
+                memory = f"{m0:.0f} → {m1:.0f} MB ({m1 / m0:.2f}×)" if m0 else "–"
+                row = [where, f"{len(lines) - len(other)}/{len(lines)}", f"{t0:.1f} → {t1:.1f} s ({t1 / t0:.2f}×)", memory]
+                print(" · ".join(row))
+                print(f"::notice title=C# and Rust core::{' · '.join(row)}")
+                table.append(f"| ru→{to} | {search} | {row[1]} | {row[2]} | {memory} |")
+                if same < o.same:
+                    problems.append(f"{where}: {same:.1f} % of the lines are the same, at least {o.same:g} % are needed")
+                if o.max_time and t1 > o.max_time * t0:
+                    problems.append(f"{where}: {t1 / t0:.2f} × the time of C#, at most {o.max_time:g}")
+                if o.max_memory and m0 and m1 > o.max_memory * m0:
+                    problems.append(f"{where}: {m1 / m0:.2f} × the memory of C#, at most {o.max_memory:g}")
+    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as f:
+            f.write("### The Rust core against the C# core\n\n" + "\n".join(table) + "\n\n")
+    for problem in problems:
+        print(f"::error title=C# and Rust core::{problem}")
+    sys.exit(1 if problems else 0)
+
+
+if __name__ == "__main__":
+    main()

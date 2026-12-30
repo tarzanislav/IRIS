@@ -1,3 +1,5 @@
 # cmd needs CRLF in batch files
 *.bat text eol=crlf
 tools/lab/windows/* -text
+# golden files and models, compared to the byte
+native/testdata/** -text

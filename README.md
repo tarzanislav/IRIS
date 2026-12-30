@@ -36,6 +36,8 @@ Preklady komerčných služieb sa na učenie ani na hodnotenie **nepoužívajú*
   `Translation` (Marian, hľadanie prekladu, tokenizér Marian, delenie na vety, `Translator`), `Memory` (pamäť
   prekladov, slovník mien, pojmy so skloňovaním, slová, ktorým sa vyhnúť), `Evaluation` (chrF). Verejné API: `Translator`, `TranslationMemory`, `Glossary`,
   `ModelFile`, `Chrf`; výpočtové jadrá sú interné.
+- `native` – prekladové jadro v Ruste (len štandardná knižnica), rovnaké preklady ako jadro v C# za menej času a pamäte;
+  zatiaľ sa len overuje, vo vydaniach nie je – [`docs/jadro-rust.md`](docs/jadro-rust.md).
 - `src/Iris.Cli` – príkaz `iris` a overenie proti referencii (`verify`).
 - `src/Iris.Assistant` – logika aplikácie (jazykové balíky, preklad cez angličtinu, súbory, história, nastavenia,
   texty rozhrania); beží na každej platforme.

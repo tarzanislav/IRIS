@@ -1,0 +1,173 @@
+//! Arithmetic A with AVX2 + FMA (x86-64) – as `RowKernels.cs`: one accumulator of 8 lanes with FMA per output, lanes summed
+//! in the order of .NET, the rest of the row one by one without FMA. Speed comes from products side by side: eight outputs
+//! for one row of x (greedy – more parallel reads of memory), or a tile of 2 outputs × 4 rows of x (beams, encoder, a batch
+//! of sentences) – a row of weights is read once for all the rows. Every product is summed in the same order whatever is
+//! computed next to it.
+
+use std::arch::x86_64::*;
+
+use super::{scale, sum8, Layer, Weight};
+
+/// Eight float32 weights into a register.
+#[inline(always)]
+pub(super) unsafe fn load_f32(p: *const f32) -> __m256 {
+    _mm256_loadu_ps(p)
+}
+
+/// Eight int8 weights: 8 bytes → 8 × int32 (sign extended) → 8 × float, without going through memory.
+#[inline(always)]
+pub(super) unsafe fn load_i8(p: *const i8) -> __m256 {
+    _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(p as *const __m128i)))
+}
+
+#[inline(always)]
+unsafe fn lanes(a: __m256) -> [f32; 8] {
+    let mut e = [0f32; 8];
+    _mm256_storeu_ps(e.as_mut_ptr(), a);
+    e
+}
+
+/// Sum of the lanes and the rest of the row from `from` one by one (without FMA).
+#[inline(always)]
+unsafe fn finish<V: Weight>(acc: __m256, x: *const f32, w: *const V, from: usize, length: usize) -> f32 {
+    let mut s = sum8(lanes(acc));
+    for j in from..length {
+        s += *x.add(j) * (*w.add(j)).f();
+    }
+    s
+}
+
+/// N outputs (rows of weights one after another) for one row of x – an accumulator per output.
+#[inline(always)]
+unsafe fn outputs_n<V: Weight, const N: usize>(x: *const f32, w: *const V, length: usize) -> [f32; N] {
+    let mut a = [_mm256_setzero_ps(); N];
+    let mut i = 0;
+    while i + 8 <= length {
+        let v = _mm256_loadu_ps(x.add(i));
+        for (k, ak) in a.iter_mut().enumerate() {
+            *ak = _mm256_fmadd_ps(v, V::load_avx(w.add(k * length + i)), *ak);
+        }
+        i += 8;
+    }
+    let mut r = [0f32; N];
+    for (k, rk) in r.iter_mut().enumerate() {
+        *rk = finish(a[k], x, w.add(k * length), i, length);
+    }
+    r
+}
+
+/// A tile: `W` outputs (rows of weights one after another) × `R` rows of x (`step` apart) – an accumulator per product; a
+/// row of weights is loaded once for all the rows of x.
+#[inline(always)]
+unsafe fn tile<V: Weight, const W: usize, const R: usize>(
+    x: *const f32,
+    step: usize,
+    w: *const V,
+    length: usize,
+) -> [[f32; R]; W] {
+    let mut a = [[_mm256_setzero_ps(); R]; W];
+    let mut i = 0;
+    while i + 8 <= length {
+        let mut xv = [_mm256_setzero_ps(); R];
+        for (r, xr) in xv.iter_mut().enumerate() {
+            *xr = _mm256_loadu_ps(x.add(r * step + i));
+        }
+        for (k, ak) in a.iter_mut().enumerate() {
+            let v = V::load_avx(w.add(k * length + i));
+            for (r, akr) in ak.iter_mut().enumerate() {
+                *akr = _mm256_fmadd_ps(xv[r], v, *akr);
+            }
+        }
+        i += 8;
+    }
+    let mut result = [[0f32; R]; W];
+    for (k, vk) in result.iter_mut().enumerate() {
+        for (r, vkr) in vk.iter_mut().enumerate() {
+            *vkr = finish(a[k][r], x.add(r * step), w.add(k * length), i, length);
+        }
+    }
+    result
+}
+
+/// Stores a tile: y[(t + r), o + k] = s × scale + bias.
+#[inline(always)]
+fn store<const W: usize, const R: usize>(
+    d: [[f32; R]; W],
+    y: &mut [f32],
+    t: usize,
+    o: usize,
+    scales: Option<&[f32]>,
+    v: &Layer,
+) {
+    for (k, dk) in d.iter().enumerate() {
+        let (m, b) = (scale(scales, o + k), v.offset(o + k));
+        for (r, &s) in dk.iter().enumerate() {
+            y[(t + r) * v.outputs + o + k] = s * m + b;
+        }
+    }
+}
+
+/// All rows of x for `W` outputs from `o`: by four rows, the rest in one smaller tile.
+#[inline(always)]
+unsafe fn column<V: Weight, const W: usize>(
+    x: *const f32,
+    n: usize,
+    w: *const V,
+    scales: Option<&[f32]>,
+    v: &Layer,
+    y: &mut [f32],
+    o: usize,
+) {
+    let d = v.inputs;
+    let mut t = 0;
+    while t + 4 <= n {
+        store(tile::<V, W, 4>(x.add(t * d), d, w, d), y, t, o, scales, v);
+        t += 4;
+    }
+    match n - t {
+        3 => store(tile::<V, W, 3>(x.add(t * d), d, w, d), y, t, o, scales, v),
+        2 => store(tile::<V, W, 2>(x.add(t * d), d, w, d), y, t, o, scales, v),
+        1 => store(tile::<V, W, 1>(x.add(t * d), d, w, d), y, t, o, scales, v),
+        _ => {}
+    }
+}
+
+/// y[t, o] = (x[t] · W[o]) × scale[o] + b[o]; the caller has checked the sizes. One row of x: eight outputs at once (more
+/// parallel reads of memory); more rows: tiles of 2 outputs × 4 rows.
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn linear<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &mut [f32]) {
+    let (inputs, outputs) = (v.inputs, v.outputs);
+    let (xp, wp) = (x.as_ptr(), w.as_ptr());
+    let mut o = 0;
+    if n == 1 {
+        while o + 8 <= outputs {
+            let r = outputs_n::<V, 8>(xp, wp.add(o * inputs), inputs);
+            store(r.map(|s| [s]), y, 0, o, scales, v);
+            o += 8;
+        }
+    }
+    while o + 2 <= outputs {
+        column::<V, 2>(xp, n, wp.add(o * inputs), scales, v, y, o);
+        o += 2;
+    }
+    if o < outputs {
+        column::<V, 1>(xp, n, wp.add(o * inputs), scales, v, y, o);
+    }
+}
+
+/// `Kernels.Dot` of 8 lanes without FMA (attention); equal lengths.
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len();
+    let (ap, bp) = (a.as_ptr(), b.as_ptr());
+    let mut acc = _mm256_setzero_ps();
+    let mut i = 0;
+    while i + 8 <= n {
+        acc = _mm256_add_ps(
+            acc,
+            _mm256_mul_ps(_mm256_loadu_ps(ap.add(i)), _mm256_loadu_ps(bp.add(i))),
+        );
+        i += 8;
+    }
+    finish(acc, ap, bp, i, n)
+}

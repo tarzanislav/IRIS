@@ -1,0 +1,101 @@
+name: Rust core
+
+# The translation core in Rust (native/, docs/jadro-rust.md). Two gates: its tests against the golden files of the C#
+# core on every system and every path of kernels, and the same translations as IRIS 0.6.3 (C#) on the real packs, in no
+# more time and at most 60 % of the memory.
+
+on:
+  push:
+    branches: [main]
+    paths: ['native/**', 'tools/native/**', 'tools/reference/spoken/**', '.github/workflows/native-core.yml']
+  pull_request:
+    branches: [main]
+    paths: ['native/**', 'tools/native/**', 'tools/reference/spoken/**', '.github/workflows/native-core.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-core-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # nothing may be downloaded: the core has no dependencies
+  CARGO_NET_OFFLINE: 'true'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, os: ubuntu-24.04 }
+          - { system: linux-arm64, os: ubuntu-24.04-arm }
+          - { system: win-x64, os: windows-2025 }
+          - { system: osx-arm64, os: macos-15 }
+          - { system: osx-x64, os: macos-15-intel }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust of the runner
+        run: rustc --version --verbose && cargo --version
+      - name: Standard library only – no crates
+        run: |
+          n=$(grep -c '^\[\[package\]\]' native/Cargo.lock)
+          if [ "$n" -ne 1 ]; then echo "::error title=Rust core::$n packages in Cargo.lock – the core may have no dependencies"; exit 1; fi
+      - name: Format and lints
+        if: matrix.system == 'linux-x64'
+        working-directory: native
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests with checks of overflow
+        working-directory: native
+        run: cargo test --locked
+      - name: Tests of the release build on every path of kernels
+        working-directory: native
+        run: |
+          for path in a b ref; do
+            echo "kernels: $path"
+            IRIS_CORE_KERNELS=$path cargo test --release --locked
+          done
+
+  compare:
+    name: C# and Rust (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, os: ubuntu-24.04, kernels: a, same: 100 }
+          # processors without AVX2: the -compat release and arithmetic B
+          - { system: linux-x64-compat, os: ubuntu-24.04, kernels: b, same: 100 }
+          - { system: win-x64, os: windows-2025, kernels: a, same: 100 }
+          # on ARM64 the C# core computes with 128-bit vectors, the Rust core as on x64 – almost always the same text
+          - { system: linux-arm64, os: ubuntu-24.04-arm, kernels: a, same: 97 }
+          - { system: osx-arm64, os: macos-15, kernels: a, same: 97 }
+    env:
+      PYTHONUTF8: '1'
+      IRIS_CORE_KERNELS: ${{ matrix.kernels }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        working-directory: native
+        run: cargo build --release --locked --examples
+      - name: Packs and IRIS 0.6.3 (SHA-256 checked)
+        run: bash tools/native/packs.sh ${{ matrix.system }} out/compare
+      - name: The same translations, time and memory
+        run: |
+          exe=; if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          python=$(command -v python3 || command -v python)
+          "$python" -I tools/native/compare.py --iris "out/compare/iris$exe" --native "native/target/release/examples/lines$exe" \
+            --models out/compare/models --same ${{ matrix.same }} --max-time 1 --max-memory 0.6

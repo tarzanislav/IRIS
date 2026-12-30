@@ -1,0 +1,16 @@
+[package]
+name = "iris-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "IRIS – the translation core: Marian models, exact to the bit with the C# core, standard library only"
+license = "Apache-2.0"
+repository = "https://github.com/tarzanislav/IRIS"
+publish = false
+
+# no dependencies, not even for the build or the tests: the owner's rule for the core
+[dependencies]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
