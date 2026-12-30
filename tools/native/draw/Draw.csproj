@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The C# side of the comparison of drawing (native/learn/examples/draw.rs is the Rust one). Not a part of IRIS. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>draw-cs</AssemblyName>
+    <RootNamespace>Iris.Draw</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\src\Iris.Vision\Iris.Vision.csproj" />
+  </ItemGroup>
+</Project>

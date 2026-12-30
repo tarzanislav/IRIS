@@ -6,7 +6,10 @@
 //! - [`conv`] – the convolution blocks of the line reader, there and back,
 //! - [`lstm`] – the bidirectional LSTM layer, [`ctc`] – the loss of a line and its gradient,
 //! - [`shape`], [`weights`] – what the line reader looks like and its parameters (or their gradients),
-//! - [`adamw`] – the optimizer, [`files`] – the files of the learning and of the finished reader,
+//! - [`network`] – the whole reader there and back, to the loss and the gradients, from a batch of lines,
+//! - [`adamw`] – the optimizer, [`trainer`] – a step, the error rate and a round of a classroom computer,
+//! - [`draw`] – pictures of lines to learn from: own fonts, rasterizer and spoiling, as the C# line artist,
+//! - [`files`] – the files of the learning, of the finished reader and of lines,
 //! - `lanes` – registers of floats and e^x, σ, tanh on them, one source for every processor.
 //!
 //! Every result is the same to the bit for any number of threads: work is cut into pieces by its size, never by the
@@ -15,14 +18,19 @@
 pub mod adamw;
 pub mod conv;
 pub mod ctc;
+pub mod draw;
 pub mod files;
 pub mod gemm;
 mod lanes;
 pub mod lstm;
+pub mod network;
 pub mod shape;
+pub mod trainer;
 pub mod weights;
 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_golden;
+#[cfg(test)]
+mod tests_step;

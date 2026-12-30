@@ -30,3 +30,22 @@ comes from any text or picture. A file is a row of arrays: a count (u32) and the
 
 Made once by a small console program with the assembly name `Iris.Tests` (so it sees the internal classes), one thread,
 AVX2 + FMA, `new Random(7)` and `new Random(8)`; it is not kept.
+
+## The whole step
+
+What the C# network (`OcrNetwork`, `AdamW`) computes for a small invented line reader (height 16, blocks 4, 8,
+8, features 12, two LSTM layers of 8, the characters `a`–`z`, space, `.`, `,`, `-`) on six lines; `tests_step.rs` must give
+the same. Frozen like the others. The weights are random (`OcrWeights.Create(shape, 3)`); the lines were drawn by
+`LineArtist` with free system fonts from invented texts (`LineTexts` without sentences) – nothing comes from any real text
+or picture.
+
+| file | content |
+|---|---|
+| `step-start.iris` | the learning file (`iris-ocr-train`) the step starts from |
+| `step-lines.iris` | the lines (`iris-ocr-lines`): widths and texts in the config, the ink of all of them in `ink` |
+| `step-results.iris` | the loss of one `Learn` (config `loss`, as text), the scores of `Read` before it (`logits`, the lines from the widest), the gradient of every parameter (`g.…`, in the order of the files), the moved statistics (`moved.…`), and the weights after three steps of clipping to 5 and AdamW at 1e-3 on the same lines (`after.…`, the losses of the steps 2 and 3 in `losses`) |
+
+Made once by a small console program outside of the repository (one thread, AVX2 + FMA). The same comparison with a real
+learning file: the program writes `results.iris`, `step1.iris` and `step20.iris` (20 steps at 3e-4) for 32 lines into a
+folder, the learning file goes beside them as `start.iris` and the lines as `batch.iris`, then
+`IRIS_LEARN_STEP=<folder> cargo test --release -- --ignored real_step`.
