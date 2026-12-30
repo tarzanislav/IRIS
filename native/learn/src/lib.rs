@@ -2,9 +2,20 @@
 //! translation models. Standard library only, next to the core of translation (`iris-core`), whose threads
 //! ([`iris_core::team`]), kernels and files it uses.
 //!
-//! - [`gemm`] – the product of matrices, in which nearly all the time of learning is spent.
+//! - [`gemm`] – the product of matrices, in which nearly all the time of learning is spent,
+//! - [`conv`] – the convolution blocks of the line reader, there and back,
+//! - [`shape`], [`weights`] – what the line reader looks like and its parameters (or their gradients),
+//! - [`adamw`] – the optimizer, [`files`] – the files of the learning and of the finished reader.
 //!
 //! Every result is the same to the bit for any number of threads: work is cut into pieces by its size, never by the
 //! number of threads, and parts are summed in their order.
 
+pub mod adamw;
+pub mod conv;
+pub mod files;
 pub mod gemm;
+pub mod shape;
+pub mod weights;
+
+#[cfg(test)]
+mod tests_golden;

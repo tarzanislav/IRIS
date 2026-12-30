@@ -6,6 +6,7 @@ obj/
 /out/
 *.iris
 !native/testdata/*.iris
+!native/learn/testdata/*.iris
 __pycache__/
 .venv/
 iris-hw-*.txt
