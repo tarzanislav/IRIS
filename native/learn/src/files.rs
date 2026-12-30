@@ -14,10 +14,14 @@ use iris_core::{Error, ModelFile};
 
 use crate::adamw::AdamW;
 use crate::conv::EPSILON;
+use crate::network::Line;
+use crate::shape::OcrShape;
 use crate::weights::OcrWeights;
 
 pub const TRAINING_KIND: &str = "iris-ocr-train";
 pub const READER_KIND: &str = "iris-ocr";
+/// Pictures of lines with their texts, to learn from or to test on.
+pub const LINES_KIND: &str = "iris-ocr-lines";
 
 /// Where a learning run stands: steps, minutes and the plan of the rate (its cosine spans the plan, in minutes).
 #[derive(Debug, Clone, PartialEq)]
@@ -172,6 +176,65 @@ pub fn save_reader(path: &Path, w: &OcrWeights, provenance: &Object) -> Result<(
     tensors.push(("out.w".into(), vec![classes, 2 * w.shape.hidden], w.out_weight.clone()));
     tensors.push(("out.b".into(), vec![classes], w.out_bias.clone()));
     write(path, READER_KIND, w.shape.to_json(), provenance, &tensors)
+}
+
+/// Writes lines of one height: the texts and widths in the config, the ink of all of them one after another in the tensor
+/// "ink".
+pub fn save_lines(path: &Path, height: usize, lines: &[Line], provenance: &Object) -> Result<(), Error> {
+    if let Some(line) = lines.iter().find(|l| l.ink.len() != height * l.width) {
+        return Err(Error::Invalid(format!("a line is not {height} × {}", line.width)));
+    }
+    let mut config = Object::new();
+    config.push("height", height);
+    config.push("widths", Value::Array(lines.iter().map(|l| l.width.into()).collect()));
+    config.push(
+        "texts",
+        Value::Array(lines.iter().map(|l| l.text.as_str().into()).collect()),
+    );
+    let ink: Vec<f32> = lines.iter().flat_map(|l| l.ink.iter().copied()).collect();
+    write(
+        path,
+        LINES_KIND,
+        config,
+        provenance,
+        &[("ink".into(), vec![ink.len()], ink)],
+    )
+}
+
+/// Reads lines for a reader of this shape: they have its height, and their texts become its classes.
+pub fn load_lines(path: &Path, shape: &OcrShape) -> Result<Vec<Line>, Error> {
+    let file = ModelFile::open(path)?;
+    let damaged = |what: &str| Error::Format(format!("the file of lines: {what} is missing or damaged"));
+    if file.kind() != LINES_KIND {
+        return Err(Error::Format(format!("not a file of lines (kind \"{}\")", file.kind())));
+    }
+    let config = file.config().ok_or_else(|| damaged("config"))?;
+    let height = config.get("height").and_then(Value::as_u64);
+    if height != Some(shape.height as u64) {
+        return Err(Error::Format(format!("the lines are not {} high", shape.height)));
+    }
+    let list = |name: &str| config.get(name).and_then(Value::as_array).ok_or_else(|| damaged(name));
+    let (widths, texts) = (list("widths")?, list("texts")?);
+    if widths.len() != texts.len() {
+        return Err(damaged("texts"));
+    }
+    let mut ink = file.f32("ink", &[]).map_err(|_| damaged("ink"))?.into_iter();
+    let mut lines = Vec::with_capacity(widths.len());
+    for (width, text) in widths.iter().zip(texts) {
+        let width = width.as_u64().ok_or_else(|| damaged("widths"))? as usize;
+        let text = text.as_str().ok_or_else(|| damaged("texts"))?;
+        let pixels: Vec<f32> = ink.by_ref().take(shape.height * width).collect();
+        if pixels.len() != shape.height * width {
+            return Err(damaged("ink"));
+        }
+        let line = Line::new(shape, pixels, width, text)
+            .ok_or_else(|| Error::Format(format!("the reader does not know a character of \"{text}\"")))?;
+        lines.push(line);
+    }
+    if ink.next().is_some() {
+        return Err(damaged("ink"));
+    }
+    Ok(lines)
 }
 
 /// A float64 as JSON has it: the shortest text that reads back as the same number.
