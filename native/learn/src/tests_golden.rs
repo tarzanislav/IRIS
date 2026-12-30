@@ -112,10 +112,10 @@ fn check_convolutions(folder: &Path, path: KernelPath, tolerance: f64) {
             ConvLayer::new(path, p, pad, pool)
         })
         .collect();
-    for i in 0..layers.len() {
+    for (i, convolution) in w.convs.iter().enumerate() {
         let (before, layer) = layers.split_at_mut(i);
         let (x, level) = before.last().map_or((&ink[..], &level), |b| (b.output(), b.out()));
-        layer[0].read(&w.convs[i], x, level, &mut work);
+        layer[0].read(convolution, x, level, &mut work);
     }
     close("read", layers.last().unwrap().output());
     // in learning every layer gets what C# had, so that the differences do not add up

@@ -698,6 +698,7 @@ mod tests {
     /// keeps its best round: others may use the processor.
     #[test]
     #[ignore]
+    #[cfg(target_arch = "x86_64")]
     fn speed_of_fixed16() {
         use std::time::Instant;
 

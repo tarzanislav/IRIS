@@ -59,7 +59,7 @@ impl PackA for Neighbourhoods<'_> {
             }
             for (i, source) in sources.into_iter().enumerate() {
                 let values = source.map(|pixel| &self.map[pixel * self.channels + channel..][..length]);
-                for (k, column) in target.chunks_exact_mut(MR).enumerate() {
+                for (k, column) in target.as_chunks_mut::<MR>().0.iter_mut().enumerate() {
                     column[i] = values.map_or(0.0, |v| v[k]);
                 }
             }
@@ -69,7 +69,7 @@ impl PackA for Neighbourhoods<'_> {
 
 impl PackB for Neighbourhoods<'_> {
     fn pack(&self, target: &mut [f32], n0: usize, columns: usize, k0: usize, depth: usize) {
-        for (k, row) in target.chunks_exact_mut(NR).take(depth).enumerate() {
+        for (k, row) in target.as_chunks_mut::<NR>().0.iter_mut().take(depth).enumerate() {
             let place = self.output.place(k0 + k);
             self.runs(n0, columns, |tap, channel, length, done| {
                 let row = &mut row[done..done + length];

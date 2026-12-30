@@ -164,7 +164,13 @@ impl LstmLayer {
             self.runs
                 .resize_with(2 * lines.frames.len().div_ceil(GROUP), Run::default);
             let mut first = 0;
-            for (runs, lines) in self.runs.chunks_exact_mut(2).zip(lines.frames.chunks(GROUP)) {
+            for (runs, lines) in self
+                .runs
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(lines.frames.chunks(GROUP))
+            {
                 runs[0].plan(lines, first, false);
                 runs[1].plan(lines, first, true);
                 first += lines.iter().sum::<usize>();
@@ -591,7 +597,7 @@ impl PackB for Read<'_> {
         let inputs = self.input.stride;
         // columns of this panel that come from the input
         let from_input = inputs.saturating_sub(n0).min(columns);
-        for (k, row) in (k0..k0 + depth).zip(target.chunks_exact_mut(NR)) {
+        for (k, row) in (k0..k0 + depth).zip(target.as_chunks_mut::<NR>().0.iter_mut()) {
             row[columns..].fill(0.0);
             let (x, h) = row[..columns].split_at_mut(from_input);
             if !x.is_empty() {

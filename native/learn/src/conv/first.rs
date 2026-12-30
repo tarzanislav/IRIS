@@ -151,7 +151,7 @@ impl Neighbours {
     pub fn moments(&self, weight: &[f32]) -> Moments {
         let count = self.pixels.max(1) as f64;
         let dot = |a: &[f64; TAPS], w: &[f32]| a.iter().zip(w).map(|(a, &w)| a * f64::from(w)).sum::<f64>() / count;
-        let filters = || weight.chunks_exact(TAPS);
+        let filters = || weight.as_chunks::<TAPS>().0.iter();
         let mean: Vec<f64> = filters().map(|w| dot(&self.sum, w)).collect();
         let variance = filters().zip(&mean);
         let variance = variance.map(|(w, mean)| (dot(&self.times(w), w) - mean * mean).max(0.0));
@@ -165,7 +165,13 @@ impl Neighbours {
     /// Adds the gradient of the filters to `gw`, from Σ v q of every tap and output.
     fn gradient(&self, weight: &[f32], through: &[f64], slopes: &Slopes, gw: &mut [f32]) {
         let outputs = slopes.base.len();
-        for (o, (w, gw)) in weight.chunks_exact(TAPS).zip(gw.chunks_exact_mut(TAPS)).enumerate() {
+        for (o, (w, gw)) in weight
+            .as_chunks::<TAPS>()
+            .0
+            .iter()
+            .zip(gw.as_chunks_mut::<TAPS>().0.iter_mut())
+            .enumerate()
+        {
             let products = self.times(w);
             let [scale, base, slope] = [&slopes.scale, &slopes.base, &slopes.slope].map(|s| f64::from(s[o]));
             for (tap, gw) in gw.iter_mut().enumerate() {

@@ -180,7 +180,13 @@ pub fn interleave<const W: usize>(target: &mut [f32], sources: &[&[f32]], depth:
             done = depth / 4 * 4;
         }
         for (i, source) in group.iter().enumerate() {
-            for (row, v) in target.chunks_exact_mut(W).zip(&source[..depth]).skip(done) {
+            for (row, v) in target
+                .as_chunks_mut::<W>()
+                .0
+                .iter_mut()
+                .zip(&source[..depth])
+                .skip(done)
+            {
                 row[4 * g + i] = *v;
             }
         }
