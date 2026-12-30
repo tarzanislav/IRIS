@@ -392,7 +392,19 @@ pub(crate) fn top(values: &[f32], k: usize) -> Vec<usize> {
     let mut index = vec![0usize; k];
     let mut value = vec![0f32; k];
     let mut count = 0;
-    for (i, &v) in values.iter().enumerate() {
+    let mut i = 0;
+    while i < values.len() {
+        // a vocabulary has few values that get in: eight of them that cannot are passed over at once (a comparison
+        // the processor makes for all eight side by side)
+        if count == k && i.is_multiple_of(8) && i + 8 <= values.len() {
+            let least = value[k - 1];
+            if !values[i..i + 8].iter().fold(false, |greater, &v| greater | (v > least)) {
+                i += 8;
+                continue;
+            }
+        }
+        let v = values[i];
+        i += 1;
         // not greater (NaN too) → stays out, as `!(v > value[k - 1])` in C#
         if count == k && v.partial_cmp(&value[k - 1]) != Some(Ordering::Greater) {
             continue;
@@ -409,7 +421,7 @@ pub(crate) fn top(values: &[f32], k: usize) -> Vec<usize> {
             p -= 1;
         }
         value[p] = v;
-        index[p] = i;
+        index[p] = i - 1;
     }
     index.truncate(count);
     index

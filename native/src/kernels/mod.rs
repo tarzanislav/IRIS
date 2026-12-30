@@ -35,6 +35,8 @@ use std::sync::OnceLock;
 use super::matrix::{Matrix, Weights};
 use super::team;
 
+#[cfg(target_arch = "x86_64")]
+use exp::exp_a4;
 pub(crate) use exp::{exp_a, exp_b};
 
 /// Environment variable that forces the kernels: `a` (vector A), `b`, `ref` (A without intrinsics).
@@ -403,13 +405,20 @@ pub(crate) fn max_net(a: f32, b: f32) -> f32 {
     }
 }
 
-fn maximum(row: &[f32]) -> f32 {
-    row.iter().fold(f32::NEG_INFINITY, |m, &v| max_net(m, v))
+/// The greatest value of a row as `max_net` folds it in order.
+fn maximum(path: KernelPath, row: &[f32]) -> f32 {
+    let in_order = || row.iter().fold(f32::NEG_INFINITY, |m, &v| max_net(m, v));
+    match path.effective() {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: the path Avx2 only when AVX2 was detected
+        KernelPath::Avx2 => unsafe { avx2::maximum(row) }.unwrap_or_else(in_order),
+        _ => in_order(),
+    }
 }
 
 /// Σ exp(x − max): e^x by eight as `Vector256.Exp` of .NET into two groups of four doubles, the rest `expf`.
 #[inline(always)]
-fn sum_exp_with(row: &[f32], max: f32, exp: impl Fn(f32) -> f32) -> f64 {
+pub(super) fn sum_exp_with(row: &[f32], max: f32, exp: impl Fn(f32) -> f32) -> f64 {
     let (eights, rest) = row.as_chunks::<8>();
     let mut acc = [0f64; 8];
     for c in eights {
@@ -425,17 +434,11 @@ fn sum_exp_with(row: &[f32], max: f32, exp: impl Fn(f32) -> f32) -> f64 {
     sum
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-unsafe fn sum_exp_fma(row: &[f32], max: f32) -> f64 {
-    sum_exp_with(row, max, exp_a)
-}
-
 fn sum_exp(path: KernelPath, row: &[f32], max: f32) -> f64 {
     match path.effective() {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: the path Avx2 only when AVX2 and FMA were detected
-        KernelPath::Avx2 => unsafe { sum_exp_fma(row, max) },
+        KernelPath::Avx2 => unsafe { avx2::sum_exp(row, max) },
         KernelPath::B => sum_exp_with(row, max, exp_b),
         _ => sum_exp_with(row, max, exp_a),
     }
@@ -443,7 +446,7 @@ fn sum_exp(path: KernelPath, row: &[f32], max: f32) -> f64 {
 
 /// Log-softmax of a row in place; the sum of exponentials in double (`Kernels.LogSoftmax`).
 pub fn log_softmax(path: KernelPath, row: &mut [f32]) {
-    let max = maximum(row);
+    let max = maximum(path, row);
     let log = sum_exp(path, row, max).ln() as f32;
     for v in row.iter_mut() {
         *v = *v - max - log;
@@ -452,7 +455,7 @@ pub fn log_softmax(path: KernelPath, row: &mut [f32]) {
 
 /// log Σ exp(x), the sum in double (`Kernels.LogSumExp`).
 pub fn log_sum_exp(path: KernelPath, row: &[f32]) -> f64 {
-    let max = maximum(row);
+    let max = maximum(path, row);
     if max == f32::NEG_INFINITY {
         return f64::NEG_INFINITY;
     }
@@ -461,7 +464,7 @@ pub fn log_sum_exp(path: KernelPath, row: &[f32]) -> f64 {
 
 /// Softmax of a row in place (attention): `expf`, the sum in float in order.
 pub fn softmax(row: &mut [f32]) {
-    let max = maximum(row);
+    let max = row.iter().fold(f32::NEG_INFINITY, |m, &v| max_net(m, v));
     let mut sum = 0f32;
     for v in row.iter_mut() {
         *v = (*v - max).exp();
@@ -555,6 +558,60 @@ pub fn positions(count: usize, dim: usize) -> Vec<f32> {
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
+
+    /// The plain sum of exponentials as the path Avx2 computed it before it had vectors of its own.
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn plain_fma(row: &[f32], max: f32) -> f64 {
+        sum_exp_with(row, max, exp_a)
+    }
+
+    /// The vector greatest value and sum of exponentials of AVX2 give to the bit what the plain code gives – also with
+    /// infinities, zeros of both signs, NaN and values outside the bounds of e^x, at every length of the rest of a row.
+    #[test]
+    fn avx2_softmax_parts_equal_plain() {
+        if KernelPath::vector_a() != Some(KernelPath::Avx2) {
+            return;
+        }
+        let mut seed = 11u32;
+        let mut number = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed
+        };
+        let odd = [
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            0.0,
+            -0.0,
+            f32::NAN,
+            120.0,
+            -150.0,
+            88.5,
+            -103.5,
+        ];
+        for round in 0..3000 {
+            let length = 1 + (number() % 300) as usize;
+            let mut row: Vec<f32> = (0..length).map(|_| (number() >> 8) as f32 / 4e5 - 20.0).collect();
+            // some rows with odd values in odd places, some with all values the same
+            for _ in 0..round % 4 {
+                let place = number() as usize % length;
+                row[place] = odd[number() as usize % odd.len()];
+            }
+            if round % 10 == 0 {
+                let same = odd[number() as usize % odd.len()];
+                row.iter_mut().for_each(|v| *v = same);
+            }
+            let plain = row.iter().fold(f32::NEG_INFINITY, |m, &v| max_net(m, v));
+            let max = maximum(KernelPath::Avx2, &row);
+            assert_eq!(max.to_bits(), plain.to_bits(), "maximum, round {round}");
+            for max in [plain, row[0], f32::NAN] {
+                // SAFETY: AVX2 and FMA were detected above
+                let vector = unsafe { avx2::sum_exp(&row, max) };
+                // SAFETY: as above
+                let plain = unsafe { plain_fma(&row, max) };
+                assert_eq!(vector.to_bits(), plain.to_bits(), "sum of exponentials, round {round}");
+            }
+        }
+    }
 
     /// SSE2 gives to the bit what the plain Rust of arithmetic B does, for every size of tile and rest of a row.
     #[test]
