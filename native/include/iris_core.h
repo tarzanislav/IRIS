@@ -25,7 +25,8 @@ enum {
     IRIS_CORE_CANCELLED = 2 /* the progress function returned 0 */
 };
 
-/* Called after every few texts, one call at a time but from any thread; returns 0 to stop. */
+/* Called with every finished text, and after every sentence (then with the same numbers again); one call at a time but from
+   any thread; returns 0 to stop. */
 typedef int (*iris_progress)(size_t done, size_t total, void *context);
 
 /* "0.1.0" */

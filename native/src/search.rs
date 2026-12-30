@@ -5,13 +5,13 @@
 //! `renormalize`).
 
 use std::cmp::Ordering;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
 
 use crate::error::Error;
 
 use super::config::{EarlyStopping, SearchSettings};
 use super::kernels::{self, KernelPath};
-use super::marian::DecoderSession;
+use super::marian::{DecoderSession, EncodedSource, Marian};
 use super::team;
 use super::Id;
 
@@ -56,162 +56,229 @@ impl Decoder for DecoderSession<'_> {
     }
 }
 
-/// Greedy: the logits alone decide (as in the reference), the score is the log-probability.
-pub fn greedy(d: &mut impl Decoder, n: &SearchSettings) -> Result<Hypothesis, Error> {
-    if d.rows() != 1 {
-        return Err(Error::Invalid("greedy decodes one row".into()));
+/// Searches for the translations of many sentences, `at_once` of them side by side in one session: every row of weights
+/// read from memory then serves all their hypotheses. When a sentence has ended, the next one takes its place, so sentences
+/// of different lengths do not wait for each other. `sources` gives the encoded sentences one after another; `done` gets
+/// each translation as soon as it is known, with the number of its sentence, and can stop the search by an error. Each sentence gets the same to the bit as if
+/// it were translated alone. `beams` = 1 is greedy.
+pub fn search(
+    model: &Marian,
+    beams: usize,
+    at_once: usize,
+    sources: &mut dyn FnMut() -> Result<Option<EncodedSource>, Error>,
+    done: &mut dyn FnMut(usize, Hypothesis) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let settings = &model.config().search;
+    let mut session = model.session();
+    let (path, vocabulary) = (session.path(), session.vocab_size());
+    if beams < 1 || beams as u64 * vocabulary as u64 > i32::MAX as u64 {
+        return Err(Error::Invalid(format!(
+            "the number of beams must be 1 to {}",
+            i32::MAX as usize / vocabulary
+        )));
     }
-    let path = d.path();
-    let mut tokens = Vec::new();
-    let mut last = n.start_id;
-    let mut length = 1;
-    let mut score = 0f32;
+    let mut running: Vec<(usize, State)> = Vec::new();
+    let mut started = 0;
+    let mut is_last = false;
     loop {
-        let logits = d.step(&[last])?;
-        if let Some(h) = greedy_step(path, logits, n, &mut tokens, &mut score, &mut length) {
-            return Ok(h);
+        while !is_last && running.len() < at_once.max(1) {
+            match sources()? {
+                Some(source) => {
+                    session.push(&Arc::new(source), beams);
+                    running.push((started, State::new(beams, settings)));
+                    started += 1;
+                }
+                None => is_last = true,
+            }
         }
-        last = *tokens.last().expect("token");
-    }
-}
-
-/// One greedy step for a row of logits; the finished hypothesis when the end of sentence or the longest output came.
-fn greedy_step(
-    path: KernelPath,
-    logits: &mut [f32],
-    n: &SearchSettings,
-    tokens: &mut Vec<Id>,
-    score: &mut f32,
-    length: &mut usize,
-) -> Option<Hypothesis> {
-    let normalizer = kernels::log_sum_exp(path, logits);
-    restrict(logits, *length, n);
-    let next = kernels::argmax(logits);
-    *score += (f64::from(logits[next]) - normalizer) as f32;
-    tokens.push(next as Id);
-    *length += 1;
-    if next as Id == n.eos_id || *length >= n.max_length {
-        let divisor = (tokens.len() as f64).powf(f64::from(n.length_penalty)) as f32;
-        return Some(Hypothesis {
-            tokens: tokens.clone(),
-            score: *score / divisor,
-        });
-    }
-    None
-}
-
-/// Greedy for a batch of sentences at once: a row of the session = one sentence with its own source. Finished sentences
-/// drop out of the session; each sentence gets the same as if it were translated alone.
-pub fn greedy_batch(session: &mut DecoderSession, n: &SearchSettings) -> Result<Vec<Hypothesis>, Error> {
-    let count = session.rows();
-    let path = session.path();
-    let vocabulary = session.vocab_size();
-    let mut active: Vec<usize> = (0..count).collect();
-    let mut tokens = vec![Vec::new(); count];
-    let mut score = vec![0f32; count];
-    let mut results: Vec<Option<Hypothesis>> = vec![None; count];
-    let mut length = 1;
-    while !active.is_empty() {
-        let input: Vec<Id> = active
+        if running.is_empty() {
+            return Ok(());
+        }
+        let tokens: Vec<Id> = running
             .iter()
-            .map(|&i| tokens[i].last().copied().unwrap_or(n.start_id))
+            .flat_map(|(_, state)| state.last_tokens())
+            .copied()
             .collect();
-        let logits = session.step(&input)?;
-        let (mut retain, mut remaining) = (Vec::new(), Vec::new());
-        for (r, &i) in active.iter().enumerate() {
-            let mut d = length;
-            let row = &mut logits[r * vocabulary..(r + 1) * vocabulary];
-            match greedy_step(path, row, n, &mut tokens[i], &mut score[i], &mut d) {
-                Some(h) => results[i] = Some(h),
-                None => {
-                    retain.push(r);
-                    remaining.push(i);
+        let logits = session.step(&tokens)?;
+        let found = team::each(logits.chunks_exact_mut(vocabulary), |r, row| {
+            running[r / beams].1.look(r % beams, row, path, settings)
+        });
+        let mut parents = Vec::with_capacity(tokens.len());
+        let mut still_running = Vec::with_capacity(running.len());
+        for (s, ((sentence, mut state), found)) in running.into_iter().zip(found.chunks(beams)).enumerate() {
+            match state.advance(found, settings) {
+                Step::Ended(best) => done(sentence, best)?,
+                Step::GoesOn(from) => {
+                    parents.extend(from.into_iter().map(|b| s * beams + b));
+                    still_running.push((sentence, state));
                 }
             }
         }
-        length += 1;
-        if retain.len() != active.len() {
-            session.retain(&retain);
-        }
-        active = remaining;
+        running = still_running;
+        session.reorder(&parents);
     }
-    Ok(results
-        .into_iter()
-        .map(|h| h.expect("every sentence has ended"))
-        .collect())
 }
 
-/// Beam search (number of beams = rows of the decoder).
-pub fn beam(d: &mut impl Decoder, n: &SearchSettings) -> Result<Hypothesis, Error> {
-    let (beams, vocabulary) = (d.rows(), d.vocab_size());
-    let path = d.path();
-    let keep = 2 * beams;
-    if beams as u64 * vocabulary as u64 > i32::MAX as u64 {
-        return Err(Error::Invalid("too many beams for this vocabulary".into()));
-    }
-    let mut running: Vec<Vec<Id>> = vec![Vec::new(); beams];
-    let mut running_scores: Vec<f32> = (0..beams).map(|b| if b == 0 { 0.0 } else { EXCLUDE }).collect();
-    let mut last_tokens: Vec<Id> = vec![n.start_id; beams];
-    let mut finished: Vec<Vec<Id>> = vec![Vec::new(); beams];
-    let mut finished_scores = vec![EXCLUDE; beams];
-    let mut is_finished = vec![false; beams];
-    let mut improvable = true;
-    let mut length = 1usize;
-    loop {
-        // log-probabilities of every continuation of every beam plus the score of the beam, in the place of the logits
-        let all = d.step(&last_tokens)?;
-        let rows = top_of_rows(all, vocabulary, keep, &|b, row| {
-            // with renormalization the reference normalizes again after the restriction – which is one normalization of the
-            // restricted logits
-            if n.renormalize {
-                restrict(row, length, n);
-                kernels::log_softmax(path, row);
-            } else {
-                kernels::log_softmax(path, row);
-                restrict(row, length, n);
-            }
-            let score = running_scores[b];
-            row.iter_mut().for_each(|v| *v += score);
-        });
+/// What one row of logits offers: tokens with their values, the greatest first.
+type Offers = Vec<(Id, f32)>;
 
+/// Where the search for one sentence stands after a step.
+enum Step {
+    Ended(Hypothesis),
+    /// for each beam the beam it continues
+    GoesOn(Vec<usize>),
+}
+
+/// The search for the translation of one sentence.
+enum State {
+    Greedy(Greedy),
+    Beams(Beams),
+}
+
+impl State {
+    fn new(beams: usize, n: &SearchSettings) -> Self {
+        if beams == 1 {
+            Self::Greedy(Greedy {
+                tokens: Vec::new(),
+                last: [n.start_id],
+                score: 0.0,
+            })
+        } else {
+            Self::Beams(Beams::new(beams, n))
+        }
+    }
+
+    fn last_tokens(&self) -> &[Id] {
+        match self {
+            Self::Greedy(state) => &state.last,
+            Self::Beams(state) => &state.last_tokens,
+        }
+    }
+
+    /// Looks at the logits of a beam; rows are looked at side by side, in any order.
+    fn look(&self, beam: usize, row: &mut [f32], path: KernelPath, n: &SearchSettings) -> Offers {
+        match self {
+            Self::Greedy(state) => state.look(row, path, n),
+            Self::Beams(state) => state.look(beam, row, path, n),
+        }
+    }
+
+    fn advance(&mut self, offers: &[Offers], n: &SearchSettings) -> Step {
+        match self {
+            Self::Greedy(state) => state.advance(&offers[0], n),
+            Self::Beams(state) => state.advance(offers, n),
+        }
+    }
+}
+
+/// Greedy: the logits alone decide (as in the reference), the score is the log-probability.
+struct Greedy {
+    tokens: Vec<Id>,
+    last: [Id; 1],
+    score: f32,
+}
+
+impl Greedy {
+    fn look(&self, row: &mut [f32], path: KernelPath, n: &SearchSettings) -> Offers {
+        let normalizer = kernels::log_sum_exp(path, row);
+        restrict(row, self.tokens.len() + 1, n);
+        let next = kernels::argmax(row);
+        vec![(next as Id, (f64::from(row[next]) - normalizer) as f32)]
+    }
+
+    fn advance(&mut self, offers: &Offers, n: &SearchSettings) -> Step {
+        let (next, value) = offers[0];
+        self.score += value;
+        self.tokens.push(next);
+        self.last = [next];
+        if next != n.eos_id && self.tokens.len() + 1 < n.max_length {
+            return Step::GoesOn(vec![0]);
+        }
+        let divisor = (self.tokens.len() as f64).powf(f64::from(n.length_penalty)) as f32;
+        Step::Ended(Hypothesis {
+            tokens: std::mem::take(&mut self.tokens),
+            score: self.score / divisor,
+        })
+    }
+}
+
+/// Beam search.
+struct Beams {
+    running: Vec<Vec<Id>>,
+    running_scores: Vec<f32>,
+    last_tokens: Vec<Id>,
+    finished: Vec<Vec<Id>>,
+    finished_scores: Vec<f32>,
+    is_finished: Vec<bool>,
+    improvable: bool,
+    length: usize,
+}
+
+impl Beams {
+    fn new(beams: usize, n: &SearchSettings) -> Self {
+        Self {
+            running: vec![Vec::new(); beams],
+            running_scores: (0..beams).map(|b| if b == 0 { 0.0 } else { EXCLUDE }).collect(),
+            last_tokens: vec![n.start_id; beams],
+            finished: vec![Vec::new(); beams],
+            finished_scores: vec![EXCLUDE; beams],
+            is_finished: vec![false; beams],
+            improvable: true,
+            length: 1,
+        }
+    }
+
+    /// The best 2 × beams continuations of a beam: log-probabilities plus the score of the beam.
+    fn look(&self, beam: usize, row: &mut [f32], path: KernelPath, n: &SearchSettings) -> Offers {
+        // with renormalization the reference normalizes again after the restriction – which is one normalization of the
+        // restricted logits
+        if n.renormalize {
+            restrict(row, self.length, n);
+            kernels::log_softmax(path, row);
+        } else {
+            kernels::log_softmax(path, row);
+            restrict(row, self.length, n);
+        }
+        let score = self.running_scores[beam];
+        row.iter_mut().for_each(|v| *v += score);
+        top(row, 2 * self.running.len())
+            .into_iter()
+            .map(|t| (t as Id, row[t]))
+            .collect()
+    }
+
+    fn advance(&mut self, offers: &[Offers], n: &SearchSettings) -> Step {
+        let beams = self.running.len();
+        let keep = 2 * beams;
         // the best 2 × beams continuations: the best of the best of each beam
-        let candidates: Vec<usize> = rows
+        let offers: Vec<(usize, Id, f32)> = offers
             .iter()
             .enumerate()
-            .flat_map(|(b, row)| row.iter().map(move |&v| b * vocabulary + v))
+            .flat_map(|(b, row)| row.iter().map(move |&(t, v)| (b, t, v)))
             .collect();
-        let values: Vec<f32> = candidates.iter().map(|&c| all[c]).collect();
-        let best: Vec<usize> = top(&values, keep).into_iter().map(|c| candidates[c]).collect();
-        let mut parent = vec![0usize; keep];
-        let mut token = vec![0 as Id; keep];
-        let mut score = vec![0f32; keep];
-        let mut ends = vec![false; keep];
-        let mut all_end = true;
-        for c in 0..keep {
-            parent[c] = best[c] / vocabulary;
-            token[c] = (best[c] % vocabulary) as Id;
-            score[c] = all[best[c]];
-            ends[c] = token[c] == n.eos_id || length + 1 >= n.max_length;
-            all_end &= ends[c];
-        }
+        let values: Vec<f32> = offers.iter().map(|o| o.2).collect();
+        let best: Vec<(usize, Id, f32)> = top(&values, keep).into_iter().map(|c| offers[c]).collect();
+        let is_end = |token: Id| token == n.eos_id || self.length + 1 >= n.max_length;
+        let ends: Vec<bool> = best.iter().map(|&(_, token, _)| is_end(token)).collect();
+        let all_end = ends.iter().all(|&e| e);
 
         // beams that go on: the best continuations that have not ended
         let open_scores: Vec<f32> = (0..keep)
-            .map(|c| score[c] + if ends[c] { EXCLUDE } else { 0.0 })
+            .map(|c| best[c].2 + if ends[c] { EXCLUDE } else { 0.0 })
             .collect();
         let next_beams = top(&open_scores, beams);
 
         // finished hypotheses: the old ones and the continuations among the best `beams` that have ended
-        let divisor = (length as f64).powf(f64::from(n.length_penalty)) as f32;
-        let full = n.early_stopping == EarlyStopping::Always && is_finished.iter().all(|&f| f);
+        let divisor = (self.length as f64).powf(f64::from(n.length_penalty)) as f32;
+        let full = n.early_stopping == EarlyStopping::Always && self.is_finished.iter().all(|&f| f);
         let mut merged = vec![0f32; beams + keep];
-        merged[..beams].copy_from_slice(&finished_scores);
+        merged[..beams].copy_from_slice(&self.finished_scores);
         for c in 0..keep {
-            let mut s = score[c] / divisor;
+            let mut s = best[c].2 / divisor;
             if full {
                 s += EXCLUDE;
             }
-            if !improvable {
+            if !self.improvable {
                 s += EXCLUDE;
             }
             if !(ends[c] && c < beams) {
@@ -226,55 +293,55 @@ pub fn beam(d: &mut impl Decoder, n: &SearchSettings) -> Result<Hypothesis, Erro
         for (j, &m) in best_finished.iter().enumerate() {
             new_scores[j] = merged[m];
             if m < beams {
-                new_finished.push(std::mem::take(&mut finished[m]));
-                new_is_finished[j] = is_finished[m];
+                new_finished.push(std::mem::take(&mut self.finished[m]));
+                new_is_finished[j] = self.is_finished[m];
             } else {
                 let c = m - beams;
-                let mut h = running[parent[c]].clone();
-                h.push(token[c]);
+                let mut h = self.running[best[c].0].clone();
+                h.push(best[c].1);
                 new_finished.push(h);
                 new_is_finished[j] = ends[c] && c < beams;
             }
         }
-        finished = new_finished;
-        finished_scores = new_scores;
-        is_finished = new_is_finished;
+        self.finished = new_finished;
+        self.finished_scores = new_scores;
+        self.is_finished = new_is_finished;
 
         let mut parents = vec![0usize; beams];
         let mut new_running = Vec::with_capacity(beams);
         for b in 0..beams {
             let c = next_beams[b];
-            parents[b] = parent[c];
-            let mut h = running[parent[c]].clone();
-            h.push(token[c]);
+            parents[b] = best[c].0;
+            let mut h = self.running[best[c].0].clone();
+            h.push(best[c].1);
             new_running.push(h);
-            running_scores[b] = open_scores[c];
-            last_tokens[b] = token[c];
+            self.running_scores[b] = open_scores[c];
+            self.last_tokens[b] = best[c].1;
         }
-        running = new_running;
-        d.reorder(&parents);
-        length += 1;
+        self.running = new_running;
+        self.length += 1;
 
         // can a running beam still beat the worst finished one?
         let hope_length = if n.early_stopping == EarlyStopping::Never && n.length_penalty > 0.0 {
             n.max_length - 1
         } else {
-            length - 1
+            self.length - 1
         };
-        let hope = running_scores[0] / (hope_length as f64).powf(f64::from(n.length_penalty)) as f32;
-        let worst = finished_scores.iter().copied().fold(f32::INFINITY, min_net);
+        let hope = self.running_scores[0] / (hope_length as f64).powf(f64::from(n.length_penalty)) as f32;
+        let worst = self.finished_scores.iter().copied().fold(f32::INFINITY, min_net);
         let mut better = false;
-        for &f in &is_finished {
+        for &f in &self.is_finished {
             better |= hope > if f { worst } else { EXCLUDE };
         }
-        improvable &= better;
-        let still_open = !(is_finished.iter().all(|&f| f) && n.early_stopping == EarlyStopping::Always);
-        if !(improvable && still_open && !all_end) {
-            return Ok(Hypothesis {
-                tokens: std::mem::take(&mut finished[0]),
-                score: finished_scores[0],
+        self.improvable &= better;
+        let still_open = !(self.is_finished.iter().all(|&f| f) && n.early_stopping == EarlyStopping::Always);
+        if !(self.improvable && still_open && !all_end) {
+            return Step::Ended(Hypothesis {
+                tokens: std::mem::take(&mut self.finished[0]),
+                score: self.finished_scores[0],
             });
         }
+        Step::GoesOn(parents)
     }
 }
 
@@ -300,30 +367,6 @@ fn restrict(row: &mut [f32], length: usize, n: &SearchSettings) {
             row[end as usize] = 0.0;
         }
     }
-}
-
-/// Prepares every row of the logits (`prepare(r, row)`) and finds the indexes of its `k` greatest values, the rows side by
-/// side on the threads of the team.
-pub(crate) fn top_of_rows(
-    logits: &mut [f32],
-    vocabulary: usize,
-    k: usize,
-    prepare: &(dyn Fn(usize, &mut [f32]) + Sync),
-) -> Vec<Vec<usize>> {
-    let rows: Vec<Mutex<(&mut [f32], Vec<usize>)>> = logits
-        .chunks_exact_mut(vocabulary)
-        .map(|row| Mutex::new((row, Vec::new())))
-        .collect();
-    team::run(rows.len(), &|r| {
-        // each row has a piece of its own, so nobody waits for the lock
-        let mut place = rows[r].lock().unwrap_or_else(PoisonError::into_inner);
-        let (row, best) = &mut *place;
-        prepare(r, row);
-        *best = top(row, k);
-    });
-    rows.into_iter()
-        .map(|row| row.into_inner().unwrap_or_else(PoisonError::into_inner).1)
-        .collect()
 }
 
 /// Indexes of the `k` greatest values, the greatest first; equal values keep their order.

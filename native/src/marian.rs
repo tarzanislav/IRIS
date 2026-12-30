@@ -3,9 +3,10 @@
 //! Computes exactly what `MarianModel.cs` does (and the reference, Hugging Face transformers); the decoder remembers the
 //! keys and values of earlier tokens (KV cache), so each further token costs only its own step.
 //!
-//! A session of the decoder ([`DecoderSession`]) has several rows side by side, each with its own encoded source: the
-//! beams of one sentence (all rows the same source) or a batch of different sentences. The result of a row does not
-//! depend on what is computed next to it.
+//! A session of the decoder ([`DecoderSession`]) has several rows side by side, each with its own encoded source and its own
+//! length: the beams of one sentence, or of many. The result of a row does not depend on what is computed next to it.
+
+use std::sync::Arc;
 
 use crate::error::Error;
 
@@ -14,6 +15,7 @@ use super::config::{Activation, MarianConfig};
 use super::kernels::{self, KernelPath};
 use super::matrix::Matrix;
 use super::model_file::ModelFile;
+use super::team;
 use super::Id;
 
 /// A dense layer y = x · Wᵀ + b (W `[outputs, inputs]`, float32 or int8); with a learned low-rank part also
@@ -265,14 +267,17 @@ impl Marian {
         })
     }
 
-    /// A decoder session with one row per source (a batch of sentences, or one sentence).
-    pub fn session<'a>(&'a self, sources: Vec<&'a EncodedSource>) -> DecoderSession<'a> {
-        DecoderSession::new(self, sources)
-    }
-
-    /// A decoder session with `rows` hypotheses of one source sentence (beams).
-    pub fn sentence_session<'a>(&'a self, source: &'a EncodedSource, rows: usize) -> DecoderSession<'a> {
-        DecoderSession::new(self, vec![source; rows])
+    /// A decoder session without rows; [`DecoderSession::push`] adds them.
+    pub fn session(&self) -> DecoderSession<'_> {
+        DecoderSession {
+            model: self,
+            rows: Vec::new(),
+            spare: Vec::new(),
+            logits: Vec::new(),
+            x: Vec::new(),
+            context: Vec::new(),
+            p: Scratch::default(),
+        }
     }
 
     /// Vector of the token × scale + position.
@@ -291,24 +296,23 @@ impl Marian {
 
     /// x = LayerNorm(x + y) – LayerNorm after the residual connection as in Marian.
     fn residual(&self, x: &mut [f32], y: &[f32], rows: usize, norm: &Norm) {
-        kernels::add_to(x, y);
-        kernels::layer_norm(
-            x,
-            rows,
-            self.config.d_model,
-            &norm.gain,
-            &norm.bias,
-            self.config.norm_epsilon,
-        );
+        let d = self.config.d_model;
+        let of_rows = x[..rows * d].chunks_exact_mut(d).zip(y.chunks_exact(d));
+        team::each(of_rows, |_, (x, y)| {
+            kernels::add_to(x, y);
+            kernels::layer_norm(x, 1, d, &norm.gain, &norm.bias, self.config.norm_epsilon);
+        });
     }
 
     /// The feed-forward layer into `p.y` (the hidden layer in `p.h`).
     fn ffn(&self, f: &Ffn, x: &[f32], rows: usize, p: &mut Scratch) {
         f.up.apply(self.path, x, rows, &mut p.h);
-        match self.config.activation {
-            Activation::Swish => kernels::silu(&mut p.h),
-            Activation::Relu => kernels::relu(&mut p.h),
-        }
+        let activation = match self.config.activation {
+            Activation::Swish => kernels::silu,
+            Activation::Relu => kernels::relu,
+        };
+        let width = p.h.len() / rows;
+        team::each(p.h.chunks_exact_mut(width), |_, row| activation(row));
         f.down.apply(self.path, &p.h, rows, &mut p.y);
     }
 
@@ -323,12 +327,13 @@ impl Marian {
         count: usize,
         heads: usize,
         output: &mut [f32],
-        score: &mut [f32],
+        score: &mut Vec<f32>,
     ) {
         let d = self.config.d_model;
         let size = d / heads;
         let scale = (1.0 / (size as f64).sqrt()) as f32;
-        let s = &mut score[..count];
+        score.resize(count, 0.0);
+        let s = &mut score[..];
         output.fill(0.0);
         for h in 0..heads {
             let q = &query[h * size..(h + 1) * size];
@@ -356,43 +361,34 @@ struct Scratch {
     h: Vec<f32>,
 }
 
-/// Decoding: hypotheses (rows), each with its source and with the keys and values of its tokens. The logits of a step are
-/// valid until the next step (one array per session).
+/// Decoding: hypotheses (rows), each with its source and with the keys and values of its own tokens. Rows of different
+/// sentences and of different lengths go side by side, so that every row of weights read from memory serves all of them; a
+/// finished sentence can be replaced by another one at any time. The logits of a step are valid until the next step (one
+/// array per session).
 pub struct DecoderSession<'a> {
     model: &'a Marian,
-    sources: Vec<&'a EncodedSource>,
-    /// tokens decoded so far (the start token included)
-    length: usize,
-    /// \[layer\]\[row\] → \[length, d_model\]
-    keys: Vec<Vec<Vec<f32>>>,
-    values: Vec<Vec<Vec<f32>>>,
+    rows: Vec<Row>,
+    /// arrays of rows that have ended, for the next ones
+    spare: Vec<Vec<f32>>,
     logits: Vec<f32>,
     x: Vec<f32>,
     context: Vec<f32>,
-    score: Vec<f32>,
     p: Scratch,
 }
 
-impl<'a> DecoderSession<'a> {
-    fn new(model: &'a Marian, sources: Vec<&'a EncodedSource>) -> Self {
-        let rows = sources.len();
-        let layers = model.decoder.len();
-        Self {
-            model,
-            sources,
-            length: 0,
-            keys: (0..layers).map(|_| vec![Vec::new(); rows]).collect(),
-            values: (0..layers).map(|_| vec![Vec::new(); rows]).collect(),
-            logits: Vec::new(),
-            x: Vec::new(),
-            context: Vec::new(),
-            score: Vec::new(),
-            p: Scratch::default(),
-        }
-    }
+struct Row {
+    source: Arc<EncodedSource>,
+    /// tokens decoded so far (the start token included)
+    length: usize,
+    /// \[layer\] → keys and values \[length, d_model\]
+    layers: Vec<(Vec<f32>, Vec<f32>)>,
+    /// working array of attention
+    score: Vec<f32>,
+}
 
+impl DecoderSession<'_> {
     pub fn rows(&self) -> usize {
-        self.sources.len()
+        self.rows.len()
     }
 
     pub fn vocab_size(&self) -> usize {
@@ -404,16 +400,32 @@ impl<'a> DecoderSession<'a> {
         self.model.path
     }
 
-    /// Tokens decoded so far (the start token of the decoder included).
-    pub fn length(&self) -> usize {
-        self.length
+    /// Adds `rows` hypotheses of a source sentence that have no token yet (beams), after the rows that are there.
+    pub fn push(&mut self, source: &Arc<EncodedSource>, rows: usize) {
+        for _ in 0..rows {
+            let layers = (0..self.model.decoder.len())
+                .map(|_| (self.empty(), self.empty()))
+                .collect();
+            self.rows.push(Row {
+                source: Arc::clone(source),
+                length: 0,
+                layers,
+                score: Vec::new(),
+            });
+        }
+    }
+
+    fn empty(&mut self) -> Vec<f32> {
+        let mut array = self.spare.pop().unwrap_or_default();
+        array.clear();
+        array
     }
 
     /// One step of the decoder for every row: the last token of the row → logits of the next token
     /// `[rows, vocabulary]`.
     pub fn step(&mut self, tokens: &[Id]) -> Result<&mut [f32], Error> {
         let m = self.model;
-        let (rows, d, t) = (self.rows(), m.config.d_model, self.length);
+        let (rows, d, heads) = (self.rows(), m.config.d_model, m.config.decoder_heads);
         let path = m.path;
         if tokens.len() != rows {
             return Err(Error::Invalid(format!(
@@ -421,63 +433,52 @@ impl<'a> DecoderSession<'a> {
                 tokens.len()
             )));
         }
-        if t >= m.config.max_positions {
+        if self.rows.iter().any(|row| row.length >= m.config.max_positions) {
             return Err(Error::Format(format!(
                 "the translation is longer than {} tokens",
                 m.config.max_positions
             )));
         }
         self.x.resize(rows * d, 0.0);
-        for (r, &token) in tokens.iter().enumerate() {
-            m.embed_token(token, t, &mut self.x[r * d..(r + 1) * d])?;
-        }
-        let longest = self.sources.iter().map(|z| z.length).max().unwrap_or(0);
-        self.score.resize((t + 1).max(longest), 0.0);
         self.context.resize(rows * d, 0.0);
+        for ((row, &token), x) in self.rows.iter().zip(tokens).zip(self.x.chunks_exact_mut(d)) {
+            m.embed_token(token, row.length, x)?;
+        }
         let p = &mut self.p;
         for (l, layer) in m.decoder.iter().enumerate() {
             let a = &layer.own;
             a.q.apply(path, &self.x, rows, &mut p.q);
             a.k.apply(path, &self.x, rows, &mut p.k);
             a.v.apply(path, &self.x, rows, &mut p.v);
-            for r in 0..rows {
-                let (keys, values) = (&mut self.keys[l][r], &mut self.values[l][r]);
-                keys.truncate(t * d);
-                values.truncate(t * d);
-                keys.extend_from_slice(&p.k[r * d..(r + 1) * d]);
-                values.extend_from_slice(&p.v[r * d..(r + 1) * d]);
-                m.attention(
-                    &p.q[r * d..(r + 1) * d],
-                    keys,
-                    values,
-                    t + 1,
-                    m.config.decoder_heads,
-                    &mut self.context[r * d..(r + 1) * d],
-                    &mut self.score,
-                );
-            }
+            team::each(
+                self.rows.iter_mut().zip(self.context.chunks_exact_mut(d)),
+                |r, (row, context)| {
+                    let (keys, values) = &mut row.layers[l];
+                    keys.extend_from_slice(&p.k[r * d..(r + 1) * d]);
+                    values.extend_from_slice(&p.v[r * d..(r + 1) * d]);
+                    let query = &p.q[r * d..(r + 1) * d];
+                    m.attention(query, keys, values, row.length + 1, heads, context, &mut row.score);
+                },
+            );
             a.o.apply(path, &self.context, rows, &mut p.y);
             m.residual(&mut self.x, &p.y, rows, &a.norm);
 
             let c = &layer.cross;
             c.q.apply(path, &self.x, rows, &mut p.q);
-            for (r, source) in self.sources.iter().enumerate() {
-                m.attention(
-                    &p.q[r * d..(r + 1) * d],
-                    &source.keys[l],
-                    &source.values[l],
-                    source.length,
-                    m.config.decoder_heads,
-                    &mut self.context[r * d..(r + 1) * d],
-                    &mut self.score,
-                );
-            }
+            team::each(
+                self.rows.iter_mut().zip(self.context.chunks_exact_mut(d)),
+                |r, (row, context)| {
+                    let (keys, values) = (&row.source.keys[l], &row.source.values[l]);
+                    let query = &p.q[r * d..(r + 1) * d];
+                    m.attention(query, keys, values, row.source.length, heads, context, &mut row.score);
+                },
+            );
             c.o.apply(path, &self.context, rows, &mut p.y);
             m.residual(&mut self.x, &p.y, rows, &c.norm);
             m.ffn(&layer.ffn, &self.x, rows, p);
             m.residual(&mut self.x, &p.y, rows, &layer.ffn.norm);
         }
-        self.length = t + 1;
+        self.rows.iter_mut().for_each(|row| row.length += 1);
         let v = m.config.vocab_size;
         self.logits.resize(rows * v, 0.0);
         m.embeddings
@@ -485,62 +486,52 @@ impl<'a> DecoderSession<'a> {
         Ok(&mut self.logits)
     }
 
-    /// Row r continues the hypothesis of row `parents[r]` (beams): the keys and values go with it. The arrays of a parent
-    /// continued by several rows go to the first of them, the others get copies in the arrays of rows nobody continues –
-    /// nothing new is allocated.
+    /// The new row r continues the hypothesis of the old row `parents[r]`: the keys and values go with it. The arrays of a
+    /// parent continued by several rows go to the first of them, the others get copies in arrays of rows nobody continues.
+    /// Fewer parents than rows = the rest has ended.
     pub fn reorder(&mut self, parents: &[usize]) {
-        assert_eq!(parents.len(), self.rows(), "parents of the session");
-        if parents.iter().enumerate().all(|(r, &p)| r == p) {
+        let is_same = parents.len() == self.rows() && parents.iter().enumerate().all(|(r, &p)| r == p);
+        if is_same {
             return;
         }
-        let rows = self.rows();
-        let mut continued = vec![false; rows];
-        for &p in parents {
-            continued[p] = true;
+        let mut old: Vec<Option<Row>> = self.rows.drain(..).map(Some).collect();
+        let mut continued = vec![false; old.len()];
+        parents.iter().for_each(|&p| continued[p] = true);
+        for (row, _) in old.iter_mut().zip(continued).filter(|(_, continued)| !continued) {
+            let layers = row.take().map_or(Vec::new(), |row| row.layers);
+            self.spare
+                .extend(layers.into_iter().flat_map(|(keys, values)| [keys, values]));
         }
-        self.sources = parents.iter().map(|&p| self.sources[p]).collect();
-        for cache in [&mut self.keys, &mut self.values] {
-            for layer in cache.iter_mut() {
-                let mut old: Vec<Option<Vec<f32>>> = layer.drain(..).map(Some).collect();
-                let mut free: Vec<Vec<f32>> = (0..rows)
-                    .filter(|&r| !continued[r])
-                    .map(|r| old[r].take().unwrap_or_default())
-                    .collect();
-                // copies first (the parent still in place), then moves
-                let mut next_rows: Vec<Option<Vec<f32>>> = vec![None; rows];
-                let mut first = vec![usize::MAX; rows];
-                for (r, &p) in parents.iter().enumerate() {
-                    if first[p] == usize::MAX {
-                        first[p] = r;
-                    } else {
-                        let mut copy = free.pop().unwrap_or_default();
-                        copy.clear();
-                        copy.extend_from_slice(old[p].as_deref().unwrap_or_default());
-                        next_rows[r] = Some(copy);
-                    }
-                }
-                for (p, &r) in first.iter().enumerate() {
-                    if r != usize::MAX {
-                        next_rows[r] = old[p].take();
-                    }
-                }
-                layer.extend(next_rows.into_iter().map(Option::unwrap_or_default));
+        // copies first (the parent still in place), then moves
+        let mut first = vec![usize::MAX; old.len()];
+        let mut rows: Vec<Option<Row>> = Vec::with_capacity(parents.len());
+        for (r, &p) in parents.iter().enumerate() {
+            if first[p] == usize::MAX {
+                first[p] = r;
+                rows.push(None);
+                continue;
             }
+            let parent = old[p].as_ref().expect("a parent is a row");
+            let mut copy = |array: &[f32]| {
+                let mut copy = self.spare.pop().unwrap_or_default();
+                copy.clear();
+                copy.extend_from_slice(array);
+                copy
+            };
+            rows.push(Some(Row {
+                source: Arc::clone(&parent.source),
+                length: parent.length,
+                layers: parent
+                    .layers
+                    .iter()
+                    .map(|(keys, values)| (copy(keys), copy(values)))
+                    .collect(),
+                score: Vec::new(),
+            }));
         }
-    }
-
-    /// Keeps only the rows `retain` (in this order) – a batch from which finished sentences drop out.
-    pub fn retain(&mut self, retain: &[usize]) {
-        self.sources = retain.iter().map(|&r| self.sources[r]).collect();
-        for cache in [&mut self.keys, &mut self.values] {
-            for layer in cache.iter_mut() {
-                let mut old: Vec<Option<Vec<f32>>> = layer.drain(..).map(Some).collect();
-                layer.extend(
-                    retain
-                        .iter()
-                        .map(|&r| old[r].take().expect("a row of the session only once")),
-                );
-            }
+        for (p, r) in first.into_iter().enumerate().filter(|&(_, r)| r != usize::MAX) {
+            rows[r] = old[p].take();
         }
+        self.rows = rows.into_iter().flatten().collect();
     }
 }

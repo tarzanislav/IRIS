@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::error::Error;
 
@@ -20,8 +20,18 @@ use super::wishes;
 use super::words::{AvoidedWords, TermEntry, Terms};
 use super::{Id, MarianConfig, MarianTokenizer, ModelFile};
 
-/// At most this many sentences in one greedy batch.
-pub const BATCH: usize = 16;
+/// Asked after every sentence: an error stops the translation.
+pub type GoOn<'a> = &'a dyn Fn() -> Result<(), Error>;
+
+/// Hypotheses computed side by side in one session. More of them share each row of weights read from the main memory, which
+/// is what takes the time; above some thirty the multipliers of the processor are busy and only memory would grow.
+const ROWS: usize = 32;
+
+/// Sentences that go through the route together – enough of them to replace those that have ended.
+const STEP: usize = 64;
+
+/// Most threads in one team: all of them share one session, and so what they read from the main memory.
+const TEAM: usize = 8;
 
 /// Most threads used when the caller does not say: every thread reads the weights of the whole model, so the memory of the
 /// computer is what limits more of them, and each needs its own working arrays.
@@ -149,18 +159,18 @@ impl Translator {
         wishes: Wishes,
     ) -> Result<TranslatedSentence, Error> {
         Ok(self
-            .translate_sentences(&[sentence.to_string()], beams, wishes)?
+            .translate_sentences(&[sentence.to_string()], beams, wishes, &|| Ok(()))?
             .remove(0))
     }
 
     /// Translations of sentences (each as [`Translator::translate_sentence`]). Greedy translates the sentences that fit in
-    /// batches of [`BATCH`] (one decoder session, each sentence its own source) – so the weights of the model are read once for
-    /// the whole batch; the result is the same to the bit as one by one.
+    /// one decoder session, so that the weights read from memory serve many of them; the result is the same to the bit as one by one.
     pub fn translate_sentences(
         &self,
         sentences: &[String],
         beams: Option<usize>,
         wishes: Wishes,
+        go_on: GoOn,
     ) -> Result<Vec<TranslatedSentence>, Error> {
         let hidden: Vec<Option<Hidden>> = sentences
             .iter()
@@ -175,26 +185,16 @@ impl Translator {
                 _ => sentence.as_str(),
             })
             .collect();
+        let max = self.model.config().max_positions;
+        let encoded = seen.iter().map(|s| self.tokenizer.encode(s)).enumerate();
+        let mut fitting: Vec<(usize, Vec<Id>)> = encoded.filter(|(_, ids)| ids.len() <= max).collect();
+        // the long ones first, so that none is left to run alone at the end
+        fitting.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
+        let ids: Vec<&[Id]> = fitting.iter().map(|(_, ids)| ids.as_slice()).collect();
+        let hypotheses = self.generate_all(&ids, beams.unwrap_or_else(|| self.model_beams()), go_on)?;
         let mut own: Vec<Option<ModelResult>> = vec![None; seen.len()];
-        if beams.unwrap_or_else(|| self.model_beams()) == 1 {
-            let max = self.model.config().max_positions;
-            let mut fitting: Vec<(usize, Vec<Id>)> = seen
-                .iter()
-                .enumerate()
-                .map(|(i, s)| (i, self.tokenizer.encode(s)))
-                .filter(|(_, ids)| ids.len() <= max)
-                .collect();
-            for chunk in fitting.chunks_mut(BATCH) {
-                let sources = chunk
-                    .iter()
-                    .map(|(_, ids)| self.model.encode(ids))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut session = self.model.session(sources.iter().collect());
-                let hypotheses = search::greedy_batch(&mut session, &self.model.config().search)?;
-                for ((i, source), best) in chunk.iter_mut().zip(hypotheses) {
-                    own[*i] = Some(self.result(std::mem::take(source), best));
-                }
-            }
+        for ((i, source), best) in fitting.into_iter().zip(hypotheses) {
+            own[i] = Some(self.result(source, best));
         }
         let mut results = Vec::with_capacity(sentences.len());
         for (((sentence, hidden), seen), own) in sentences.iter().zip(&hidden).zip(seen).zip(own) {
@@ -215,6 +215,7 @@ impl Translator {
             }
             result.source.clone_from(sentence);
             results.push(result);
+            go_on()?;
         }
         Ok(results)
     }
@@ -297,9 +298,10 @@ impl Translator {
         }
 
         let search = |terms: &[&TermEntry]| -> Result<Option<String>, Error> {
-            let encoded = self.model.encode(&own.source)?;
+            let source = Arc::new(self.model.encode(&own.source)?);
             let rows = wishes::rows(beams.unwrap_or_else(|| self.model_beams()), terms.len());
-            let mut session = self.model.sentence_session(&encoded, rows);
+            let mut session = self.model.session();
+            session.push(&source, rows);
             let settings = &self.model.config().search;
             let found = wishes::find(
                 &mut session,
@@ -347,17 +349,25 @@ impl Translator {
 
     /// Searches for the translation of source ids with the given number of beams (1 = greedy).
     pub fn generate(&self, source: &[Id], beams: usize) -> Result<Hypothesis, Error> {
-        if beams < 1 {
-            return Err(Error::Invalid("the number of beams must be at least 1".into()));
-        }
-        let encoded = self.model.encode(source)?;
-        let mut session = self.model.sentence_session(&encoded, beams);
-        let settings = &self.model.config().search;
-        if beams == 1 {
-            search::greedy(&mut session, settings)
-        } else {
-            search::beam(&mut session, settings)
-        }
+        Ok(self.generate_all(&[source], beams, &|| Ok(()))?.remove(0))
+    }
+
+    /// The same for many sentences, several of them side by side; each gets the same to the bit as alone.
+    fn generate_all(&self, sources: &[&[Id]], beams: usize, go_on: GoOn) -> Result<Vec<Hypothesis>, Error> {
+        let mut results: Vec<Option<Hypothesis>> = vec![None; sources.len()];
+        let mut left = sources.iter();
+        let mut next = || left.next().map(|ids| self.model.encode(ids)).transpose();
+        search::search(
+            &self.model,
+            beams,
+            ROWS.div_ceil(beams.max(1)),
+            &mut next,
+            &mut |i, best| {
+                results[i] = Some(best);
+                go_on()
+            },
+        )?;
+        Ok(results.into_iter().flatten().collect())
     }
 
     fn fits(&self, text: &str) -> bool {
@@ -682,7 +692,12 @@ impl RouteTranslator {
     }
 
     /// Sentences along the whole route: from the memory, or step by step through the models.
-    fn translate_sentences(&self, sources: &[&str], beams: Option<usize>) -> Result<Vec<TranslatedSentence>, Error> {
+    fn translate_sentences(
+        &self,
+        sources: &[&str],
+        beams: Option<usize>,
+        go_on: GoOn,
+    ) -> Result<Vec<TranslatedSentence>, Error> {
         let mut done: Vec<TranslatedSentence> = Vec::with_capacity(sources.len());
         let mut left: Vec<usize> = Vec::new();
         for source in sources {
@@ -712,7 +727,7 @@ impl RouteTranslator {
                 terms: self.terms.get(pair),
                 avoid: self.avoid.as_ref(),
             };
-            let translated = translator.translate_sentences(&current, beams, wishes)?;
+            let translated = translator.translate_sentences(&current, beams, wishes, go_on)?;
             for ((&i, text), step) in left.iter().zip(&mut current).zip(translated) {
                 if step.origin == Origin::Glossary {
                     done[i].origin = Origin::Glossary;
@@ -728,9 +743,9 @@ impl RouteTranslator {
     }
 
     /// Many texts in several threads (`None` = as this computer allows, at most [`MAX_THREADS`]); the result does not depend
-    /// on their number. Each thread takes sentence after sentence; when there are more threads than sentences, several
-    /// compute one sentence together. `progress(done, total)` is called with every finished text, one call at a time; when
-    /// it answers false, the rest is not translated and the result is [`Error::Cancelled`].
+    /// on their number. The threads share the computation of many sentences side by side (more than [`TEAM`] of them in
+    /// several teams). `progress(done, total)` is called with every finished text and after every sentence – so also again
+    /// with the same numbers –, one call at a time; when it answers false, the rest is not translated and the result is [`Error::Cancelled`].
     pub fn translate_all(
         &self,
         texts: &[&str],
@@ -761,13 +776,7 @@ impl RouteTranslator {
                     .min(MAX_THREADS)
             })
             .max(1);
-        // greedy takes a batch at once; with many threads a smaller one, so that memory does not grow with them
-        let step = match (beams, threads) {
-            (Some(1), ..=4) => BATCH,
-            (Some(1), _) => BATCH / 2,
-            _ => 1,
-        };
-        let groups = threads.min(sources.len().div_ceil(step)).max(1);
+        let groups = threads.div_ceil(TEAM).min(sources.len().div_ceil(STEP)).max(1);
 
         struct Shared<'a> {
             results: Vec<Option<TranslatedSentence>>,
@@ -780,6 +789,9 @@ impl RouteTranslator {
             /// One more text is finished.
             fn report(&mut self) {
                 self.done += 1;
+                self.ask();
+            }
+            fn ask(&mut self) {
                 if self.error.is_none() && !(self.progress)(self.done, self.waiting.len()) {
                     self.error = Some(Error::Cancelled);
                 }
@@ -799,13 +811,18 @@ impl RouteTranslator {
         let next = AtomicUsize::new(if shared.error.is_some() { sources.len() } else { 0 });
         let shared = Mutex::new(shared);
         let work = || loop {
-            let start = next.fetch_add(step, Ordering::Relaxed);
+            let start = next.fetch_add(STEP, Ordering::Relaxed);
             if start >= sources.len() {
                 return;
             }
-            let part = start..(start + step).min(sources.len());
+            let part = start..(start + STEP).min(sources.len());
             let given: Vec<&str> = sources[part.clone()].iter().map(|&(_, sentence)| sentence).collect();
-            let translated = self.translate_sentences(&given, beams);
+            let go_on = || {
+                let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                shared.ask();
+                shared.error.as_ref().map_or(Ok(()), |_| Err(Error::Cancelled))
+            };
+            let translated = self.translate_sentences(&given, beams, &go_on);
             let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
             match translated {
                 Ok(translated) => {

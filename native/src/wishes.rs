@@ -11,8 +11,9 @@ use crate::error::Error;
 
 use super::config::SearchSettings;
 use super::kernels;
-use super::search::{top_of_rows, Decoder, Hypothesis};
+use super::search::{top, Decoder, Hypothesis};
 use super::sentences::to_upper;
+use super::team;
 use super::tokenizer::MarianTokenizer;
 use super::words::{met, AvoidedWords, Folded, TermEntry};
 use super::Id;
@@ -58,11 +59,12 @@ pub fn find(
         let logits = session.step(&last)?;
         // log-probabilities of the running rows and what the model likes best in each
         let logits = &mut logits[..running.len() * vocab];
-        let best_tokens = top_of_rows(logits, vocab, 2 * rows, &|_, values| {
+        let best_tokens = team::each(logits.chunks_exact_mut(vocab), |_, values| {
             for &bad in &settings.bad_tokens {
                 values[bad as usize] = f32::NEG_INFINITY;
             }
             kernels::log_softmax(path, values);
+            top(values, 2 * rows)
         });
         let divisor = (length.min(expected) as f64).powf(f64::from(settings.length_penalty)) as f32;
         let mut classes: Vec<Vec<Candidate>> = (0..=2 * terms.len()).map(|_| Vec::new()).collect();

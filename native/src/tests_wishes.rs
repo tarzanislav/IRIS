@@ -195,7 +195,9 @@ fn translator_wants_the_terms() {
             terms: Some(&terms),
             ..Wishes::default()
         };
-        let batch = translator.translate_sentences(&texts, beams, wishes).expect("batch");
+        let batch = translator
+            .translate_sentences(&texts, beams, wishes, &|| Ok(()))
+            .expect("batch");
         assert_eq!((&batch[0], &batch[2]), (&wanted, &wanted));
         assert_eq!(
             batch[1],
@@ -258,7 +260,8 @@ fn an_adapter_changes_only_its_own_model() {
             .model()
             .encode(&t.tokenizer().encode("the night is new."))
             .expect("encoder");
-        let mut session = t.model().session(vec![&encoded]);
+        let mut session = t.model().session();
+        session.push(&std::sync::Arc::new(encoded), 1);
         session
             .step(&[t.model().config().decoder_start_id])
             .expect("step")

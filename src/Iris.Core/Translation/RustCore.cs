@@ -174,13 +174,20 @@ public sealed unsafe partial class RustCore : IDisposable
 
     private sealed class Watcher(Action<int, int>? progress, CancellationToken cancellation)
     {
+        private int _reported;
+
         public System.Runtime.ExceptionServices.ExceptionDispatchInfo? Error { get; private set; }
 
+        /// <summary>The core asks after every sentence, so also when no more texts are finished.</summary>
         public bool GoOn(int done, int total)
         {
             try
             {
-                progress?.Invoke(done, total);
+                if (done != _reported)
+                {
+                    _reported = done;
+                    progress?.Invoke(done, total);
+                }
                 return !cancellation.IsCancellationRequested;
             }
             catch (Exception e)

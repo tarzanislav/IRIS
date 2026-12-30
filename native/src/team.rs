@@ -95,6 +95,23 @@ pub(crate) fn run(pieces: usize, task: Task) {
     }
 }
 
+/// Calls `work(i, item)` for every item, the items divided among the threads of the team; the results in their order.
+pub(crate) fn each<T: Send, R: Send>(items: impl Iterator<Item = T>, work: impl Fn(usize, T) -> R + Sync) -> Vec<R> {
+    if !has_team() {
+        return items.enumerate().map(|(i, item)| work(i, item)).collect();
+    }
+    // each item has a piece of its own, so nobody ever waits for these locks
+    let places: Vec<Mutex<(Option<T>, Option<R>)>> = items.map(|item| Mutex::new((Some(item), None))).collect();
+    run(places.len(), &|i| {
+        let mut place = places[i].lock().unwrap_or_else(PoisonError::into_inner);
+        place.1 = place.0.take().map(|item| work(i, item));
+    });
+    let results = places
+        .into_iter()
+        .map(|p| p.into_inner().unwrap_or_else(PoisonError::into_inner).1);
+    results.map(|r| r.expect("every piece is done")).collect()
+}
+
 struct Alone(Option<&'static Shared>);
 
 impl Drop for Alone {

@@ -38,10 +38,14 @@ preklad (rozhoduje, kedy sa spustí zberač pamäte), takže podiel k nemu na ni
 potrebuje všade takmer rovnako: veľkosť balíkov trasy a desiatky MB navyše. CI preto stráži, aby nad veľkosť balíkov neprišlo
 viac než 150 MB. Je to len poplach pre vývoj, program sa ním neobmedzuje; viac vlákien pamäť trochu zvyšuje.
 
-**Vlákna.** Pri zozname textov prekladá každé vlákno svoju vetu. Keď je viet menej než vlákien (jedna veta v aplikácii), počíta
-jednu vetu spolu celý tím (`native/src/team.rs`): delí si výstupy hustých vrstiev a riadky slovníka. Výsledok je vždy rovnaký
-na bit. Predvolene najviac 8 vlákien – ďalšie by len čakali na pamäť. Merané po jednej vete (30 viet RU→CS lúčom, 2 jadrá):
-C# 17,4 s, Rust s jedným vláknom 20,1 s, s dvoma 10,5 s.
+**Veľa viet naraz.** Najviac času berie čítanie váh z pamäte: na každý krok 151 miliónov váh. Jadro preto počíta 32 hypotéz
+vedľa seba (pri lúči 4 je to 8 viet) a každý prečítaný riadok váh použije pre všetky. Keď sa veta skončí, na jej miesto hneď
+nastúpi ďalšia. Vlákna si delia túto spoločnú prácu, nečítajú každé tie isté váhy zvlášť. Pri málo hypotézach (jedna veta)
+si jadro váhy vyžiada z pamäte o kúsok vopred. Preklad ani skóre vety sa tým nemenia, na bit; strážia to testy.
+
+Merané po tejto zmene (120 viet, 2 vlákna, IRIS 0.6.3 → Rust): RU→SK lúčom 153,8 → 74,1 s, greedy 63,1 → 19,0 s; pamäť
+1 512 → 554 MB a 1 105 → 543 MB. Zoznam RU→CS lúčom je asi 2× rýchlejší než v prvej verzii jadra v Ruste. Predvolene počíta
+najviac 8 vlákien.
 
 ## Použitie
 - **`iris lines --core rust`** (`--threads N`): tie isté voľby, súbory a odpoveď ako bez neho; riadky sa prekladajú súbežne.

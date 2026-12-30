@@ -132,6 +132,19 @@ unsafe fn column<V: Weight, const W: usize>(
     }
 }
 
+/// Asks for the weights half a page after the `count` rows at `w`: with few rows of x the processor waits for the main
+/// memory more than it computes, and by itself it does not read far enough ahead. More rows give the memory time enough.
+#[inline(always)]
+unsafe fn prefetch<V>(w: *const V, count: usize, length: usize, n: usize) {
+    if n <= 8 {
+        // an address past the end of the weights is a hint without an effect
+        let ahead = w.cast::<i8>().wrapping_add(2048);
+        for line in (0..count * length * size_of::<V>()).step_by(64) {
+            _mm_prefetch::<_MM_HINT_T0>(ahead.wrapping_add(line));
+        }
+    }
+}
+
 /// y[t, o] = (x[t] · W[o]) × scale[o] + b[o]; the caller has checked the sizes. One row of x: eight outputs at once (more
 /// parallel reads of memory); more rows: tiles of 2 outputs × 4 rows.
 #[target_feature(enable = "avx2,fma")]
@@ -141,12 +154,14 @@ pub(super) unsafe fn linear<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Opt
     let mut o = v.range.start;
     if n == 1 {
         while o + 8 <= end {
+            prefetch(wp.add(o * inputs), 8, inputs, n);
             let r = outputs_n::<V, 8>(xp, wp.add(o * inputs), inputs);
             store(r.map(|s| [s]), y, 0, o, scales, v);
             o += 8;
         }
     }
     while o + 2 <= end {
+        prefetch(wp.add(o * inputs), 2, inputs, n);
         column::<V, 2>(xp, n, wp.add(o * inputs), scales, v, y, o);
         o += 2;
     }

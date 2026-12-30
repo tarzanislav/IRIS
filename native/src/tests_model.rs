@@ -8,6 +8,7 @@
 //! agree everywhere.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::error::Error;
 use crate::json::{self as own_json, Value};
@@ -15,6 +16,7 @@ use crate::json::{self as own_json, Value};
 use super::kernels::{self, exp_a, exp_b, Arithmetic, KernelPath};
 use super::matrix::Matrix;
 use super::search::{self, top};
+use super::team;
 use super::translator::{Origin, Packs, Pair, RouteTranslator, TranslatedText, Translator, Wishes};
 use super::Id;
 
@@ -237,7 +239,8 @@ fn logits_of_small_models_as_in_iris() {
             let p = translator(name, path);
             let source = p.tokenizer().encode("The film premiere is tonight.");
             let encoded = p.model().encode(&source).expect("encoder");
-            let mut session = p.model().session(vec![&encoded]);
+            let mut session = p.model().session();
+            session.push(&Arc::new(encoded), 1);
             let logits = session
                 .step(&[p.model().config().decoder_start_id])
                 .expect("step")
@@ -324,9 +327,10 @@ fn translations_of_small_models_as_in_iris() {
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
 
-/// A batch of sentences in one session gives the same to the bit as each sentence alone (logits and greedy).
+/// Sentences of different lengths side by side in one session, each replaced by the next as soon as it ends, give the same
+/// to the bit as each alone – logits, greedy and beams, on one thread and with a team.
 #[test]
-fn batch_equals_one_by_one() {
+fn side_by_side_equals_one_by_one() {
     let sentences = [
         "The film premiere is tonight.",
         "IRIS <film> festival",
@@ -338,34 +342,42 @@ fn batch_equals_one_by_one() {
         for name in ["mala-int8.iris", "mala-f32.iris"] {
             let p = translator(name, path);
             let m = p.model();
-            let n = &m.config().search;
-            let sources: Vec<_> = sentences
-                .iter()
-                .map(|v| m.encode(&p.tokenizer().encode(v)).expect("encoder"))
-                .collect();
+            let encode = |i: usize| m.encode(&p.tokenizer().encode(sentences[i])).expect("encoder");
             let vocabulary = m.config().vocab_size;
             let start = vec![m.config().decoder_start_id; sentences.len()];
-            let mut batch = m.session(sources.iter().collect());
-            let batch_logits = batch.step(&start).expect("step").to_vec();
-            for (i, z) in sources.iter().enumerate() {
-                let mut alone = m.session(vec![z]);
-                let logits = alone.step(&start[..1]).expect("step").to_vec();
+            let logits = |numbers: std::ops::Range<usize>| {
+                let mut session = m.session();
+                numbers.clone().for_each(|i| session.push(&Arc::new(encode(i)), 1));
+                let logits = session.step(&start[numbers]).expect("step");
+                logits.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+            };
+            for (i, row) in logits(0..sentences.len()).chunks(vocabulary).enumerate() {
                 assert!(
-                    logits
-                        .iter()
-                        .zip(&batch_logits[i * vocabulary..(i + 1) * vocabulary])
-                        .all(|(a, b)| a.to_bits() == b.to_bits()),
-                    "{} {name}: logits of sentence {i} in the batch",
+                    row == logits(i..i + 1),
+                    "{} {name}: logits of sentence {i}",
                     path.name()
                 );
             }
-            let mut batch = m.session(sources.iter().collect());
-            let together = search::greedy_batch(&mut batch, n).expect("batch");
-            for (z, h) in sources.iter().zip(&together) {
-                let mut alone = m.session(vec![z]);
-                let one = search::greedy(&mut alone, n).expect("greedy");
-                assert_eq!(one.tokens, h.tokens, "{} {name}", path.name());
-                assert_eq!(one.score.to_bits(), h.score.to_bits(), "{name}");
+            for beams in [1, 2, 4] {
+                let search = |numbers: std::ops::Range<usize>, at_once: usize| {
+                    let mut found = vec![None; numbers.len()];
+                    let mut left = numbers.clone();
+                    let mut next = || Ok(left.next().map(encode));
+                    let mut done = |i: usize, h: search::Hypothesis| {
+                        found[i] = Some((h.tokens, h.score.to_bits()));
+                        Ok(())
+                    };
+                    search::search(m, beams, at_once, &mut next, &mut done).expect("search");
+                    found
+                };
+                let alone: Vec<_> = (0..sentences.len()).flat_map(|i| search(i..i + 1, 1)).collect();
+                assert!(alone.iter().all(Option::is_some));
+                for at_once in [1, 2, 3, 8] {
+                    let place = format!("{} {name}: {beams} beams, {at_once} at once", path.name());
+                    assert_eq!(search(0..sentences.len(), at_once), alone, "{place}");
+                    let team = team::with_team(3, || search(0..sentences.len(), at_once));
+                    assert_eq!(team, alone, "{place}, a team");
+                }
             }
         }
     }
