@@ -21,6 +21,10 @@
 mod points;
 
 use std::ops::Range;
+use std::sync::atomic::{
+    AtomicBool,
+    Ordering::{Acquire, Release},
+};
 
 use iris_core::team;
 
@@ -35,8 +39,10 @@ const WIDE: usize = 8;
 const WIDE_POINTS: usize = WIDE + 2;
 /// Tiles side by side that one thread turns at a time.
 const GROUP: usize = 4;
-/// Tiles per thread in a chunk, so that every thread has several groups to turn.
-const PER_THREAD: usize = 3 * GROUP;
+/// Tiles per thread in a chunk, so that every thread has some groups to turn; more would leave the last cache.
+const PER_THREAD: usize = 2 * GROUP;
+/// Threads that share the products of a chunk evenly enough without cutting them.
+const FEW: usize = 4;
 
 /// Whether a layer can use it. Its channels come in whole vectors, so a tile needs no special end.
 pub(super) fn fits(p: &ConvParameters, pad: usize, pool: (usize, usize)) -> bool {
@@ -169,6 +175,45 @@ struct Pass<'a> {
     level: &'a Level,
 }
 
+/// The products of a chunk with the filters, for all points: in one piece each, or cut by tiles for many threads. (A row of
+/// a product does not depend on the others, so the cut changes nothing.)
+struct Products {
+    points: usize,
+    tiles: usize,
+    size: usize,
+}
+
+impl Products {
+    fn new(high: usize, tiles: usize, threads: usize) -> Self {
+        // a multiple of the 6 rows the product computes together
+        let size = if threads <= FEW { tiles } else { 48 };
+        Self {
+            points: high * WIDE_POINTS,
+            tiles,
+            size: size.max(1),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.points * self.tiles.div_ceil(self.size)
+    }
+
+    /// The point and the tiles of a piece; those of one point are not neighbours.
+    fn piece(&self, i: usize) -> (usize, Range<usize>) {
+        let start = i / self.points * self.size;
+        (i % self.points, start..self.tiles.min(start + self.size))
+    }
+}
+
+/// Tells the others that something is done when it is dropped – also by a panic, or they would wait for ever.
+struct Ready<'a>(&'a AtomicBool);
+
+impl Drop for Ready<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Release);
+    }
+}
+
 /// Calls a pass with the numbers of its tiles: pairs of points, rows of a tile, points in this direction. 8 rows need
 /// fewer products per row than 4, but not when half of them are outside the picture.
 macro_rules! with_tiles {
@@ -239,14 +284,16 @@ impl Pass<'_> {
             share(groups.len(), values * inputs, |i| {
                 self.turn_group::<K, N>(points, &zeros, groups[i], v);
             });
-            share(N * WIDE_POINTS, values * inputs * outputs, |point| {
+            let products = Products::new(N, tiles, work.threads);
+            share(products.count(), values * inputs * outputs, |i| {
+                let (point, rows) = products.piece(i);
                 // SAFETY: V is only read now, and every product writes its own part of M
-                let (v, m) = unsafe { (v.matrix(point), m.matrix(point)) };
+                let (v, m) = unsafe { (v.rows(point, rows.clone()), m.rows(point, rows.clone())) };
                 let v = Rows {
                     data: v,
                     stride: inputs,
                 };
-                multiply(self.path, &v, &packed[point], tiles, m, outputs, false);
+                multiply(self.path, &v, &packed[point], rows.len(), m, outputs, false);
             });
             parts.clear();
             parts.resize(groups.len() * 2 * outputs, 0.0);
@@ -328,8 +375,8 @@ impl Pass<'_> {
                 };
                 dispatch(self.path, gradient);
             });
-            share(N * WIDE_POINTS, values * inputs * outputs, |point| {
-                // SAFETY: every point has its own matrices
+            let add_to_filters = |point: usize| {
+                // SAFETY: every point has its own dU; V and M are only read until it is ready
                 let (v, m, du) = unsafe { (v.matrix(point), m.matrix(point), du.matrix(point)) };
                 if first {
                     du.fill(0.0);
@@ -346,14 +393,44 @@ impl Pass<'_> {
                     let size = (outputs, inputs, block.len());
                     multiply_long(self.path, &gradient, &input, size, du, inputs);
                 }
-                if dx.is_some() {
-                    let gradient = Rows {
-                        data: m,
-                        stride: outputs,
-                    };
-                    multiply(self.path, &gradient, &packed[point], tiles, v, inputs, false);
-                }
-            });
+            };
+            let to_input = |point: usize, rows: Range<usize>| {
+                // SAFETY: V of these tiles is not needed any more, and every product writes its own part
+                let (v, m) = unsafe { (v.rows(point, rows.clone()), m.rows(point, rows.clone())) };
+                let gradient = Rows {
+                    data: m,
+                    stride: outputs,
+                };
+                multiply(self.path, &gradient, &packed[point], rows.len(), v, inputs, false);
+            };
+            let all = N * WIDE_POINTS;
+            let work_of_all = 2 * values * inputs * outputs;
+            if work.threads <= FEW {
+                // both products of a point at once, while its matrices are in the cache
+                share(all, work_of_all, |point| {
+                    add_to_filters(point);
+                    if dx.is_some() {
+                        to_input(point, 0..tiles);
+                    }
+                });
+            } else {
+                // many small pieces, so that nobody waits long for the last one: first all dU, then all dV
+                let products = Products::new(N, tiles, work.threads);
+                let ready: Vec<AtomicBool> = (0..all).map(|_| AtomicBool::new(false)).collect();
+                let more = if dx.is_some() { products.count() } else { 0 };
+                share(all + more, work_of_all, |i| {
+                    if i < all {
+                        let _ready = Ready(&ready[i]);
+                        return add_to_filters(i);
+                    }
+                    let (point, rows) = products.piece(i - all);
+                    // pieces are taken in order, so another thread is at this dU already, if it is not done yet
+                    while !ready[point].load(Acquire) {
+                        std::thread::yield_now();
+                    }
+                    to_input(point, rows);
+                });
+            }
             first = false;
             let Some(dx) = dx else { return };
             // neighbours in a line add to the same pixels, so every other group waits (see `chunks`)
@@ -451,11 +528,22 @@ impl<'a> Turned<'a> {
     }
 
     /// # Safety
-    /// Nobody else writes to the matrix, or uses it at all when this one is written to.
+    /// As [`Turned::rows`].
     #[inline(always)]
     unsafe fn matrix(&self, point: usize) -> &'a mut [f32] {
+        self.rows(point, 0..self.rows)
+    }
+
+    /// Some rows of the matrix of a point.
+    ///
+    /// # Safety
+    /// Nobody else writes to these rows, or uses them at all when they are written to.
+    #[inline(always)]
+    unsafe fn rows(&self, point: usize, rows: Range<usize>) -> &'a mut [f32] {
+        assert!(rows.end <= self.rows);
         let start = point * apart(self.rows * self.columns);
-        self.values.part(start..start + self.rows * self.columns)
+        self.values
+            .part(start + rows.start * self.columns..start + rows.end * self.columns)
     }
 
     /// Moves the channels `from .. from + count` of a row between the desk and the matrices of all points.

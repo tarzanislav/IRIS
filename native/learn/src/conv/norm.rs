@@ -423,16 +423,11 @@ impl Back<'_> {
             return self.sums_of_winners();
         }
         let channels = self.normal.channels();
-        let maps = |piece: usize| {
-            let part = |map: &'_ [f32]| {
-                let start = piece * STRETCH * channels;
-                start..map.len().min(start + STRETCH * channels)
-            };
-            (&self.output[part(self.output)], &self.gradient[part(self.gradient)])
-        };
-        let pieces = self.out.pixels().div_ceil(STRETCH);
-        let mut sums = sum_of_parts(pieces, 2 * channels, 2 * self.output.len(), |piece, sums| {
-            let (output, gradient) = maps(piece);
+        let stretches = |map: &'_ [f32]| map.len().div_ceil(STRETCH * channels);
+        let stretch = |map, piece| <[f32]>::chunks(map, STRETCH * channels).nth(piece).unwrap_or_default();
+        let size = 2 * channels;
+        let mut sums = sum_of_parts(stretches(self.output), size, 2 * self.output.len(), |piece, sums| {
+            let (output, gradient) = (stretch(self.output, piece), stretch(self.gradient, piece));
             dispatch(self.path, Products { output, gradient, sums });
         });
         let (through, products) = sums.split_at_mut(channels);
@@ -468,8 +463,8 @@ impl Back<'_> {
     }
 
     /// Writes the channels `part` of the gradient of the convolution at `rows` × `columns` pixels from (y, x) of a line, the
-    /// corner of a window, into `target`. There pixels and rows are the two given
-    /// steps apart.
+    /// corner of a window, into `target`, where pixels and rows are `apart` and `stride` values from each other. `ahead`
+    /// also asks for what the next block to the right will need.
     ///
     /// # Safety
     /// The pixels are inside the line, `target` has room for them, the processor has the instructions of `L`.
