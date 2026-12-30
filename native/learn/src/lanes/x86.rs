@@ -5,14 +5,14 @@ use std::arch::x86_64::*;
 use super::Register;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Avx2(__m256);
+pub(crate) struct Avx2(pub(crate) __m256);
 
 /// Eight lanes without FMA; only for the product of matrices (AVX itself has no whole numbers for 2ⁿ).
 #[derive(Clone, Copy)]
 pub(crate) struct Avx(__m256);
 
 #[derive(Clone, Copy)]
-pub(crate) struct Sse2(__m128);
+pub(crate) struct Sse2(pub(crate) __m128);
 
 /// What the two registers of eight lanes have in common.
 macro_rules! eight_lanes {

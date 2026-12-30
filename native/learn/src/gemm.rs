@@ -6,7 +6,11 @@
 //! Every value of C is summed along k in the same way – from zero, block after block of [`KC`] – whatever rows and columns
 //! are computed next to it. So it does not depend on how the rows are grouped (six at a time, one row of a last step of an
 //! LSTM, a piece of another thread), and all paths with FMA give the same bits, and so do all without it.
+//!
+//! The values may also be multiplied as whole numbers of 16 bits ([`Precision::Fixed16`], [`fixed16`]): faster, and the
+//! same bits on every processor.
 
+mod fixed16;
 mod kernel;
 
 use std::cell::Cell;
@@ -16,6 +20,7 @@ use iris_core::kernels::{add_to, KernelPath};
 use iris_core::team;
 
 use crate::lanes::{Aligned, Unit};
+use fixed16::Unit16;
 
 /// Rows of a panel of A.
 pub const MR: usize = 6;
@@ -25,6 +30,34 @@ pub const NR: usize = 16;
 pub const KC: usize = 256;
 /// Rows of A in one piece of work.
 pub const MC: usize = 96;
+
+/// How the values of a product are multiplied; inputs, weights, sums and results are float32 either way.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Precision {
+    /// float32 throughout
+    #[default]
+    Float,
+    /// fixed16 v1: the values become int16 as they are packed, with a power of two for each row of A and each column of
+    /// B in each block of 64 along k; the products are summed in int32 within a block and in float32 between blocks.
+    /// Relative errors about 10⁻⁴ of the largest value of C.
+    Fixed16,
+}
+
+/// A precision with the unit of this processor for it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Way {
+    Float(Unit),
+    Fixed16(Unit16),
+}
+
+impl Way {
+    fn new(path: KernelPath, precision: Precision) -> Self {
+        match precision {
+            Precision::Float => Way::Float(Unit::wide(path)),
+            Precision::Fixed16 => Way::Fixed16(Unit16::new(path)),
+        }
+    }
+}
 
 /// A left matrix A (m × k).
 pub trait PackA: Sync {
@@ -45,6 +78,13 @@ pub trait PackA: Sync {
         let _ = (m0, k0);
         None
     }
+
+    /// The values from row `m0` and column `k0` on and the distance of columns, when a column lies in memory as it is (a
+    /// transposed matrix): element (m0 + i, k0 + x) is `values[x · distance + i]`. Fixed16 then reads it in place.
+    fn along_k(&self, m0: usize, k0: usize) -> Option<(&[f32], usize)> {
+        let _ = (m0, k0);
+        None
+    }
 }
 
 /// A right matrix B (k × n).
@@ -58,6 +98,13 @@ pub trait PackB: Sync {
         for (panel, n0) in target.chunks_exact_mut(NR * depth).zip((0..n).step_by(NR)) {
             self.pack(panel, n0, NR.min(n - n0), k0, depth);
         }
+    }
+
+    /// The values from row `k0` and column `n0` on and the distance of rows, when a row lies in memory as it is: element
+    /// (k0 + x, n0 + j) is `values[x · distance + j]`. Fixed16 then reads it in place.
+    fn along_k(&self, k0: usize, n0: usize) -> Option<(&[f32], usize)> {
+        let _ = (k0, n0);
+        None
     }
 }
 
@@ -162,6 +209,10 @@ impl PackA for Columns<'_> {
     fn pack_all(&self, target: &mut [f32], m0: usize, rows: usize, k0: usize, depth: usize) {
         deal_rows::<MR>(target, &self.data[k0 * self.stride + m0..], self.stride, rows, depth);
     }
+
+    fn along_k(&self, m0: usize, k0: usize) -> Option<(&[f32], usize)> {
+        Some((&self.data[k0 * self.stride + m0..], self.stride))
+    }
 }
 
 impl PackB for Rows<'_> {
@@ -171,6 +222,10 @@ impl PackB for Rows<'_> {
 
     fn pack_all(&self, target: &mut [f32], n: usize, k0: usize, depth: usize) {
         deal_rows::<NR>(target, &self.data[k0 * self.stride..], self.stride, n, depth);
+    }
+
+    fn along_k(&self, k0: usize, n0: usize) -> Option<(&[f32], usize)> {
+        Some((&self.data[k0 * self.stride + n0..], self.stride))
     }
 }
 
@@ -184,26 +239,47 @@ impl PackB for Columns<'_> {
     }
 }
 
-/// A right matrix packed beforehand, for weights used many times.
+/// A right matrix packed beforehand, for weights used many times; in its [`Precision`], which the products with it take.
 #[derive(Default)]
 pub struct PackedB {
     data: Aligned,
+    fixed: fixed16::Packed,
+    precision: Precision,
     k: usize,
     n: usize,
 }
 
 impl PackedB {
     pub fn new(b: &impl PackB, k: usize, n: usize) -> Self {
-        let mut packed = Self::default();
+        Self::new_in(Precision::Float, b, k, n)
+    }
+
+    pub fn new_in(precision: Precision, b: &impl PackB, k: usize, n: usize) -> Self {
+        let mut packed = Self::empty(precision);
         packed.set(b, k, n);
         packed
     }
 
-    /// Packs another matrix into the same memory; the team shares the panels of a large one.
+    /// Nothing packed yet, for [`Self::set`] in the given precision.
+    pub fn empty(precision: Precision) -> Self {
+        Self {
+            precision,
+            ..Self::default()
+        }
+    }
+
+    pub fn precision(&self) -> Precision {
+        self.precision
+    }
+
+    /// Packs another matrix into the same memory, in the same precision; the team shares the panels of a large one.
     pub fn set(&mut self, b: &impl PackB, k: usize, n: usize) {
         (self.k, self.n) = (k, n);
         if k == 0 || n == 0 {
             return;
+        }
+        if self.precision == Precision::Fixed16 {
+            return self.fixed.set(b, k, n);
         }
         let width = n.next_multiple_of(NR);
         let blocks = self.data.room(width * k).chunks_mut(width * KC).enumerate();
@@ -230,8 +306,8 @@ impl PackedB {
 }
 
 thread_local! {
-    /// Memory of a thread for panels of A, panels of B and parts of a long product.
-    static SCRATCH: [Cell<Aligned>; 3] = const { [const { Cell::new(Aligned::new()) }; 3] };
+    /// Memory of a thread for panels of A, panels of B, parts of a long product and the panels of A and B in fixed16.
+    static SCRATCH: [Cell<Aligned>; 5] = const { [const { Cell::new(Aligned::new()) }; 5] };
 }
 
 /// Lends the memory `which` of this thread: `length` values, whatever they are.
@@ -242,18 +318,30 @@ fn with_scratch<R>(which: usize, length: usize, work: impl FnOnce(&mut [f32]) ->
     result
 }
 
-/// C = A · B (`add`: C += A · B) for A m × k and C by rows, `stride` apart. The rows of C are shared by the team.
+/// C = A · B (`add`: C += A · B) for A m × k and C by rows, `stride` apart, in the precision of B. The rows of C are shared
+/// by the team.
 pub fn multiply(path: KernelPath, a: &impl PackA, b: &PackedB, m: usize, c: &mut [f32], stride: usize, add: bool) {
+    product(Way::new(path, b.precision), a, b, m, c, stride, add);
+}
+
+fn product(way: Way, a: &impl PackA, b: &PackedB, m: usize, c: &mut [f32], stride: usize, add: bool) {
     if m == 0 || b.n == 0 {
         return;
     }
     assert!(b.n <= stride && c.len() >= (m - 1) * stride + b.n, "C is too small");
-    let unit = Unit::wide(path);
     let work = |piece: usize, c: &mut [f32]| {
         let rows = MC.min(m - piece * MC);
         if b.k == 0 && !add {
             c.chunks_mut(stride).take(rows).for_each(|row| row[..b.n].fill(0.0));
         }
+        let unit = match way {
+            Way::Float(unit) => unit,
+            Way::Fixed16(unit) => {
+                assert_eq!(b.precision, Precision::Fixed16, "B is packed in fixed16");
+                return fixed16::piece(unit, a, &b.fixed, (b.k, b.n), (piece * MC, rows), c, stride, add);
+            }
+        };
+        assert_eq!(b.precision, Precision::Float, "B is packed in floats");
         for k0 in (0..b.k).step_by(KC) {
             let range = k0..b.k.min(k0 + KC);
             block(
@@ -329,17 +417,41 @@ pub fn multiply_long(
     c: &mut [f32],
     stride: usize,
 ) {
+    multiply_long_in(Precision::Float, path, a, b, (m, n, k), c, stride);
+}
+
+/// [`multiply_long`] in the given precision; in fixed16 each block of 64 rows of k (frames) has its own scales.
+pub fn multiply_long_in(
+    precision: Precision,
+    path: KernelPath,
+    a: &impl PackA,
+    b: &impl PackB,
+    size: (usize, usize, usize),
+    c: &mut [f32],
+    stride: usize,
+) {
+    long_product(Way::new(path, precision), a, b, size, c, stride);
+}
+
+fn long_product(
+    way: Way,
+    a: &impl PackA,
+    b: &impl PackB,
+    (m, n, k): (usize, usize, usize),
+    c: &mut [f32],
+    stride: usize,
+) {
     if m == 0 || n == 0 || k == 0 {
         return;
     }
     let length = k.div_ceil(PARTS).next_multiple_of(KC);
     let parts = k.div_ceil(length);
     if parts == 1 || m * n * k < 4 * SMALL {
-        return long_part(path, a, b, (m, n), 0..k, c, stride, true);
+        return long_part_on(way, a, b, (m, n), 0..k, c, stride, true);
     }
     let compute = |part: usize, sums: &mut [f32]| {
         let range = part * length..k.min((part + 1) * length);
-        long_part(path, a, b, (m, n), range, sums, n, false);
+        long_part_on(way, a, b, (m, n), range, sums, n, false);
     };
     let join = |c: &mut [f32], sums: &[f32]| {
         let rows = c.chunks_mut(stride).zip(sums.chunks_exact(n));
@@ -364,9 +476,11 @@ pub fn multiply_long(
     });
 }
 
-/// The rows `range` of k of a long product, by this thread alone; B is packed block by block as it is needed.
+/// The rows `range` of k of a long product in the given precision, by this thread alone; B is packed block by block as it
+/// is needed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn long_part(
+    precision: Precision,
     path: KernelPath,
     a: &impl PackA,
     b: &impl PackB,
@@ -376,7 +490,24 @@ pub(crate) fn long_part(
     stride: usize,
     add: bool,
 ) {
-    let unit = Unit::wide(path);
+    long_part_on(Way::new(path, precision), a, b, (m, n), range, c, stride, add);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn long_part_on(
+    way: Way,
+    a: &impl PackA,
+    b: &impl PackB,
+    (m, n): (usize, usize),
+    range: Range<usize>,
+    c: &mut [f32],
+    stride: usize,
+    add: bool,
+) {
+    let unit = match way {
+        Way::Float(unit) => unit,
+        Way::Fixed16(unit) => return fixed16::long_part(unit, a, b, (m, n), range, c, stride, add),
+    };
     with_scratch(1, n.next_multiple_of(NR) * KC.min(range.len()), |panels| {
         for k0 in range.clone().step_by(KC) {
             let depth = KC.min(range.end - k0);

@@ -29,6 +29,21 @@ pub fn difference(a: &[f32], b: &[f32]) -> f32 {
     a.iter().zip(b).fold(0f32, |m, (a, b)| m.max((a - b).abs())) / greatest
 }
 
+/// The cosine of the angle between two vectors, in f64 (1 for two zeros).
+pub fn cosine(a: &[f32], b: &[f32]) -> f64 {
+    assert_eq!(a.len(), b.len());
+    let (mut ab, mut aa, mut bb) = (0f64, 0f64, 0f64);
+    for (&a, &b) in a.iter().zip(b) {
+        let (a, b) = (f64::from(a), f64::from(b));
+        (ab, aa, bb) = (ab + a * b, aa + a * a, bb + b * b);
+    }
+    if aa == 0.0 && bb == 0.0 {
+        1.0
+    } else {
+        ab / (aa * bb).sqrt()
+    }
+}
+
 /// Arrays of one file of testdata: a count (u32) and the values (f32), one array after another.
 pub struct Arrays(std::vec::IntoIter<u8>);
 

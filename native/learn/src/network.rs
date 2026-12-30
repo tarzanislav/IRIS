@@ -2,15 +2,16 @@
 //! output layer to CTC, and the whole way back to the gradient of every parameter. One network is used for every batch, so
 //! its memory stays; the weights stay outside, with the optimizer.
 //!
-//! The products of the output layer are all in [`Output`], so that another arithmetic of products can take their place in
-//! one spot.
+//! The products of the LSTM layers and of the output layer go in the [`Precision`] of the network: floats, or fixed16 where
+//! they are faster. The convolutions, the logits, CTC, the statistics of the normalization, the optimizer and the weights
+//! stay in floats.
 
 use iris_core::kernels::{add_to, argmax, KernelPath};
 use iris_core::team;
 
 use crate::conv::{ConvLayer, Level, Workspace};
 use crate::ctc;
-use crate::gemm::{multiply, multiply_long, Columns, PackedB, Rows};
+use crate::gemm::{multiply, multiply_long_in, Columns, PackedB, Precision, Rows};
 use crate::lstm::{LstmLayer, LstmParameters, Sequences};
 use crate::shape::OcrShape;
 use crate::weights::{ConvParameters, OcrWeights};
@@ -80,6 +81,7 @@ enum Convolutions<'a> {
 /// The line reader: its layers and their memory.
 pub struct Network {
     path: KernelPath,
+    precision: Precision,
     threads: usize,
     shape: OcrShape,
     convs: Vec<ConvLayer>,
@@ -97,8 +99,14 @@ pub struct Network {
 }
 
 impl Network {
-    /// A network for weights of this shape, computing on the given path with a team of so many threads.
+    /// A network for weights of this shape, computing on the given path with a team of so many threads, its products in
+    /// floats.
     pub fn new(path: KernelPath, w: &OcrWeights, threads: usize) -> Self {
+        Self::new_in(Precision::Float, path, w, threads)
+    }
+
+    /// The same with the products of the LSTM layers and of the output layer in the given precision.
+    pub fn new_in(precision: Precision, path: KernelPath, w: &OcrWeights, threads: usize) -> Self {
         let blocks = &w.shape.blocks;
         let convs = w.convs.iter().enumerate().map(|(i, p)| match blocks.get(i) {
             Some(block) => ConvLayer::new(path, p, 1, block.pool),
@@ -108,12 +116,13 @@ impl Network {
         let threads = threads.max(1);
         Self {
             path,
+            precision,
             threads,
             shape: w.shape.clone(),
             convs: convs.collect(),
-            lstm: w.lstm.iter().map(|_| LstmLayer::new()).collect(),
+            lstm: w.lstm.iter().map(|_| LstmLayer::new_in(precision)).collect(),
             work: Workspace::new(threads),
-            output: Output::default(),
+            output: Output::new(precision),
             input: Level::default(),
             pictures: Vec::new(),
             sequences: Sequences::default(),
@@ -125,6 +134,10 @@ impl Network {
 
     pub fn path(&self) -> KernelPath {
         self.path
+    }
+
+    pub fn precision(&self) -> Precision {
+        self.precision
     }
 
     pub fn shape(&self) -> &OcrShape {
@@ -308,14 +321,20 @@ impl Network {
 }
 
 /// The output layer: the scores of the classes from the states of the last LSTM layer, `x · Wᵀ + b`, and its way back. Its
-/// weights are packed again for every pass, as they change after every step.
-#[derive(Default)]
+/// weights are packed again for every pass, as they change after every step; the products go in their precision.
 struct Output {
     forward: PackedB,
     back: PackedB,
 }
 
 impl Output {
+    fn new(precision: Precision) -> Self {
+        Self {
+            forward: PackedB::empty(precision),
+            back: PackedB::empty(precision),
+        }
+    }
+
     /// `logits` `[frames, classes]` from `x` `[frames, width]`, the weight `[classes, width]` and the bias.
     fn forward(&mut self, path: KernelPath, weight: &[f32], bias: &[f32], x: &[f32], logits: &mut [f32]) {
         let classes = bias.len();
@@ -362,7 +381,8 @@ impl Output {
             data: gradient,
             stride: classes,
         };
-        multiply_long(
+        multiply_long_in(
+            self.back.precision(),
             path,
             &a,
             &Rows { data: x, stride: width },

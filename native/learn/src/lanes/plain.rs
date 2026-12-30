@@ -6,7 +6,7 @@ use super::Register;
 const LANES: usize = 4;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Plain<const FUSED: bool>([f32; LANES]);
+pub(crate) struct Plain<const FUSED: bool>(pub(crate) [f32; LANES]);
 
 impl<const FUSED: bool> Plain<FUSED> {
     #[inline(always)]
