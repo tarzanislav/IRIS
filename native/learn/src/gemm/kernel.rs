@@ -131,6 +131,14 @@ unsafe fn tile<R: Register, const ROWS: usize, const WIDTH: usize>(
 ) {
     let mut a_k = a.values.add(p * a.panel);
     let mut b_k = b;
+    // C is written at the end: asked for now, it comes while the sums run
+    for i in 0..ROWS {
+        let row = c.values.wrapping_add(i * c.stride);
+        for column in (0..WIDTH * R::LANES).step_by(NR) {
+            R::prefetch(row.wrapping_add(column));
+        }
+        R::prefetch(row.wrapping_add(WIDTH * R::LANES - 1));
+    }
     let at = |w: usize| w * R::LANES / NR * NR * depth + w * R::LANES % NR;
     let mut sums = [[R::splat(0.0); WIDTH]; ROWS];
     for _ in 0..depth {

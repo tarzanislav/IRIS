@@ -148,7 +148,7 @@ impl Text {
         }
     }
 
-    /// now[s] = before[s] + before[s − 1] + before[s − 2] where it may be skipped.
+    /// `now[s] = before[s] + before[s − 1]`, and `+ before[s − 2]` where it may be skipped.
     fn advance(&self, before: &[f64], now: &mut [f64]) {
         now[0] = before[0];
         if let [first, second, ..] = *before {
@@ -164,7 +164,7 @@ impl Text {
         }
     }
 
-    /// now[s] = after[s] + after[s + 1] + after[s + 2] where it may be skipped to.
+    /// `now[s] = after[s] + after[s + 1]`, and `+ after[s + 2]` where it may be skipped to.
     fn retreat(&self, after: &[f64], now: &mut [f64]) {
         let last = after.len() - 1;
         now[last] = after[last];

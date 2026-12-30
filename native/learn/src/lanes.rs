@@ -51,6 +51,15 @@ pub(crate) trait Register: Copy {
     /// n = the nearest whole number (even of two) and 2ⁿ, for |n| ≤ 127.
     unsafe fn round_and_power(self) -> (Self, Self);
 
+    /// Asks for the line of the cache at `p`, which will be needed soon; any address is allowed.
+    #[inline(always)]
+    unsafe fn prefetch(p: *const f32) {
+        #[cfg(target_arch = "x86_64")]
+        std::arch::x86_64::_mm_prefetch::<{ std::arch::x86_64::_MM_HINT_T0 }>(p.cast());
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = p;
+    }
+
     /// The first `count` values at `p`, zeros in the other lanes.
     #[inline(always)]
     unsafe fn load_part(p: *const f32, count: usize) -> Self {
