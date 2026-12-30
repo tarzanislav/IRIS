@@ -1,0 +1,49 @@
+id	type	source	correct	wrong	note
+en-sk-001	valencia	I thanked her for the flowers.	Poďakoval som jej za kvety.	Poďakoval som ju za kvety.	SK poďakovať + datív.
+en-sk-002	valencia	We are waiting for the bus.	Čakáme na autobus.	Čakáme pre autobus.	EN wait for → SK čakať na, nie doslovné „pre“.
+en-sk-003	valencia	She married a doctor.	Vydala sa za lekára.	Oženila sa s lekárom. | Vydala sa lekára.	Žena: vydať sa za + akuzatív (oženiť sa = muž).
+en-sk-004	valencia	I'm looking forward to the weekend.	Teším sa na víkend.	Teším sa z víkendu.	tešiť sa na (budúce) ≠ tešiť sa z (prítomné).
+en-sk-005	valencia	He depends on his parents.	Je závislý od rodičov.	Je závislý na rodičoch.	Spisovne závislý od + genitív.
+en-sk-006	vid	Don't open the window.	Neotváraj okno.	Neotvor okno.	Zákaz – nedokonavý vid.
+en-sk-007	vid	I wrote the letter yesterday and sent it today.	Včera som napísal list a dnes som ho poslal.	Včera som písal list a dnes som ho posielal.	Dokončené deje – dokonavý vid.
+en-sk-008	vid	She was reading when the phone rang.	Čítala, keď zazvonil telefón.	Prečítala, keď zazvonil telefón.	Priebeh (was reading) – nedokonavý; prerušenie – dokonavý.
+en-sk-009	vid	I will finish it tomorrow.	Zajtra to dokončím.	Zajtra to budem dokončiť.	Budúci čas dokonavého slovesa bez „budem“.
+en-sk-010	vid	Don't forget to lock the door.	Nezabudni zamknúť dvere.	Nezabudni zamykať dvere.	Jednorazový úkon – dokonavý infinitív.
+en-sk-011	vid	I was cooking dinner for two hours.	Dve hodiny som varil večeru.	Dve hodiny som uvaril večeru.	Trvanie („dve hodiny“) – nedokonavý vid.
+en-sk-012	rod	My sister called: "I was tired, so I stayed home."	Sestra volala: „Bola som unavená, tak som zostala doma.“	Sestra volala: „Bol som unavený, tak som zostal doma.“	Hovorí sestra – ženský rod z kontextu.
+en-sk-013	rod	I'm a mother of two and I was always busy.	Som matkou dvoch detí a vždy som bola zaneprázdnená.	Som matkou dvoch detí a vždy som bol zaneprázdnený.	„Mother“ určuje ženský rod.
+en-sk-014	rod	As a little girl, I wanted to be a pilot.	Ako malé dievča som chcela byť pilotkou.	Ako malé dievča som chcel byť pilotom.	„Little girl“ určuje ženský rod.
+en-sk-015	rod	The waitress said: "I forgot your order."	Čašníčka povedala: „Zabudla som na vašu objednávku.“	Čašníčka povedala: „Zabudol som na vašu objednávku.“	Hovorí čašníčka.
+en-sk-016	rod	My grandfather told me: "I was born in a small village."	Starý otec mi povedal: „Narodil som sa v malej dedine.“	Starý otec mi povedal: „Narodila som sa v malej dedine.“	Hovorí starý otec – mužský rod.
+en-sk-017	rod	Anna, were you at home yesterday?	Anna, bola si včera doma?	Anna, bol si včera doma?	Oslovená Anna – ženský rod.
+en-sk-018	rod	Peter, did you call me?	Peter, volal si mi?	Peter, volala si mi?	Oslovený Peter – mužský rod.
+en-sk-019	rod	The girls came late.	Dievčatá prišli neskoro.	Dievčatá prišla neskoro.	Množné číslo minulého času: -li.
+en-sk-020	rod	I met the new teacher. She was very kind.	Spoznal som novú učiteľku. Bola veľmi milá.	Spoznal som nového učiteľa. Bol veľmi milý.	„She“ v 2. vete určuje rod slova teacher.
+en-sk-021	rod	"We were happy," said the two women.	„Boli sme šťastné,“ povedali tie dve ženy.	„Boli sme šťastní,“ povedali tie dve ženy.	Ženy – ženský tvar prídavného mena v množnom čísle.
+en-sk-022	oslovenie	Good morning, Professor. Did you read my essay? I sent it to you on Monday.	Dobré ráno, pán profesor. Čítali ste moju esej? Poslal som vám ju v pondelok.	Dobré ráno, pán profesor. Čítal si moju esej? Poslal som ti ju v pondelok. | Dobré ráno, pán profesor. Čítali ste moju esej? Poslal som ti ju v pondelok.	Profesorovi sa vyká, vo všetkých vetách.
+en-sk-023	oslovenie	Mom, can you help me? You promised.	Mami, môžeš mi pomôcť? Sľúbila si to.	Mami, môžete mi pomôcť? Sľúbili ste to. | Mami, môžeš mi pomôcť? Sľúbili ste to.	Mame sa tyká.
+en-sk-024	oslovenie	Excuse me, could you tell me where the station is?	Prepáčte, mohli by ste mi povedať, kde je stanica?	Prepáč, mohol by si mi povedať, kde je stanica?	Cudziemu človeku sa vyká.
+en-sk-025	oslovenie	Hey, buddy, are you coming tonight? You owe me a beer.	Čau, kamoš, prídeš dnes večer? Dlžíš mi pivo.	Čau, kamoš, prídete dnes večer? Dlžíte mi pivo. | Čau, kamoš, prídeš dnes večer? Dlžíte mi pivo.	Kamarátovi sa tyká.
+en-sk-026	oslovenie	Doctor, do you think I need surgery? Please tell me honestly.	Pán doktor, myslíte si, že potrebujem operáciu? Povedzte mi to, prosím, úprimne.	Pán doktor, myslíš si, že potrebujem operáciu? Povedz mi to, prosím, úprimne. | Pán doktor, myslíte si, že potrebujem operáciu? Povedz mi to, prosím, úprimne.	Lekárovi sa vyká v oboch vetách.
+en-sk-027	oslovenie	Grandpa, are you tired? You can sit here.	Dedko, si unavený? Môžeš si sadnúť sem.	Dedko, ste unavený? Môžete si sadnúť sem.	V rodine sa dnes zvyčajne tyká.
+en-sk-028	slovosled	A strange man entered the room.	Do izby vošiel neznámy muž.	Neznámy muž vošiel do izby.	Neurčitý člen = nová informácia → v SK na koniec.
+en-sk-029	slovosled	The keys are on the table.	Kľúče sú na stole.	Na stole sú kľúče.	Určitý člen = známe; réma je miesto.
+en-sk-030	slovosled	There is a cat in the garden.	V záhrade je mačka.	Mačka je v záhrade.	„There is“ uvádza novú informáciu – na koniec.
+en-sk-031	glosar	Tell the shift supervisor.	Povedz to vedúcemu zmeny.	Povedz to vedúci zmeny. | Povedz to dozorcovi zmeny.	Pojem „vedúci zmeny“ v datíve.
+en-sk-032	glosar	The rocket is on the launch pad.	Raketa je na štartovacej rampe.	Raketa je na odpaľovacej rampe. | Raketa je na štartovacia rampa.	Pojem v lokáli, termín z glosára.
+en-sk-033	glosar	Close the valve slowly.	Pomaly zatvor ventil.	Pomaly zatvor klapku. | Pomaly zatvor kohútik.	valve → ventil.
+en-sk-034	deixa	I bought a new table. It is in the kitchen.	Kúpil som nový stôl. Je v kuchyni.	Kúpil som nový stôl. Ono je v kuchyni.	EN „it“ – v SK bez zámena alebo podľa rodu (stôl = m. r.).
+en-sk-035	deixa	Where is my bag? I left it on the chair.	Kde je moja taška? Nechal som ju na stoličke.	Kde je moja taška? Nechal som ho na stoličke.	„it“ → „ju“ podľa rodu slova taška.
+en-sk-036	deixa	The book was boring, so I didn't finish it.	Kniha bola nudná, tak som ju nedočítal.	Kniha bola nudná, tak som ho nedočítal.	„it“ → „ju“ (kniha).
+en-sk-037	deixa	My neighbour has a dog. It barks all night.	Sused má psa. Šteká celú noc.	Sused má psa. To šteká celú noc.	„it“ pri zvierati – v SK bez zámena, rod podľa psa.
+en-sk-038	deixa	Here are two keys. This one opens the door, that one the gate.	Tu sú dva kľúče. Tento otvára dvere, tamten bránu.	Tu sú dva kľúče. Táto otvára dvere, tamtá bránu.	Ukazovacie zámená podľa rodu slova kľúč.
+en-sk-039	deixa	The window is broken. Who did it?	Okno je rozbité. Kto to urobil?	Okno je rozbité. Kto ho urobil?	„it“ = čin (to), nie okno.
+en-sk-040	konzistencia	Save the file. Then send the file to me.	Ulož súbor. Potom mi súbor pošli.	Ulož súbor. Potom mi dokument pošli.	file → súbor v oboch vetách.
+en-sk-041	konzistencia	The engine is overheating. Turn off the engine.	Motor sa prehrieva. Vypni motor.	Motor sa prehrieva. Vypni stroj.	engine → motor v oboch vetách.
+en-sk-042	konzistencia	Read the contract carefully. The contract has a hidden fee.	Pozorne si prečítaj zmluvu. V zmluve je skrytý poplatok.	Pozorne si prečítaj zmluvu. V kontrakte je skrytý poplatok.	contract → zmluva v oboch vetách.
+en-sk-043	konzistencia	The witness lied. Later, the witness admitted it.	Svedok klamal. Neskôr to svedok priznal.	Svedok klamal. Neskôr to očitý pozorovateľ priznal.	witness → svedok v oboch vetách.
+en-sk-044	cisla-zapor-mena	The flight leaves at 6:15 from gate 12.	Let odlieta o 6:15 z brány 12.	Let odlieta o 6:50 z brány 12. | Let odlieta o 6:15 z brány 21.	Čas a číslo brány presne.
+en-sk-045	cisla-zapor-mena	I don't have any money.	Nemám žiadne peniaze.	Mám nejaké peniaze.	Zápor zachovať.
+en-sk-046	cisla-zapor-mena	Nobody saw anything.	Nikto nič nevidel.	Niekto niečo videl. | Nikto nič videl.	EN jednoduchý zápor → SK dvojitý zápor.
+en-sk-047	cisla-zapor-mena	Lucy will arrive on 3 May.	Lucy príde 3. mája.	Lucy príde 3. marca. | Lucy príde 30. mája.	Dátum presne.
+en-sk-048	cisla-zapor-mena	The bridge is 2,400 metres long.	Most je dlhý 2 400 metrov.	Most je dlhý 2,400 metrov. | Most je dlhý 240 metrov.	EN čiarka v tisícoch → SK medzera; „2,400“ by v SK znamenalo 2,4.

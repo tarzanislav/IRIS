@@ -158,6 +158,35 @@ public sealed class Translator
         return new TranslationResult(Tokenizer.Decode(best.Tokens), source, best.Tokens, best.Score);
     }
 
+    /// <summary>
+    /// Forced decoding: how probable the model finds a given translation of a sentence – the sum of the
+    /// log-probabilities of its tokens, the end of sentence included, without length penalty or forbidden tokens
+    /// (the bare model, no memory or glossary). Used to compare a right translation with wrong ones (iris contrast).
+    /// </summary>
+    public double TargetLogProbability(string sentence, string translation) =>
+        TargetLogProbability(Tokenizer.Encode(sentence), Tokenizer.EncodeTarget(translation));
+
+    /// <summary>The sum of the log-probabilities of target ids (the end of sentence included) after source ids.</summary>
+    public double TargetLogProbability(IReadOnlyList<int> sourceIds, IReadOnlyList<int> targetIds)
+    {
+        if (targetIds.Count > Model.Config.MaxPositions)
+        {
+            throw new ArgumentException($"the translation has {targetIds.Count} tokens, the model at most {Model.Config.MaxPositions}");
+        }
+
+        var session = Model.StartDecoding(Model.Encode(sourceIds), 1);
+        var last = Settings.DecoderStartId;
+        double sum = 0;
+        foreach (var token in targetIds)
+        {
+            var logits = session.Step([last]);
+            sum += logits[token] - Numerics.Kernels.LogSumExp(logits);
+            last = token;
+        }
+
+        return sum;
+    }
+
     /// <summary>Searches the translation of source ids with the given number of beams (1 = greedy).</summary>
     public Hypothesis Generate(IReadOnlyList<int> sourceIds, int beams)
     {

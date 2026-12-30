@@ -1,0 +1,54 @@
+id	type	source	correct	wrong	note
+ru-cs-001	valencia	Я благодарю вас за помощь.	Děkuji vám za pomoc.	Děkuji vás za pomoc.	RU благодарить + akuzatív, CS děkovat + datív.
+ru-cs-002	valencia	Мы ждём автобус уже полчаса.	Čekáme na autobus už půl hodiny.	Čekáme autobus už půl hodiny.	CS čekat na + akuzatív, nie holý akuzatív ako v RU.
+ru-cs-003	valencia	Он женился на моей сестре.	Oženil se s mou sestrou.	Oženil se na mé sestře.	RU жениться на + lokál, CS oženit se s + inštrumentál.
+ru-cs-004	valencia	Я скучаю по дому.	Stýská se mi po domově.	Stýskám se po domově.	CS stýskat se je neosobné: komu + po čom.
+ru-cs-005	valencia	Спроси у мамы, можно ли нам пойти.	Zeptej se mámy, jestli můžeme jít.	Zeptej se u mámy, jestli můžeme jít.	RU спросить у + genitív, CS zeptat se + genitív bez predložky.
+ru-cs-006	valencia	Дети играют во дворе в футбол.	Děti hrají na dvoře fotbal.	Děti hrají na dvoře ve fotbal.	RU играть в + akuzatív, CS hrát + akuzatív bez predložky.
+ru-cs-007	vid	Не открывай окно, на улице холодно.	Neotvírej okno, venku je zima.	Neotevři okno, venku je zima.	Zápor v rozkaze: nedokonavý vid (zákaz), dokonavý len pri varovaní.
+ru-cs-008	vid	Я прочитал эту книгу за два дня.	Přečetl jsem tu knihu za dva dny.	Četl jsem tu knihu za dva dny.	„Za dva dni“ = dokončený dej, dokonavý vid.
+ru-cs-009	vid	Завтра я напишу письмо.	Zítra napíšu dopis.	Zítra budu napsat dopis.	Budúci čas dokonavého slovesa sa netvorí s „budu“.
+ru-cs-010	vid	Не забудь купить хлеб.	Nezapomeň koupit chleba.	Nezapomeň kupovat chleba.	Jednorazový dokončený nákup – dokonavý infinitív.
+ru-cs-011	vid	Он долго решал задачу, но так и не решил.	Dlouho řešil úlohu, ale nakonec ji nevyřešil.	Dlouho vyřešil úlohu, ale nakonec ji neřešil.	Proces (nedokonavý) proti výsledku (dokonavý) – vidová dvojica sa nesmie prehodiť.
+ru-cs-012	rod	Я так устала сегодня.	Dnes jsem tak unavená.	Dnes jsem tak unavený.	RU устала je ženský rod, CS musí zachovať ženský rod.
+ru-cs-013	rod	Вчера я опоздала на поезд.	Včera jsem zmeškala vlak.	Včera jsem zmeškal vlak.	Ženský rod minulého času sa musí preniesť.
+ru-cs-014	rod	Ты ему уже сказала?	Už jsi mu to řekla?	Už jsi mu to řekl?	Oslovená osoba je žena (сказала).
+ru-cs-015	rod	Машина стояла у дома.	Auto stálo u domu.	Auto stála u domu.	RU машина (ž. r.) → CS auto (stredný r.): zhoda podľa cieľového slova.
+ru-cs-016	oslovenie	Простите, вы не знаете, где вокзал?	Promiňte, nevíte, kde je nádraží?	Promiň, nevíš, kde je nádraží? | Promiňte, nevíš, kde je nádraží?	RU вы = vykanie; nesmie sa zmeniť ani zmiešať.
+ru-cs-017	oslovenie	Садитесь, пожалуйста. Вы будете чай?	Posaďte se, prosím. Dáte si čaj?	Posaďte se, prosím. Dáš si čaj?	Vykanie musí vydržať v oboch vetách.
+ru-cs-018	oslovenie	Мам, ты не видела мои ключи?	Mami, neviděla jsi moje klíče?	Mami, neviděla jste moje klíče?	RU ты = tykanie aj v CS.
+ru-cs-019	oslovenie	Господин директор, вы получили моё письмо? Я отправил его вчера.	Pane řediteli, dostal jste můj dopis? Poslal jsem ho včera.	Pane řediteli, dostal jsi můj dopis? Poslal jsem ho včera.	Oficiálne oslovenie → vykanie (dostal jste).
+ru-cs-020	slovosled	В комнату вошёл незнакомый мужчина.	Do pokoje vešel neznámý muž.	Neznámý muž vešel do pokoje.	Nová informácia (neznámy muž) patrí na koniec ako v origináli.
+ru-cs-021	slovosled	Книгу я тебе верну завтра.	Knihu ti vrátím zítra.	Zítra ti vrátím knihu.	Réma je „zajtra“, musí zostať na konci.
+ru-cs-022	slovosled	Меня зовут Ольга.	Jmenuji se Olga.	Olga se jmenuji.	Meno je nová informácia – na koniec.
+ru-cs-023	slovosled	Ключи лежат на столе.	Klíče leží na stole.	Na stole leží klíče.	Odpoveď na „kde sú kľúče“: miesto je réma.
+ru-cs-024	slovosled	На столе лежат ключи.	Na stole leží klíče.	Klíče leží na stole.	Odpoveď na „čo leží na stole“: kľúče sú réma.
+ru-cs-025	slovosled	Я его вчера видел.	Včera jsem ho viděl.	Včera ho jsem viděl.	Príklonky v CS: najprv „jsem“, potom „ho“ (2. pozícia).
+ru-cs-026	glosar	Подойди к пульту и нажми красную кнопку.	Jdi k pultu a stiskni červené tlačítko.	Jdi k pult a stiskni červené tlačítko. | Jdi ke konzoli a stiskni červené tlačítko.	Pojem z glosára (пульт → pult) v datíve; nie iné slovo.
+ru-cs-027	glosar	Доложите руководителю смены.	Hlaste to vedoucímu směny.	Hlaste to vedoucího směny. | Hlaste to šéfovi směny.	Pojem „vedoucí směny“ v datíve.
+ru-cs-028	glosar	Без руководителя смены мы ничего не решаем.	Bez vedoucího směny nic nerozhodujeme.	Bez vedoucí směny nic nerozhodujeme. | Bez šéfa směny nic nerozhodujeme.	Pojem v genitíve, mužský tvar.
+ru-cs-029	glosar	Клапан закрыт, давление падает.	Ventil je zavřený, tlak klesá.	Klapka je zavřená, tlak klesá.	клапан → ventil podľa glosára, nie klapka.
+ru-cs-030	glosar	Проверь давление перед клапаном.	Zkontroluj tlak před ventilem.	Zkontroluj tlak před ventil. | Zkontroluj tlak před klapkou.	Pojem v inštrumentáli.
+ru-cs-031	glosar	Стыковка прошла без проблем.	Spojení proběhlo bez problémů.	Připojení proběhlo bez problémů.	стыковка → spojení podľa glosára.
+ru-cs-032	glosar	Все пульты в зале выключены.	Všechny pulty v sále jsou vypnuté.	Všechny ovládací panely v sále jsou vypnuté. | Všechny pultu v sále jsou vypnuté.	Pojem v množnom čísle.
+ru-cs-033	deixa	У нас новая машина. Она очень быстрая.	Máme nové auto. Je velmi rychlé.	Máme nové auto. Je velmi rychlá.	Zámeno/zhoda v 2. vete podľa cieľového „auto“ (str. r.), nie podľa RU машина.
+ru-cs-034	deixa	Я получила письмо от бабушки. Оно было длинное.	Dostala jsem dopis od babičky. Byl dlouhý.	Dostala jsem dopis od babičky. Bylo dlouhé.	RU письмо (str. r.) → CS dopis (m. r.).
+ru-cs-035	deixa	Где моя тетрадь? Я положил её на стол.	Kde je můj sešit? Položil jsem ho na stůl.	Kde je můj sešit? Položil jsem ji na stůl.	RU тетрадь (ž. r.) → CS sešit (m. r.): zámeno „ho“.
+ru-cs-036	deixa	Собака соседей опять лаяла. Она не давала нам спать.	Pes sousedů zase štěkal. Nenechal nás spát.	Pes sousedů zase štěkal. Nenechala nás spát.	RU собака (ž. r.) → CS pes (m. r.).
+ru-cs-037	konzistencia	Нажми на кнопку. Если кнопка не работает, позвони мне.	Stiskni tlačítko. Pokud tlačítko nefunguje, zavolej mi.	Stiskni tlačítko. Pokud knoflík nefunguje, zavolej mi.	Ten istý predmet – to isté slovo v oboch vetách.
+ru-cs-038	konzistencia	Принтер снова сломался. Кто последний пользовался принтером?	Tiskárna se zase porouchala. Kdo naposledy použil tiskárnu?	Tiskárna se zase porouchala. Kdo naposledy použil printer?	Rovnaký termín v oboch vetách.
+ru-cs-039	konzistencia	Отчёт готов. Отправь отчёт начальнику.	Zpráva je hotová. Pošli zprávu šéfovi.	Zpráva je hotová. Pošli hlášení šéfovi.	отчёт → zpráva v oboch vetách.
+ru-cs-040	konzistencia	Договор подписан. В договоре три страницы.	Smlouva je podepsaná. Smlouva má tři strany.	Smlouva je podepsaná. Kontrakt má tři strany.	договор → smlouva, bez striedania so synonymom.
+ru-cs-041	konzistencia	Мы сняли квартиру в центре. Квартира маленькая, но светлая.	Pronajali jsme si byt v centru. Byt je malý, ale světlý.	Pronajali jsme si byt v centru. Apartmán je malý, ale světlý.	квартира → byt v oboch vetách.
+ru-cs-042	falosni-priatelia	Какой позор!	To je ostuda!	To je pozor!	RU позор = hanba/ostuda, nie CS pozor.
+ru-cs-043	falosni-priatelia	У этих цветов приятный запах.	Ty květiny příjemně voní.	Ty květiny mají příjemný zápach.	RU запах = vôňa/pach (neutrálne), CS zápach = smrad.
+ru-cs-044	falosni-priatelia	Хлеб совсем чёрствый.	Chleba je úplně okoralý.	Chleba je úplně čerstvý.	RU чёрствый = tvrdý, starý – opak CS čerstvý.
+ru-cs-045	falosni-priatelia	У меня болит живот.	Bolí mě břicho.	Bolí mě život.	RU живот = brucho, nie život.
+ru-cs-046	falosni-priatelia	Я купила маме духи.	Koupila jsem mámě parfém.	Koupila jsem mámě duchy.	RU духи = parfum.
+ru-cs-047	falosni-priatelia	Мы приедем через неделю.	Přijedeme za týden.	Přijedeme za neděli.	RU неделя = týždeň, nie nedeľa.
+ru-cs-048	falosni-priatelia	Возьми стул и садись.	Vezmi si židli a sedni si.	Vezmi si stůl a sedni si.	RU стул = stolička, nie stôl.
+ru-cs-049	cisla-zapor-mena	Поезд отправляется в 7:45 с третьего пути.	Vlak odjíždí v 7:45 ze třetí koleje.	Vlak odjíždí v 7:54 ze třetí koleje. | Vlak odjíždí v 7:45 z druhé koleje.	Čas a číslo koľaje sa nesmú zmeniť.
+ru-cs-050	cisla-zapor-mena	Я никогда не был в Праге.	Nikdy jsem nebyl v Praze.	Vždycky jsem byl v Praze. | Nikdy jsem byl v Praze.	Zápor (dvojitý v CS) sa musí zachovať.
+ru-cs-051	cisla-zapor-mena	Это стоит 1 250 рублей.	Stojí to 1 250 rublů.	Stojí to 1 520 rublů. | Stojí to 125 rublů.	Suma presne.
+ru-cs-052	cisla-zapor-mena	Марина не хочет никуда идти.	Marina nechce nikam jít.	Marina chce někam jít. | Marie nechce nikam jít.	Zápor aj meno zachovať (Marina ≠ Marie).
+ru-cs-053	cisla-zapor-mena	Позвони Игорю Петровичу после обеда.	Zavolej Igoru Petrovičovi po obědě.	Zavolej Igorovi po obědě. | Zavolej Petrovi po obědě.	Meno a otčestvo sa nevynechá ani nezamení.

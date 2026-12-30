@@ -1,0 +1,45 @@
+id	type	source	correct	wrong	note
+ru-sk-001	valencia	Благодарю тебя за подарок.	Ďakujem ti za darček.	Ďakujem ťa za darček.	RU благодарить + akuzatív, SK ďakovať + datív.
+ru-sk-002	valencia	Мы ждём поезд.	Čakáme na vlak.	Čakáme vlak.	SK čakať na + akuzatív (spisovne), nie holý akuzatív ako v RU.
+ru-sk-003	valencia	Он женился на соседке.	Oženil sa so susedou.	Oženil sa na susede.	RU жениться на + lokál, SK oženiť sa s + inštrumentál.
+ru-sk-004	valencia	Мы смеялись над его шуткой.	Smiali sme sa na jeho vtipe.	Smiali sme sa nad jeho vtipom.	RU смеяться над, SK smiať sa na niečom.
+ru-sk-005	valencia	Спроси у учителя.	Opýtaj sa učiteľa.	Opýtaj sa u učiteľa.	RU спросить у, SK opýtať sa + genitív bez predložky.
+ru-sk-006	valencia	Он заботится о больной матери.	Stará sa o chorú matku.	Stará sa o chorej matke.	RU о + lokál, SK starať sa o + akuzatív.
+ru-sk-007	vid	Не закрывай дверь, сейчас придёт папа.	Nezatváraj dvere, hneď príde otec.	Nezatvor dvere, hneď príde otec.	Zápor v rozkaze (zákaz) – nedokonavý vid.
+ru-sk-008	vid	Я уже написал отчёт.	Už som napísal správu.	Už som písal správu.	„Už“ + výsledok – dokonavý vid.
+ru-sk-009	vid	Завтра мы купим билеты.	Zajtra kúpime lístky.	Zajtra budeme kúpiť lístky.	Dokonavé sloveso nemá budúci čas s „budem“.
+ru-sk-010	vid	Пока я готовил ужин, дети смотрели телевизор.	Kým som varil večeru, deti pozerali televízor.	Kým som uvaril večeru, deti pozreli televízor.	Súbežné deje v priebehu – nedokonavý vid.
+ru-sk-011	vid	Не забудь выключить свет.	Nezabudni vypnúť svetlo.	Nezabudni vypínať svetlo.	Jednorazový úkon – dokonavý infinitív.
+ru-sk-012	rod	Я вчера весь день работала.	Včera som celý deň pracovala.	Včera som celý deň pracoval.	Ženský rod minulého času sa musí zachovať.
+ru-sk-013	rod	Ты где была?	Kde si bola?	Kde si bol?	Oslovená je žena.
+ru-sk-014	rod	Я была рада тебя видеть.	Bola som rada, že ťa vidím.	Bol som rád, že ťa vidím.	Ženský rod aj v prídavnom mene „rada“.
+ru-sk-015	rod	Машина сломалась по дороге.	Auto sa pokazilo cestou.	Auto sa pokazila cestou.	RU машина (ž. r.) → SK auto (str. r.).
+ru-sk-016	oslovenie	Извините, вы не подскажете, который час?	Prepáčte, neviete mi povedať, koľko je hodín?	Prepáč, nevieš mi povedať, koľko je hodín? | Prepáčte, nevieš mi povedať, koľko je hodín?	Vykanie cudziemu človeku, bez miešania.
+ru-sk-017	oslovenie	Пётр Иванович, вы уже пообедали? Я вас ждал.	Pjotr Ivanovič, už ste obedovali? Čakal som na vás.	Pjotr Ivanovič, už si obedoval? Čakal som na teba. | Pjotr Ivanovič, už ste obedovali? Čakal som na teba.	Meno s otčestvom = vykanie v oboch vetách.
+ru-sk-018	oslovenie	Слушай, ты завтра свободен? Пойдём в кино.	Počuj, máš zajtra voľno? Poďme do kina.	Počuj, máte zajtra voľno? Poďme do kina.	Tykanie, bez prechodu na vykanie.
+ru-sk-019	slovosled	В дверь постучал почтальон.	Na dvere zaklopal poštár.	Poštár zaklopal na dvere.	Nová informácia (poštár) na konci ako v origináli.
+ru-sk-020	slovosled	Я его вчера видел.	Včera som ho videl.	Včera ho som videl.	Príklonky v SK: „som“ pred „ho“.
+ru-sk-021	slovosled	Мою сестру зовут Анна.	Moja sestra sa volá Anna.	Anna sa volá moja sestra.	Meno je réma – na konci.
+ru-sk-022	slovosled	Деньги я отдам тебе в пятницу.	Peniaze ti vrátim v piatok.	V piatok ti vrátim peniaze.	Réma „v piatok“ zostáva na konci.
+ru-sk-023	glosar	Сядь за пульт и жди сигнала.	Sadni si za pult a čakaj na signál.	Sadni si za konzolu a čakaj na signál.	пульт → pult podľa glosára.
+ru-sk-024	glosar	Скажи об этом руководителю смены.	Povedz to vedúcemu zmeny.	Povedz to vedúci zmeny. | Povedz to šéfovi zmeny.	Pojem „vedúci zmeny“ v datíve.
+ru-sk-025	glosar	Клапан нужно заменить.	Ventil treba vymeniť.	Klapku treba vymeniť.	клапан → ventil.
+ru-sk-026	glosar	У клапана течёт вода.	Pri ventile tečie voda.	Pri ventil tečie voda. | Pri klapke tečie voda.	Pojem v lokáli.
+ru-sk-027	glosar	После стыковки проверьте все пульты.	Po spojení skontrolujte všetky pulty.	Po spojení skontrolujte všetky konzoly. | Po spojenia skontrolujte všetky pulty.	Dva pojmy v rôznych pádoch.
+ru-sk-028	deixa	У нас новая машина. Она красная.	Máme nové auto. Je červené.	Máme nové auto. Je červená.	Zhoda v 2. vete podľa SK „auto“.
+ru-sk-029	deixa	Я потерял тетрадь. Ты её не видел?	Stratil som zošit. Nevidel si ho?	Stratil som zošit. Nevidel si ju?	RU тетрадь (ž. r.) → SK zošit (m. r.).
+ru-sk-030	deixa	Собака лаяла всю ночь. Она, наверное, голодная.	Pes štekal celú noc. Asi je hladný.	Pes štekal celú noc. Asi je hladná.	RU собака (ž. r.) → SK pes (m. r.).
+ru-sk-031	konzistencia	Открой файл. Файл лежит на рабочем столе.	Otvor súbor. Súbor je na pracovnej ploche.	Otvor súbor. Dokument je na pracovnej ploche.	файл → súbor v oboch vetách.
+ru-sk-032	konzistencia	Ноутбук не включается. Может, ноутбук разрядился?	Notebook sa nezapína. Možno sa notebook vybil?	Notebook sa nezapína. Možno sa laptop vybil?	Rovnaký termín v oboch vetách.
+ru-sk-033	konzistencia	Счёт пришёл вчера. Счёт нужно оплатить до пятницы.	Faktúra prišla včera. Faktúru treba zaplatiť do piatku.	Faktúra prišla včera. Účet treba zaplatiť do piatku.	счёт → faktúra v oboch vetách.
+ru-sk-034	konzistencia	Позвони в банк. Банк закрывается в пять.	Zavolaj do banky. Banka zatvára o piatej.	Zavolaj do banky. Peňažný ústav zatvára o piatej.	банк → banka v oboch vetách.
+ru-sk-035	falosni-priatelia	Это позор для всей семьи.	To je hanba pre celú rodinu.	To je pozor pre celú rodinu.	RU позор = hanba.
+ru-sk-036	falosni-priatelia	Он сел на стул у окна.	Sadol si na stoličku pri okne.	Sadol si na stôl pri okne.	RU стул = stolička.
+ru-sk-037	falosni-priatelia	Через неделю у нас экзамен.	O týždeň máme skúšku.	O nedeľu máme skúšku.	RU неделя = týždeň.
+ru-sk-038	falosni-priatelia	Он вернулся на родину.	Vrátil sa do vlasti.	Vrátil sa do rodiny.	RU родина = vlasť, nie rodina.
+ru-sk-039	falosni-priatelia	На кухне приятный запах.	V kuchyni je príjemná vôňa.	V kuchyni je príjemný zápach.	RU запах = vôňa/pach, SK zápach = smrad.
+ru-sk-040	cisla-zapor-mena	Встреча перенесена на 14 марта.	Stretnutie bolo presunuté na 14. marca.	Stretnutie bolo presunuté na 4. marca. | Stretnutie bolo presunuté na 14. mája.	Dátum presne.
+ru-sk-041	cisla-zapor-mena	Я не люблю холодный чай.	Nemám rád studený čaj.	Mám rád studený čaj.	Zápor sa nesmie stratiť.
+ru-sk-042	cisla-zapor-mena	В классе 28 учеников.	V triede je 28 žiakov.	V triede je 82 žiakov. | V triede je 18 žiakov.	Číslo presne.
+ru-sk-043	cisla-zapor-mena	Никто не пришёл.	Nikto neprišiel.	Niekto prišiel. | Nikto prišiel.	Zápor (SK dvojitý) zachovať.
+ru-sk-044	cisla-zapor-mena	Наташа уехала в Казань.	Nataša odišla do Kazane.	Natália odišla do Kazane. | Nataša odišla do Kazachstanu.	Meno osoby aj mesta zachovať.
