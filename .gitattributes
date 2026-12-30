@@ -3,3 +3,5 @@
 tools/lab/windows/* -text
 # golden files and models, compared to the byte
 native/testdata/** -text
+native/learn/testdata/** -text
+tools/native/draw/windows/* -text
