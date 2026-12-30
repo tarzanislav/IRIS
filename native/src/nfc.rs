@@ -37,7 +37,7 @@ fn decompose(c: u32, out: &mut Vec<(u32, u8)>) {
         let i = c - S;
         out.push((L + i / (V_COUNT * T_COUNT), 0));
         out.push((V + i % (V_COUNT * T_COUNT) / T_COUNT, 0));
-        if i % T_COUNT != 0 {
+        if !i.is_multiple_of(T_COUNT) {
             out.push((T + i % T_COUNT, 0));
         }
         return;
