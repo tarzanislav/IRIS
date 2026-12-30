@@ -527,9 +527,9 @@ impl Desk {
     }
 }
 
-/// A matrix `[rows, columns]` for each of the points of a tile (row after row of points). The turns do not write there
-/// and read from there directly: their next value is in another matrix each time, and the processor cannot keep the
-/// addresses of so many pages at hand. They work on a [`Desk`], and whole stretches of a row are moved.
+/// A matrix `[rows, columns]` for each of the points of a tile (row after row of points). The turns write there directly;
+/// but they do not read from there value by value: their next value is in another matrix each time, and loads from so
+/// many pages wait for each other. They read from a [`Desk`], to which whole stretches of a row are moved.
 #[derive(Clone, Copy)]
 struct Turned<'a> {
     values: Shared<'a>,
@@ -568,22 +568,17 @@ impl<'a> Turned<'a> {
             .part(start + rows.start * self.columns..start + rows.end * self.columns)
     }
 
-    /// Moves the channels `from .. from + count` of a row between the desk and the matrices of all points.
-    ///
-    /// # Safety
-    /// The desk has [`STRETCH`] values for each point, and nobody else uses the row (or writes to it, when it is read).
+    /// Where a vector of the channels from `k` of a row lies for the first point, and the distance of the points. The
+    /// turns write their values there straight away: the stores go on while they compute.
     #[inline(always)]
-    unsafe fn put<L: Lanes>(&self, row: usize, from: usize, count: usize, desk: *const f32) {
-        let (first, step) = self.row(row, from, count);
-        for point in 0..self.points {
-            for k in (0..count).step_by(L::N) {
-                L::store(first.add(point * step + k), L::load(desk.add(point * STRETCH + k)));
-            }
-        }
+    fn at<L: Lanes>(&self, row: usize, k: usize) -> (*mut f32, usize) {
+        self.row(row, k, L::N)
     }
 
+    /// Moves the channels `from .. from + count` of a row from the matrices of all points to the desk.
+    ///
     /// # Safety
-    /// As [`Turned::put`].
+    /// The desk has [`STRETCH`] values for each point, and nobody writes to the row.
     #[inline(always)]
     unsafe fn take<L: Lanes>(&self, row: usize, from: usize, count: usize, desk: *mut f32) {
         let (first, step) = self.row(row, from, count);
@@ -647,8 +642,6 @@ impl<const K: usize, const N: usize> Kernel for Input<'_, K, N> {
     unsafe fn run<L: Lanes>(self) {
         let Self { level, group, .. } = self;
         let (high, wide) = (self.points.vectors::<L>(), Points::eight().vectors::<L>());
-        let mut desk = Desk::new();
-        let desk = desk.as_ptr();
         let inputs = self.zeros.len();
         let (height, width) = (level.height(), level.widths()[group.line]);
         let map = self.x.as_ptr().add(level.pixel(group.line, 0, 0) * inputs);
@@ -671,6 +664,7 @@ impl<const K: usize, const N: usize> Kernel for Input<'_, K, N> {
                 }
                 for j in (0..count).step_by(L::N) {
                     let k = from + j;
+                    let (v, step) = self.v.at::<L>(group.place + t, k);
                     // Bᵀ x: column by column
                     let half = array!(WIDE_POINTS, |c| {
                         turn_input::<L, K, N>(&high, array!(N, |r| L::load(pixels[r][c].add(k))))
@@ -679,11 +673,10 @@ impl<const K: usize, const N: usize> Kernel for Input<'_, K, N> {
                     for r in 0..N {
                         let row = turn_input::<L, 4, WIDE_POINTS>(&wide, array!(WIDE_POINTS, |c| half[c][r]));
                         for c in 0..WIDE_POINTS {
-                            L::store(desk.add((r * WIDE_POINTS + c) * STRETCH + j), row[c]);
+                            L::store(v.add((r * WIDE_POINTS + c) * step), row[c]);
                         }
                     }
                 }
-                self.v.put::<L>(group.place + t, from, count, desk);
             }
         }
     }
@@ -774,8 +767,6 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Gradient<'_, K, 
     unsafe fn run<L: Lanes>(self) {
         let Self { back, group, .. } = self;
         let (high, wide) = (self.points.vectors::<L>(), Points::eight().vectors::<L>());
-        let mut desk = Desk::new();
-        let desk = desk.as_ptr();
         let mut dz = Desk::new();
         let dz = dz.as_ptr();
         let outputs = self.m.columns;
@@ -797,6 +788,7 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Gradient<'_, K, 
                     true,
                 );
                 for k in (0..count).step_by(L::N) {
+                    let (m, step) = self.m.at::<L>(group.place + t, from + k);
                     // A dz: column by column
                     let half = array!(WIDE, |c| {
                         let column = array!(M, |r| L::load(dz.add((r * WIDE + c) * STRETCH + k)));
@@ -806,11 +798,10 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Gradient<'_, K, 
                     for r in 0..N {
                         let row = turn_output_back::<L, 4, WIDE, WIDE_POINTS>(&wide, array!(WIDE, |c| half[c][r]));
                         for c in 0..WIDE_POINTS {
-                            L::store(desk.add((r * WIDE_POINTS + c) * STRETCH + k), row[c]);
+                            L::store(m.add((r * WIDE_POINTS + c) * step), row[c]);
                         }
                     }
                 }
-                self.m.put::<L>(group.place + t, from, count, desk);
             }
         }
     }
@@ -878,14 +869,13 @@ impl<const K: usize, const N: usize> Kernel for Filter<'_, K, N> {
     #[inline(always)]
     unsafe fn run<L: Lanes>(self) {
         let (high, wide) = (self.points.vectors::<L>(), Points::eight().vectors::<L>());
-        let mut desk = Desk::new();
-        let desk = desk.as_ptr();
         let inputs = self.w.len() / 9;
         let w = self.w.as_ptr();
         for from in (0..inputs).step_by(STRETCH) {
             let count = STRETCH.min(inputs - from);
             for j in (0..count).step_by(L::N) {
                 let k = from + j;
+                let (u, step) = self.u.at::<L>(self.output, k);
                 // G w: column by column
                 let half = array!(3, |c| {
                     turn_filter::<L, K, N>(&high, array!(3, |r| L::load(w.add((r * 3 + c) * inputs + k))))
@@ -894,11 +884,10 @@ impl<const K: usize, const N: usize> Kernel for Filter<'_, K, N> {
                 for r in 0..N {
                     let row = turn_filter::<L, 4, WIDE_POINTS>(&wide, array!(3, |c| half[c][r]));
                     for c in 0..WIDE_POINTS {
-                        L::store(desk.add((r * WIDE_POINTS + c) * STRETCH + j), row[c]);
+                        L::store(u.add((r * WIDE_POINTS + c) * step), row[c]);
                     }
                 }
             }
-            self.u.put::<L>(self.output, from, count, desk);
         }
     }
 }

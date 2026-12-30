@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use iris_core::kernels::KernelPath;
+use iris_learn::clock::thread_seconds;
 use iris_learn::files::{load_lines, load_training};
 use iris_learn::network::Batch;
 use iris_learn::trainer::Trainer;
@@ -59,25 +60,29 @@ fn bench(start: &str, lines: &str, threads: &str, seconds: &str) -> Outcome {
     #[cfg(feature = "clock")]
     iris_learn::clock::take();
     let (mut best, mut count) = (f64::MAX, 0);
+    let mut best_processor = f64::MAX;
     let mut parts = Parts::default();
     let watch = Instant::now();
     while watch.elapsed().as_secs_f64() < seconds || count < 3 {
-        let start = Instant::now();
+        let (start, processor) = (Instant::now(), thread_seconds());
         trainer.step(&batch, 1e-6);
         best = best.min(start.elapsed().as_secs_f64());
+        best_processor = best_processor.min(thread_seconds() - processor);
         parts.add();
         count += 1;
     }
     parts.print(best);
     let mean = watch.elapsed().as_secs_f64() / count as f64;
     println!(
-        "Rust {} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s (krokov {count})",
+        "Rust {} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s (krokov {count}), \
+         vlákno volajúceho na procesore {:.0} ms",
         trainer.network().path().name(),
         trainer.threads(),
         best * 1e3,
         mean * 1e3,
         1.0 / best,
-        batch.len() as f64 / best
+        batch.len() as f64 / best,
+        best_processor * 1e3
     );
     Ok(())
 }
