@@ -19,7 +19,7 @@ use iris_core::kernels::KernelPath;
 use iris_core::team;
 
 use super::{with_scratch, PackA, PackB, KC, MC, MR, NR, SMALL};
-use crate::lanes::Aligned;
+use crate::lanes::{Aligned, MOST};
 
 /// Steps of k summed in whole numbers, each block with its own scales.
 pub(crate) const STEP: usize = 64;
@@ -82,92 +82,6 @@ impl Unit16 {
     }
 }
 
-/// 2ᵉ for −126 ≤ e ≤ 127.
-fn power(e: i32) -> f32 {
-    f32::from_bits(((e + 127) as u32) << 23)
-}
-
-/// For a group whose largest magnitude is `largest`: the exponent of the power of two that brings it within 2^[`BITS`] − 1
-/// when rounded, none for infinity. Groups of zeros or of the smallest numbers get the largest power there is.
-fn exponent(largest: f32) -> Option<i32> {
-    if largest == f32::INFINITY {
-        return None;
-    }
-    // a largest value that would round up to 2^BITS gets the next smaller power
-    let raised = largest * (1.0 + power(1 - BITS as i32));
-    let exponent = (raised.to_bits() >> 23) as i32 - 127;
-    Some((BITS as i32 - 1 - exponent).min(126))
-}
-
-/// The power of two for a group of the exponent `e` whose values times 2ᵉ have the sum of squares `squares`: smaller until
-/// their length is within [`LENGTH`]; and the inverse power that brings the products back. A group with infinity or NaN
-/// (which the largest value passes by, but not the squares) gets NaN back, so its row or column of C is NaN, as with
-/// floats.
-fn scale(e: Option<i32>, mut squares: f32) -> (f32, f32) {
-    let Some(mut e) = e.filter(|_| !squares.is_nan()) else {
-        return (0.0, f32::NAN);
-    };
-    while squares > LENGTH * LENGTH {
-        squares *= 0.25;
-        e -= 1;
-    }
-    (power(e), power(-e))
-}
-
-/// The pair of `low` (k) and `high` (k + 1) as one word of two int16, both (|x| < 2²²) rounded to the nearest whole
-/// number, even of two, on every processor the same: the low bits of x + 1.5 · 2²³.
-#[inline(always)]
-fn pair(low: f32, high: f32) -> u32 {
-    const SHIFT: f32 = 12_582_912.0;
-    let nearest = |x: f32| (x + SHIFT).to_bits().wrapping_sub(SHIFT.to_bits());
-    (nearest(high) << 16) | (nearest(low) & 0xffff)
-}
-
-/// Words of pairs and scales of a panel of `W` lanes, `depth` deep.
-fn sizes<const W: usize>(depth: usize) -> (usize, usize) {
-    (W * depth.div_ceil(2), W * depth.div_ceil(STEP))
-}
-
-/// A panel of floats (`depth` rows of `W` values, as [`PackA`] and [`PackB`] write them) as words of two int16 – for each
-/// two steps of k, `W` pairs of k and k + 1 – with one scale for each lane and each block of [`STEP`].
-#[inline(always)]
-fn quantize<const W: usize>(values: &[f32], depth: usize, words: &mut [u32], scales: &mut [f32]) {
-    let blocks = values[..depth * W].chunks(STEP * W).zip(words.chunks_mut(STEP / 2 * W));
-    for ((block, words), scales) in blocks.zip(scales.chunks_exact_mut(W)) {
-        let rows = block.as_chunks::<W>().0;
-        let mut largest = [0f32; W];
-        for row in rows {
-            for (largest, v) in largest.iter_mut().zip(row) {
-                // NaN never passes, whatever comes before it
-                *largest = if v.abs() > *largest { v.abs() } else { *largest };
-            }
-        }
-        let exponents = largest.map(exponent);
-        let mut factors = exponents.map(|e| e.map_or(0.0, power));
-        let mut squares = [0f32; W];
-        for row in rows {
-            for ((squares, v), factor) in squares.iter_mut().zip(row).zip(&factors) {
-                *squares += (v * factor) * (v * factor);
-            }
-        }
-        for (w, (factor, scale_back)) in factors.iter_mut().zip(scales.iter_mut()).enumerate() {
-            (*factor, *scale_back) = scale(exponents[w], squares[w]);
-        }
-        let (twos, last) = rows.as_chunks::<2>();
-        let mut targets = words.chunks_exact_mut(W);
-        for ([low, high], words) in twos.iter().zip(&mut targets) {
-            for (w, word) in words.iter_mut().enumerate() {
-                *word = pair(low[w] * factors[w], high[w] * factors[w]);
-            }
-        }
-        if let ([low], Some(words)) = (last, targets.next()) {
-            for (w, word) in words.iter_mut().enumerate() {
-                *word = pair(low[w] * factors[w], 0.0);
-            }
-        }
-    }
-}
-
 /// Memory of floats as words of pairs.
 fn as_words(memory: &mut [f32]) -> &mut [u32] {
     // SAFETY: the same size and alignment, and any bits are a valid word
@@ -185,6 +99,48 @@ fn room(count: usize, scales: usize) -> usize {
     count.next_multiple_of(16) + scales
 }
 
+/// Words of pairs and scales of a panel of B, `depth` deep.
+fn sizes(depth: usize) -> (usize, usize) {
+    (NR * depth.div_ceil(2), NR * depth.div_ceil(STEP))
+}
+
+/// The panel of the `NR` columns from `n0` on of the rows `k0 … k0 + depth` of B (`n` columns) as words of pairs and scales.
+#[allow(clippy::too_many_arguments)]
+fn pack_panel(
+    unit: Unit16,
+    b: &impl PackB,
+    (k0, n0, depth): (usize, usize, usize),
+    n: usize,
+    words: &mut [u32],
+    scales: &mut [f32],
+) {
+    assert!(words.len() >= sizes(depth).0 && scales.len() >= sizes(depth).1);
+    let mut quantize = |values: &[f32], stride: usize| {
+        assert!(values.len() >= (depth - 1) * stride + NR);
+        // SAFETY: the unit is one of this processor; the source, words and scales are as long as they need be (checked)
+        unsafe {
+            kernel::quantize(
+                unit,
+                values.as_ptr(),
+                stride,
+                NR,
+                depth,
+                words.as_mut_ptr(),
+                NR,
+                scales.as_mut_ptr(),
+            )
+        }
+    };
+    // straight from the matrix where its rows lie as they are (the columns past n, read too, mean nothing)
+    match b.along_k(k0, n0) {
+        Some((values, stride)) if values.len() >= (depth - 1) * stride + NR => quantize(values, stride),
+        _ => with_scratch(1, NR * depth, |values| {
+            b.pack(values, n0, NR.min(n - n0), k0, depth);
+            quantize(values, NR);
+        }),
+    }
+}
+
 /// A right matrix packed beforehand for fixed16 (inside [`super::PackedB`]): the block of k from k0 on has its words of
 /// pairs from `width · k0 / 2` on and its scales from `width · k0 / STEP` on, `width` being the columns rounded up to
 /// [`NR`].
@@ -197,6 +153,8 @@ pub(super) struct Packed {
 
 impl Packed {
     pub fn set(&mut self, b: &impl PackB, k: usize, n: usize) {
+        // the bits are the same with any unit
+        let unit = Unit16::new(KernelPath::preferred());
         let width = n.next_multiple_of(NR);
         let count = width * k.div_ceil(2);
         self.scales = room(count, 0);
@@ -206,15 +164,12 @@ impl Packed {
             .zip(scales.chunks_mut(width * KC / STEP));
         let panels = blocks.enumerate().flat_map(|(block, (words, scales))| {
             let depth = KC.min(k - block * KC);
-            let (count, scale_count) = sizes::<NR>(depth);
+            let (count, scale_count) = sizes(depth);
             let panels = words.chunks_mut(count).zip(scales.chunks_mut(scale_count)).enumerate();
-            panels.map(move |(j, panel)| (block * KC, j * NR, depth, panel))
+            panels.map(move |(j, panel)| ((block * KC, j * NR, depth), panel))
         });
-        let pack = |(k0, n0, depth, (words, scales)): (usize, usize, usize, (&mut [u32], &mut [f32]))| {
-            with_scratch(1, NR * depth, |values| {
-                b.pack(values, n0, NR.min(n - n0), k0, depth);
-                quantize::<NR>(values, depth, words, scales);
-            });
+        let pack = |(at, (words, scales)): ((usize, usize, usize), (&mut [u32], &mut [f32]))| {
+            pack_panel(unit, b, at, n, words, scales);
         };
         if width * k < SMALL {
             panels.for_each(pack);
@@ -226,7 +181,7 @@ impl Packed {
     /// The panels of the block of rows from `k0` on, for a matrix of `n` columns and `k` rows.
     fn right(&self, k0: usize, n: usize, k: usize) -> kernel::Right {
         let (width, depth) = (n.next_multiple_of(NR), KC.min(k - k0));
-        let (count, scale_count) = sizes::<NR>(depth);
+        let (count, scale_count) = sizes(depth);
         let values = self.memory.values();
         let words = &values[width * k0 / 2..][..width / NR * count];
         let scales = &values[self.scales + width * k0 / STEP..][..width / NR * scale_count];
@@ -253,23 +208,13 @@ pub(super) fn piece(
     add: bool,
 ) {
     for k0 in (0..k).step_by(KC) {
-        let range = k0..k.min(k0 + KC);
-        block(
-            unit,
-            a,
-            (m0, rows),
-            range,
-            b.right(k0, n, k),
-            n,
-            c,
-            stride,
-            add || k0 > 0,
-        );
+        let (range, add) = (k0..k.min(k0 + KC), add || k0 > 0);
+        block(unit, a, (m0, rows), range, b.right(k0, n, k), n, c, stride, add);
     }
 }
 
 /// What one block of B (the rows `range` of it, all `n` columns, packed) gives to the `rows` (at most [`MC`]) rows of C from
-/// the row `m0` of A on; A is packed and turned into whole numbers here.
+/// the row `m0` of A on; A is turned into whole numbers here.
 #[allow(clippy::too_many_arguments)]
 fn block(
     unit: Unit16,
@@ -284,28 +229,82 @@ fn block(
 ) {
     let (k0, depth) = (range.start, range.len());
     assert!(rows <= MC && c.len() >= (rows - 1) * stride + n && n <= stride);
-    assert!(b.panel == sizes::<NR>(depth).0 && b.panel_scales == sizes::<NR>(depth).1);
+    assert!(b.panel == sizes(depth).0 && b.panel_scales == sizes(depth).1);
+    let (pairs, blocks) = (depth.div_ceil(2), depth.div_ceil(STEP));
+    let mut run = |a: kernel::Left| {
+        // SAFETY: the unit is one of this processor; A has the rows (as made below), B whole panels of the columns (as its
+        // sizes say, checked where it is made) and C the values of the block (checked above)
+        unsafe { kernel::block(unit, depth, a, rows, b, n, c.as_mut_ptr(), stride, add) }
+    };
+    // straight from a matrix whose columns lie as they are (a transposed one), all the rows at once: the lanes past them,
+    // read and written too, mean nothing
+    let apart = rows.next_multiple_of(MOST);
+    if let Some((values, step)) = a
+        .along_k(m0, k0)
+        .filter(|(v, step)| v.len() >= (depth - 1) * step + apart)
+    {
+        return with_scratch(3, room(apart * pairs, apart * blocks), |memory| {
+            let (words, scales) = split(memory, apart * pairs);
+            // SAFETY: the unit is one of this processor; the source has the lanes (checked), words and scales their room
+            unsafe {
+                kernel::quantize(
+                    unit,
+                    values.as_ptr(),
+                    step,
+                    rows,
+                    depth,
+                    words.as_mut_ptr(),
+                    apart,
+                    scales.as_mut_ptr(),
+                )
+            };
+            run(kernel::Left {
+                data: words.as_ptr(),
+                scales: scales.as_ptr(),
+                panel: MR,
+                panel_scales: MR,
+                next: apart,
+            })
+        });
+    }
+    // else panel by panel, each read as eight lanes: the two past the panel take values of the next row (or past the last
+    // panel), which mean nothing
     let panels = rows.div_ceil(MR);
-    let (count, scale_count) = sizes::<MR>(depth);
-    with_scratch(0, panels * MR * depth, |values| {
-        a.pack_all(values, m0, rows, k0, depth);
+    let (count, scale_count) = (MOST * pairs, MOST * blocks);
+    with_scratch(0, panels * MR * depth + MOST - MR, |values| {
+        a.pack_all(&mut values[..panels * MR * depth], m0, rows, k0, depth);
         with_scratch(3, room(panels * count, panels * scale_count), |memory| {
             let (words, scales) = split(memory, panels * count);
-            let panels = values.chunks_exact(MR * depth).zip(words.chunks_exact_mut(count));
-            for ((values, words), scales) in panels.zip(scales.chunks_exact_mut(scale_count)) {
-                quantize::<MR>(values, depth, words, scales);
+            for p in 0..panels {
+                let (source, words, scales) = (
+                    &values[p * MR * depth..],
+                    &mut words[p * count..],
+                    &mut scales[p * scale_count..],
+                );
+                assert!(source.len() >= (depth - 1) * MR + MOST && words.len() >= count && scales.len() >= scale_count);
+                // SAFETY: as above
+                unsafe {
+                    kernel::quantize(
+                        unit,
+                        source.as_ptr(),
+                        MR,
+                        MOST,
+                        depth,
+                        words.as_mut_ptr(),
+                        MOST,
+                        scales.as_mut_ptr(),
+                    )
+                };
             }
-            let a = kernel::Left {
+            run(kernel::Left {
                 data: words.as_ptr(),
                 scales: scales.as_ptr(),
                 panel: count,
                 panel_scales: scale_count,
-            };
-            // SAFETY: the unit is one of this processor; A has whole panels of the rows, B whole panels of the columns (as
-            // its sizes say, checked where it is made) and C the values of the block (checked above)
-            unsafe { kernel::block(unit, depth, a, rows, b, n, c.as_mut_ptr(), stride, add) }
-        });
-    });
+                next: MOST,
+            })
+        })
+    })
 }
 
 /// The rows `range` of k of a long product in fixed16, by this thread alone (as [`super::long_part`]); B is packed block by
@@ -321,33 +320,29 @@ pub(super) fn long_part(
     stride: usize,
     add: bool,
 ) {
-    let width = n.next_multiple_of(NR);
-    let (count, scale_count) = sizes::<NR>(KC.min(range.len()));
-    with_scratch(1, width * KC.min(range.len()), |values| {
-        with_scratch(4, room(width / NR * count, width / NR * scale_count), |memory| {
-            for k0 in range.clone().step_by(KC) {
-                let depth = KC.min(range.end - k0);
-                let values = &mut values[..width * depth];
-                b.pack_all(values, n, k0, depth);
-                let (count, scale_count) = sizes::<NR>(depth);
-                let (words, scales) = split(memory, width / NR * count);
-                let panels = values.chunks_exact(NR * depth).zip(words.chunks_exact_mut(count));
-                for ((values, words), scales) in panels.zip(scales.chunks_exact_mut(scale_count)) {
-                    quantize::<NR>(values, depth, words, scales);
-                }
-                let b = kernel::Right {
-                    data: words.as_ptr(),
-                    scales: scales.as_ptr(),
-                    panel: count,
-                    panel_scales: scale_count,
-                };
-                for (piece, c) in c.chunks_mut(MC * stride).take(m.div_ceil(MC)).enumerate() {
-                    let rows = (piece * MC, MC.min(m - piece * MC));
-                    let add = add || k0 > range.start;
-                    block(unit, a, rows, k0..k0 + depth, b, n, c, stride, add);
-                }
+    let panels = n.div_ceil(NR);
+    let (count, scale_count) = sizes(KC.min(range.len()));
+    with_scratch(4, room(panels * count, panels * scale_count), |memory| {
+        for k0 in range.clone().step_by(KC) {
+            let depth = KC.min(range.end - k0);
+            let (count, scale_count) = sizes(depth);
+            let (words, scales) = split(memory, panels * count);
+            let parts = words.chunks_exact_mut(count).zip(scales.chunks_exact_mut(scale_count));
+            for (j, (words, scales)) in parts.enumerate() {
+                pack_panel(unit, b, (k0, j * NR, depth), n, words, scales);
             }
-        });
+            let b = kernel::Right {
+                data: words.as_ptr(),
+                scales: scales.as_ptr(),
+                panel: count,
+                panel_scales: scale_count,
+            };
+            for (piece, c) in c.chunks_mut(MC * stride).take(m.div_ceil(MC)).enumerate() {
+                let rows = (piece * MC, MC.min(m - piece * MC));
+                let add = add || k0 > range.start;
+                block(unit, a, rows, k0..k0 + depth, b, n, c, stride, add);
+            }
+        }
     });
 }
 
@@ -524,15 +519,15 @@ mod tests {
         }
     }
 
-    /// The largest value of a group comes within 2^15 − 1, never to 2^15, the length of a group within 2^15.5, and the
-    /// inverse brings the values back exactly.
+    /// The largest value of a group comes within 2^15 − 1, never to 2^15, the length of a group within 2^15.5 and not
+    /// far below, and the inverse brings the values back.
     #[test]
     fn scales_keep_the_bounds() {
         let most = (1 << BITS) - 1;
         for largest in [
             1.0f32,
             1.999_999_9,
-            1.9999,
+            1.999_97,
             1.5,
             3e-39,
             1e-45,
@@ -543,30 +538,89 @@ mod tests {
             1e-20,
         ] {
             for others in [0, 1, 7, 31, 63] {
-                // the largest value and as many as large or almost as large
-                let group: Vec<f32> = (0..=others).map(|i| largest * (1.0 - i as f32 * 1e-7)).collect();
-                let e = exponent(group.iter().fold(0f32, |m, v| m.max(*v)));
-                let squares = group.iter().map(|v| (v * power(e.unwrap())).powi(2)).sum();
-                let (factor, back) = scale(e, squares);
-                let q: Vec<i32> = group.iter().map(|v| i32::from(pair(v * factor, 0.0) as i16)).collect();
+                // the largest value and as many as large or almost as large, among zeros
+                let mut group = vec![0f32; 64 * 8];
+                for i in 0..=others {
+                    group[i * 8 + 5] = largest * (1.0 - i as f32 * 1e-7);
+                }
+                let (mut words, mut scales) = (vec![0u32; 32 * 8], vec![0f32; 8]);
+                // SAFETY: 64 rows of 8 lanes, 32 pairs of 8 words and 8 scales
+                unsafe {
+                    kernel::quantize(
+                        Unit16::Whole,
+                        group.as_ptr(),
+                        8,
+                        8,
+                        64,
+                        words.as_mut_ptr(),
+                        8,
+                        scales.as_mut_ptr(),
+                    )
+                };
+                let q: Vec<i32> = words
+                    .iter()
+                    .skip(5)
+                    .step_by(8)
+                    .flat_map(|&w| [w as i16, (w >> 16) as i16])
+                    .map(i32::from)
+                    .collect();
                 let length = q.iter().map(|&q| f64::from(q).powi(2)).sum::<f64>().sqrt();
                 assert!(
                     q[0].abs() <= most && length < 2f64.powf(15.5),
                     "{largest} {others}: {q:?}"
                 );
                 assert!(largest < 1e-30 || length > 2f64.powf(13.5), "{largest} {others}: {q:?}");
-                assert_eq!(factor * back, 1.0, "{largest}");
+                let back = f64::from(q[0]) * f64::from(scales[5]);
+                assert!(
+                    (back - f64::from(largest)).abs() <= f64::from(scales[5]) / 2.0,
+                    "{largest} {others}: {back}"
+                );
+                assert!(scales[5] > 0.0 && scales[5].is_finite() && scales[4] == 2f32.powi(-126));
             }
         }
-        assert!(scale(exponent(f32::INFINITY), 0.0).1.is_nan());
-        assert!(scale(exponent(1.0), f32::NAN).1.is_nan());
-        assert_eq!(pair(2.5, -2.5), 0xfffe_0002);
-        assert_eq!(pair(-3.5, 3.5), 0x0004_fffc);
+    }
+
+    /// Words of pairs and their rounding, the same on every unit, also for lanes read past the end of a group.
+    #[test]
+    fn words_are_rounded_alike() {
+        let values: Vec<f32> = (0..40 * 21).map(|i| ((i * 7919) % 2001) as f32 * 0.003 - 3.0).collect();
+        let quantize = |unit| {
+            let (mut words, mut scales) = (vec![0u32; 24 * 11], vec![0f32; 24]);
+            // SAFETY: 21 rows of 24 lanes 40 apart, 11 pairs of 24 lanes and one block of scales
+            unsafe {
+                kernel::quantize(
+                    unit,
+                    values.as_ptr(),
+                    40,
+                    19,
+                    21,
+                    words.as_mut_ptr(),
+                    24,
+                    scales.as_mut_ptr(),
+                )
+            };
+            let bits: Vec<u32> = scales[..19].iter().map(|v| v.to_bits()).collect();
+            (
+                words.chunks(24).flat_map(|w| w[..19].to_vec()).collect::<Vec<u32>>(),
+                bits,
+            )
+        };
+        let reference = quantize(Unit16::Whole);
+        let factor = 1.0 / f32::from_bits(reference.1[3]);
+        assert_eq!(reference.0[3] as i16, (values[3] * factor).round_ties_even() as i16);
+        assert_eq!(
+            (reference.0[19 + 3] >> 16) as i16,
+            (values[3 * 40 + 3] * factor).round_ties_even() as i16
+        );
+        assert_eq!(reference.0[10 * 19 + 3] >> 16, 0, "the missing row is zero");
+        for unit in Unit16::available() {
+            assert_eq!(quantize(unit), reference, "{unit:?}");
+        }
     }
 
     /// Speed of the products of the line reader in floats and in fixed16 on each unit, by one thread, packing included:
-    /// `cargo test --release speed_of_fixed16 -- --ignored --nocapture`. The best of several rounds, as others may use the
-    /// processor.
+    /// `cargo test --release speed_of_fixed16 -- --ignored --nocapture`. The ways take turns, round after round, and each
+    /// keeps its best round: others may use the processor.
     #[test]
     #[ignore]
     fn speed_of_fixed16() {
@@ -574,46 +628,113 @@ mod tests {
 
         use crate::lanes::Unit;
 
-        fn best(mut work: impl FnMut()) -> f64 {
-            work();
-            let start = Instant::now();
-            work();
-            let repeat = (0.03 / start.elapsed().as_secs_f64()).ceil().max(1.0) as usize;
-            let round = |work: &mut dyn FnMut()| {
-                let start = Instant::now();
-                (0..repeat).for_each(|_| work());
-                start.elapsed().as_secs_f64() / repeat as f64
-            };
-            (0..9).map(|_| round(&mut work)).fold(f64::MAX, f64::min)
+        /// The best time of each piece of work, in seconds.
+        fn best(works: &mut [Box<dyn FnMut() + '_>]) -> Vec<f64> {
+            let repeats: Vec<usize> = works
+                .iter_mut()
+                .map(|work| {
+                    work();
+                    let start = Instant::now();
+                    work();
+                    (0.01 / start.elapsed().as_secs_f64()).ceil() as usize
+                })
+                .collect();
+            let mut times = vec![f64::MAX; works.len()];
+            for _ in 0..15 {
+                for ((work, &repeat), time) in works.iter_mut().zip(&repeats).zip(&mut times) {
+                    let start = Instant::now();
+                    (0..repeat).for_each(|_| work());
+                    *time = time.min(start.elapsed().as_secs_f64() / repeat as f64);
+                }
+            }
+            times
         }
-        let mut ways = vec![("float SSE2", Way::Float(Unit::Sse2))];
+        let mut ways = vec![("float", Way::Float(Unit::Sse2))];
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-            ways.push(("float AVX2", Way::Float(Unit::Avx2)));
+            ways.push(("float", Way::Float(Unit::Avx2)));
         }
-        ways.extend(
-            Unit16::available()
-                .into_iter()
-                .map(|unit| ("fixed16", Way::Fixed16(unit))),
-        );
+        let fixed = Unit16::available().into_iter().filter(|&unit| unit != Unit16::Whole);
+        ways.extend(fixed.map(|unit| ("fixed16", Way::Fixed16(unit))));
         let precision = |way| match way {
             Way::Float(_) => Precision::Float,
             Way::Fixed16(_) => Precision::Fixed16,
         };
+        // turning 2¹⁶ values into whole numbers: as panels of B and as 96 rows of A along k
+        let values16 = values(Kind::Gradients, 1 << 16, 9);
+        let units: Vec<Unit16> = Unit16::available();
+        let room = |_: &Unit16| (vec![0u32; 1 << 15], vec![0f32; 1 << 11]);
+        let (mut memory, mut more): (Vec<_>, Vec<_>) =
+            (units.iter().map(room).collect(), units.iter().map(room).collect());
+        let mut works: Vec<Box<dyn FnMut()>> = Vec::new();
+        for (&unit, (words, scales)) in units.iter().zip(&mut memory) {
+            let values = &values16;
+            works.push(Box::new(move || {
+                for (part, (words, scales)) in words.chunks_mut(1 << 13).zip(scales.chunks_mut(1 << 8)).enumerate() {
+                    let (source, rows) = (&values[part << 14..], (1 << 14) / NR);
+                    // SAFETY: panels of 1024 rows of 16 lanes, their words and scales
+                    unsafe {
+                        kernel::quantize(
+                            unit,
+                            source.as_ptr(),
+                            NR,
+                            NR,
+                            rows,
+                            words.as_mut_ptr(),
+                            NR,
+                            scales.as_mut_ptr(),
+                        )
+                    };
+                }
+            }));
+        }
+        for (&unit, (words, scales)) in units.iter().zip(&mut more) {
+            let values = &values16;
+            works.push(Box::new(move || {
+                // SAFETY: 682 rows of 96 lanes, their words and scales
+                unsafe {
+                    kernel::quantize(
+                        unit,
+                        values.as_ptr(),
+                        96,
+                        96,
+                        682,
+                        words.as_mut_ptr(),
+                        96,
+                        scales.as_mut_ptr(),
+                    )
+                };
+            }));
+        }
+        let times = best(&mut works);
+        drop(works);
+        for (i, unit) in units.iter().enumerate() {
+            let [b, a] = [times[i], times[units.len() + i]].map(|t| t * 1e9 / 65536.0);
+            println!("quantizing {unit:?}: B {b:.3} ns, A {a:.3} ns a value");
+        }
         for (m, n, k) in [(96, 768, 256), (3, 768, 192)] {
             let (a, b) = (values(Kind::Activations, m * k, 1), values(Kind::Weights, k * n, 2));
             let exact = exact((m, n, k), &a, &b);
             let (a, b) = (Rows { data: &a, stride: k }, Rows { data: &b, stride: n });
-            for &(name, way) in &ways {
-                let mut packed = PackedB::empty(precision(way));
-                let pack = best(|| packed.set(&b, k, n));
-                let mut c = vec![0f32; m * n];
-                let time = best(|| product(way, &a, &packed, m, &mut c, n, false));
-                let error = difference(&c, &exact);
-                let rate = (m * n * k) as f64 / time / 1e9;
+            let mut packed: Vec<PackedB> = ways.iter().map(|&(_, way)| PackedB::empty(precision(way))).collect();
+            let packing = best(
+                &mut packed
+                    .iter_mut()
+                    .map(|p| Box::new(|| p.set(&b, k, n)) as Box<dyn FnMut()>)
+                    .collect::<Vec<_>>(),
+            );
+            let mut c = vec![vec![0f32; m * n]; ways.len()];
+            let mut works: Vec<Box<dyn FnMut()>> = Vec::new();
+            for ((&(_, way), packed), c) in ways.iter().zip(&packed).zip(&mut c) {
+                works.push(Box::new(move || product(way, &a, packed, m, c, n, false)));
+            }
+            let times = best(&mut works);
+            drop(works);
+            for (i, &(name, way)) in ways.iter().enumerate() {
+                let error = difference(&c[i], &exact);
                 println!(
-                    "{m}×{n}×{k} {name} {way:?}: {:.1} µs ({rate:.1} GMAC/s), packing B {:.1} µs, error {error:.1e}",
-                    time * 1e6,
-                    pack * 1e6
+                    "{m}×{n}×{k} {name} {way:?}: {:.1} µs, packing B {:.1} µs, error {error:.1e}",
+                    times[i] * 1e6,
+                    packing[i] * 1e6
                 );
             }
         }
@@ -621,17 +742,21 @@ mod tests {
         let (a, b) = (values(Kind::Gradients, k * m, 3), values(Kind::Activations, k * n, 4));
         let exact = exact((m, n, k), &turn(&a, m), &b);
         let (a, b) = (Columns { data: &a, stride: m }, Rows { data: &b, stride: n });
-        for &(name, way) in &ways {
-            let mut c = vec![0f32; m * n];
-            let time = best(|| {
+        let mut c = vec![vec![0f32; m * n]; ways.len()];
+        let mut works: Vec<Box<dyn FnMut()>> = Vec::new();
+        for (&(_, way), c) in ways.iter().zip(&mut c) {
+            works.push(Box::new(move || {
                 c.fill(0.0);
-                long_product(way, &a, &b, (m, n, k), &mut c, n);
-            });
-            let error = difference(&c, &exact);
-            let rate = (m * n * k) as f64 / time / 1e9;
+                long_product(way, &a, &b, (m, n, k), c, n);
+            }));
+        }
+        let times = best(&mut works);
+        drop(works);
+        for (i, &(name, way)) in ways.iter().enumerate() {
+            let error = difference(&c[i], &exact);
             println!(
-                "gradient {m}×{n} over {k} {name} {way:?}: {:.2} ms ({rate:.1} GMAC/s), error {error:.1e}",
-                time * 1e3
+                "gradient {m}×{n} over {k} {name} {way:?}: {:.2} ms, error {error:.1e}",
+                times[i] * 1e3
             );
         }
     }

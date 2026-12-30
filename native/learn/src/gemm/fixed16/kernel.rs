@@ -4,21 +4,23 @@
 //! the end. So each value of C is summed in the same order on every unit and in every tile it may fall into.
 
 use super::pairs::Pairs;
-use super::{Unit16, STEP};
+use super::{Unit16, BITS, LENGTH, STEP};
 use crate::gemm::{MR, NR};
 use crate::lanes::Register;
 
-/// Packed panels of A: the pairs of panel p (words of two int16, k and k + 1) from `data + p · panel` on, [`MR`] of them
-/// for each two steps of k; the scales of the panel from `scales + p · panel_scales` on, [`MR`] for each block of [`STEP`].
+/// Packed A: the pair q (a word of two int16, k = 2q and 2q + 1) of row i of panel p is `data[p · panel + q · next + i]`,
+/// the scale of its block s `scales[p · panel_scales + s · next + i]`.
 #[derive(Clone, Copy)]
 pub(super) struct Left {
     pub data: *const u32,
     pub scales: *const f32,
     pub panel: usize,
     pub panel_scales: usize,
+    pub next: usize,
 }
 
-/// Packed panels of B, the same with [`NR`] columns in each panel.
+/// Packed panels of B: the pair q of column j of panel p is `data[p · panel + q · NR + j]`, the scale of its block s
+/// `scales[p · panel_scales + s · NR + j]`.
 #[derive(Clone, Copy)]
 pub(super) struct Right {
     pub data: *const u32,
@@ -59,7 +61,7 @@ impl Target {
     }
 }
 
-/// `block(unit, …)`: [`block_on`] built with the instructions of the unit.
+/// `name(unit, …)`: `generic::<P>(…)` built with the instructions of the unit.
 macro_rules! units {
     ($(#[$note:meta])* $name:ident = $generic:ident ( $($a:ident : $t:ty),* $(,)? )) => {
         $(#[$note])*
@@ -89,6 +91,104 @@ macro_rules! units {
         }
     };
 }
+units! {
+    /// `lanes` values from each of `depth` rows `stride` apart (lane l of row x at `source[x · stride + l]`) as words of
+    /// pairs, the pair q of lane l at `words[q · apart + l]`, with a scale for each lane and block of [`STEP`], that of the
+    /// block s at `scales[s · apart + l]`. Lanes are read and written by whole registers: `apart` has them all, `source`
+    /// is read up to `lanes` rounded up to 8 in each row.
+    ///
+    /// # Safety
+    /// The unit is one of this processor; the source, words and scales have those values.
+    quantize = quantize_on(source: *const f32, stride: usize, lanes: usize, depth: usize, words: *mut u32, apart: usize, scales: *mut f32)
+}
+
+#[inline(always)]
+unsafe fn quantize_on<P: Pairs>(
+    source: *const f32,
+    stride: usize,
+    lanes: usize,
+    depth: usize,
+    words: *mut u32,
+    apart: usize,
+    scales: *mut f32,
+) {
+    let zero = P::Float::splat(0.0);
+    for (s, k0) in (0..depth).step_by(STEP).enumerate() {
+        let (rows, scales, words) = ((depth - k0).min(STEP), scales.add(s * apart), words.add(k0 / 2 * apart));
+        // two registers of lanes at once (the second as the first where there is one only), two sums for each: none
+        // waits for the one before; the same order on every unit
+        for l0 in (0..lanes).step_by(2 * P::LANES) {
+            let lanes = [l0, if l0 + P::LANES < lanes { l0 + P::LANES } else { l0 }];
+            let row = |x: usize, g: usize| P::Float::load(source.add((k0 + x) * stride + lanes[g]));
+            let mut largest = [[zero; 2]; 2];
+            for x in (0..rows).step_by(2) {
+                for (g, largest) in largest.iter_mut().enumerate() {
+                    largest[0] = P::larger(largest[0], row(x, g));
+                    if x + 1 < rows {
+                        largest[1] = P::larger(largest[1], row(x + 1, g));
+                    }
+                }
+            }
+            let factors = largest.map(|[a, b]| first_power::<P>(P::larger(a, b)));
+            let square = |x: usize, g: usize| {
+                let v = row(x, g).mul(factors[g]);
+                v.mul(v)
+            };
+            let mut squares = [[zero; 2]; 2];
+            for x in (0..rows).step_by(2) {
+                for (g, squares) in squares.iter_mut().enumerate() {
+                    squares[0] = squares[0].add(square(x, g));
+                    if x + 1 < rows {
+                        squares[1] = squares[1].add(square(x + 1, g));
+                    }
+                }
+            }
+            for g in 0..2 {
+                let [a, b] = squares[g];
+                let (factor, back) = powers::<P>(factors[g], a.add(b));
+                back.store(scales.add(lanes[g]));
+                for q in 0..rows.div_ceil(2) {
+                    let high = if 2 * q + 1 < rows {
+                        row(2 * q + 1, g).mul(factor)
+                    } else {
+                        zero
+                    };
+                    P::store_words(row(2 * q, g).mul(factor), high, words.add(q * apart + lanes[g]));
+                }
+            }
+        }
+    }
+}
+
+/// The power of two that brings the `largest` magnitude of a group within 2^[`BITS`] − 1 when rounded: 2^(BITS − 1) over
+/// the power at or below it, halved where it would round up to 2^BITS. Groups of zeros or of the smallest numbers get
+/// 2¹²⁶, infinity zero (and NaN as its squares).
+#[inline(always)]
+unsafe fn first_power<P: Pairs>(largest: P::Float) -> P::Float {
+    let most = P::Float::splat(2f32.powi(126));
+    let factor = P::Float::splat((1 << (BITS - 1)) as f32).div(P::power_below(largest));
+    let factor = P::above(factor, most, most, factor);
+    // the float just below 2^BITS − ½
+    let limit = P::Float::splat(f32::from_bits(((1 << BITS) as f32 - 0.5).to_bits() - 1));
+    P::above(largest.mul(factor), limit, factor.mul(P::Float::splat(0.5)), factor)
+}
+
+/// The power of two for a group whose values times `factor` have the sum of squares `squares` – smaller until their length
+/// is within [`LENGTH`] – and its inverse, which brings the products back. A group with infinity or NaN (which the largest
+/// value passes by, but not the squares) gets NaN back, so its row or column of C is NaN, as with floats.
+#[inline(always)]
+unsafe fn powers<P: Pairs>(factor: P::Float, squares: P::Float) -> (P::Float, P::Float) {
+    // values below 2^15 have squares below 2^36 · 64: three halvings at most
+    let (half, one, most) = (P::Float::splat(0.5), P::Float::splat(1.0), LENGTH * LENGTH);
+    let mut factor = factor;
+    for times in [1.0, 4.0, 16.0] {
+        factor = factor.mul(P::above(squares, P::Float::splat(times * most), half, one));
+    }
+    let finite = P::Float::splat(f32::MAX);
+    let back = P::above(finite, squares, one.div(factor), P::Float::splat(f32::NAN));
+    (P::above(finite, squares, factor, P::Float::splat(0.0)), back)
+}
+
 units! {
     /// `rows` rows of C from the packed panels of A and a whole block of B (at most [`crate::gemm::KC`] deep).
     ///
@@ -198,7 +298,7 @@ unsafe fn tile<P: Pairs, const ROWS: usize, const WIDTH: usize>(
     let (a_data, a_scales) = (a.data.add(p * a.panel), a.scales.add(p * a.panel_scales));
     let mut sums = [[P::Float::splat(0.0); WIDTH]; ROWS];
     for (s, k0) in (0..depth).step_by(STEP).enumerate() {
-        let mut a_k = a_data.add(k0 / 2 * MR);
+        let mut a_k = a_data.add(k0 / 2 * a.next);
         let mut b_k = b.data.add(k0 / 2 * NR);
         let mut whole = [[P::zero(); WIDTH]; ROWS];
         for _ in 0..(depth - k0).min(STEP).div_ceil(2) {
@@ -209,13 +309,13 @@ unsafe fn tile<P: Pairs, const ROWS: usize, const WIDTH: usize>(
                     *sum = sum.madd(x, *columns);
                 }
             }
-            a_k = a_k.add(MR);
+            a_k = a_k.add(a.next);
             b_k = b_k.add(NR);
         }
         // powers of two: the products are exact (unless they fall below the normal floats), and every unit does the same
         // two multiplications and one addition, never fused
         for (i, (sums, whole)) in sums.iter_mut().zip(&whole).enumerate() {
-            let x = P::Float::splat(*a_scales.add(s * MR + i));
+            let x = P::Float::splat(*a_scales.add(s * a.next + i));
             for (w, (sum, whole)) in sums.iter_mut().zip(whole).enumerate() {
                 let scale = x.mul(P::Float::load(b.scales.add(s * NR + scales_at(w))));
                 *sum = sum.add(whole.float().mul(scale));

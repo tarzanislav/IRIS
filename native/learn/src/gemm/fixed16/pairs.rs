@@ -29,7 +29,21 @@ pub(crate) trait Pairs: Copy {
     unsafe fn madd(self, a: Self::Pair, b: Self::Columns) -> Self;
     /// The sums as floats, rounded to the nearest (even of two) where they have more than 24 bits.
     unsafe fn float(self) -> Self::Float;
+
+    /// The larger of `largest` and the magnitude of `v` in each lane; NaN in `v` never passes.
+    unsafe fn larger(largest: Self::Float, v: Self::Float) -> Self::Float;
+    /// `low` (k) and `high` (k + 1), within int16, rounded to the nearest whole numbers (even of two), as words of pairs at
+    /// `p`.
+    unsafe fn store_words(low: Self::Float, high: Self::Float, p: *mut u32);
+    /// Only the exponent of each lane: the power of two at or below it, zero for the smallest numbers, infinity for
+    /// infinity.
+    unsafe fn power_below(v: Self::Float) -> Self::Float;
+    /// `yes` in the lanes where `x > limit`, `no` in the others (also where x is NaN).
+    unsafe fn above(x: Self::Float, limit: Self::Float, yes: Self::Float, no: Self::Float) -> Self::Float;
 }
+
+/// The exponent bits of a float.
+const EXPONENT: u32 = 0x7f80_0000;
 
 /// Four lanes without intrinsics, for the reference and for processors that are neither x86-64 nor ARM64.
 #[derive(Clone, Copy)]
@@ -68,6 +82,36 @@ impl Pairs for Whole {
     unsafe fn float(self) -> Plain<false> {
         Plain(self.0.map(|v| v as f32))
     }
+    #[inline(always)]
+    unsafe fn larger(largest: Plain<false>, v: Plain<false>) -> Plain<false> {
+        let mut lanes = largest.0;
+        for (largest, v) in lanes.iter_mut().zip(v.0) {
+            *largest = if v.abs() > *largest { v.abs() } else { *largest };
+        }
+        Plain(lanes)
+    }
+    #[inline(always)]
+    unsafe fn store_words(low: Plain<false>, high: Plain<false>, p: *mut u32) {
+        // the low bits of x + 1.5 · 2²³ are x rounded so
+        const SHIFT: f32 = 12_582_912.0;
+        let nearest = |x: f32| (x + SHIFT).to_bits().wrapping_sub(SHIFT.to_bits());
+        let words: [u32; 4] = std::array::from_fn(|j| (nearest(high.0[j]) << 16) | (nearest(low.0[j]) & 0xffff));
+        p.cast::<[u32; 4]>().write(words)
+    }
+    #[inline(always)]
+    unsafe fn power_below(v: Plain<false>) -> Plain<false> {
+        Plain(v.0.map(|v| f32::from_bits(v.to_bits() & EXPONENT)))
+    }
+    #[inline(always)]
+    unsafe fn above(x: Plain<false>, limit: Plain<false>, yes: Plain<false>, no: Plain<false>) -> Plain<false> {
+        Plain(std::array::from_fn(|j| {
+            if x.0[j] > limit.0[j] {
+                yes.0[j]
+            } else {
+                no.0[j]
+            }
+        }))
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -77,7 +121,7 @@ pub(crate) use x86::{Avx2Pairs, Sse2Pairs, VnniPairs};
 mod x86 {
     use std::arch::x86_64::*;
 
-    use super::Pairs;
+    use super::{Pairs, EXPONENT};
     use crate::lanes::{Avx2, Sse2};
 
     #[derive(Clone, Copy)]
@@ -118,6 +162,27 @@ mod x86 {
         unsafe fn float(self) -> Sse2 {
             Sse2(_mm_cvtepi32_ps(self.0))
         }
+        // of two values of which one is NaN the processor takes the second one: the largest stands there
+        #[inline(always)]
+        unsafe fn larger(largest: Sse2, v: Sse2) -> Sse2 {
+            let magnitude = _mm_andnot_ps(_mm_set1_ps(-0.0), v.0);
+            Sse2(_mm_max_ps(magnitude, largest.0))
+        }
+        #[inline(always)]
+        unsafe fn store_words(low: Sse2, high: Sse2, p: *mut u32) {
+            let low = _mm_and_si128(_mm_cvtps_epi32(low.0), _mm_set1_epi32(0xffff));
+            let high = _mm_slli_epi32::<16>(_mm_cvtps_epi32(high.0));
+            _mm_storeu_si128(p.cast(), _mm_or_si128(low, high));
+        }
+        #[inline(always)]
+        unsafe fn power_below(v: Sse2) -> Sse2 {
+            Sse2(_mm_and_ps(v.0, _mm_castsi128_ps(_mm_set1_epi32(EXPONENT as i32))))
+        }
+        #[inline(always)]
+        unsafe fn above(x: Sse2, limit: Sse2, yes: Sse2, no: Sse2) -> Sse2 {
+            let mask = _mm_cmpgt_ps(x.0, limit.0);
+            Sse2(_mm_or_ps(_mm_and_ps(mask, yes.0), _mm_andnot_ps(mask, no.0)))
+        }
     }
 
     /// What the two registers of eight lanes have in common.
@@ -143,6 +208,32 @@ mod x86 {
             #[inline(always)]
             unsafe fn float(self) -> Avx2 {
                 Avx2(_mm256_cvtepi32_ps(self.0))
+            }
+            #[inline(always)]
+            unsafe fn larger(largest: Avx2, v: Avx2) -> Avx2 {
+                let magnitude = _mm256_andnot_ps(_mm256_set1_ps(-0.0), v.0);
+                Avx2(_mm256_max_ps(magnitude, largest.0))
+            }
+            #[inline(always)]
+            unsafe fn store_words(low: Avx2, high: Avx2, p: *mut u32) {
+                let high = _mm256_slli_epi32::<16>(_mm256_cvtps_epi32(high.0));
+                let words = _mm256_blend_epi16::<0b1010_1010>(_mm256_cvtps_epi32(low.0), high);
+                _mm256_storeu_si256(p.cast(), words);
+            }
+            #[inline(always)]
+            unsafe fn power_below(v: Avx2) -> Avx2 {
+                Avx2(_mm256_and_ps(
+                    v.0,
+                    _mm256_castsi256_ps(_mm256_set1_epi32(EXPONENT as i32)),
+                ))
+            }
+            #[inline(always)]
+            unsafe fn above(x: Avx2, limit: Avx2, yes: Avx2, no: Avx2) -> Avx2 {
+                Avx2(_mm256_blendv_ps(
+                    no.0,
+                    yes.0,
+                    _mm256_cmp_ps::<_CMP_GT_OQ>(x.0, limit.0),
+                ))
             }
         };
     }
@@ -173,7 +264,7 @@ pub(crate) use arm::NeonPairs;
 mod arm {
     use std::arch::aarch64::*;
 
-    use super::Pairs;
+    use super::{Pairs, EXPONENT};
     use crate::lanes::Neon;
 
     /// `smlal` by a lane of A: the pairs of four columns are parted into k and k + 1 as they are loaded (`ld2`).
@@ -206,6 +297,25 @@ mod arm {
         #[inline(always)]
         unsafe fn float(self) -> Neon {
             Neon(vcvtq_f32_s32(self.0))
+        }
+        // the number of the two where one is NaN
+        #[inline(always)]
+        unsafe fn larger(largest: Neon, v: Neon) -> Neon {
+            Neon(vmaxnmq_f32(largest.0, vabsq_f32(v.0)))
+        }
+        #[inline(always)]
+        unsafe fn store_words(low: Neon, high: Neon, p: *mut u32) {
+            let words = vsliq_n_s32::<16>(vcvtnq_s32_f32(low.0), vcvtnq_s32_f32(high.0));
+            vst1q_s32(p.cast(), words);
+        }
+        #[inline(always)]
+        unsafe fn power_below(v: Neon) -> Neon {
+            let bits = vandq_u32(vreinterpretq_u32_f32(v.0), vdupq_n_u32(EXPONENT));
+            Neon(vreinterpretq_f32_u32(bits))
+        }
+        #[inline(always)]
+        unsafe fn above(x: Neon, limit: Neon, yes: Neon, no: Neon) -> Neon {
+            Neon(vbslq_f32(vcgtq_f32(x.0, limit.0), yes.0, no.0))
         }
     }
 }

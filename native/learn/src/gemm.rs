@@ -78,6 +78,13 @@ pub trait PackA: Sync {
         let _ = (m0, k0);
         None
     }
+
+    /// The values from row `m0` and column `k0` on and the distance of columns, when a column lies in memory as it is (a
+    /// transposed matrix): element (m0 + i, k0 + x) is `values[x · distance + i]`. Fixed16 then reads it in place.
+    fn along_k(&self, m0: usize, k0: usize) -> Option<(&[f32], usize)> {
+        let _ = (m0, k0);
+        None
+    }
 }
 
 /// A right matrix B (k × n).
@@ -91,6 +98,13 @@ pub trait PackB: Sync {
         for (panel, n0) in target.chunks_exact_mut(NR * depth).zip((0..n).step_by(NR)) {
             self.pack(panel, n0, NR.min(n - n0), k0, depth);
         }
+    }
+
+    /// The values from row `k0` and column `n0` on and the distance of rows, when a row lies in memory as it is: element
+    /// (k0 + x, n0 + j) is `values[x · distance + j]`. Fixed16 then reads it in place.
+    fn along_k(&self, k0: usize, n0: usize) -> Option<(&[f32], usize)> {
+        let _ = (k0, n0);
+        None
     }
 }
 
@@ -195,6 +209,10 @@ impl PackA for Columns<'_> {
     fn pack_all(&self, target: &mut [f32], m0: usize, rows: usize, k0: usize, depth: usize) {
         deal_rows::<MR>(target, &self.data[k0 * self.stride + m0..], self.stride, rows, depth);
     }
+
+    fn along_k(&self, m0: usize, k0: usize) -> Option<(&[f32], usize)> {
+        Some((&self.data[k0 * self.stride + m0..], self.stride))
+    }
 }
 
 impl PackB for Rows<'_> {
@@ -204,6 +222,10 @@ impl PackB for Rows<'_> {
 
     fn pack_all(&self, target: &mut [f32], n: usize, k0: usize, depth: usize) {
         deal_rows::<NR>(target, &self.data[k0 * self.stride..], self.stride, n, depth);
+    }
+
+    fn along_k(&self, k0: usize, n0: usize) -> Option<(&[f32], usize)> {
+        Some((&self.data[k0 * self.stride + n0..], self.stride))
     }
 }
 
