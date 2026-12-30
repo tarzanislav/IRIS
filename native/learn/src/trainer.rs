@@ -87,10 +87,13 @@ impl Trainer {
     pub fn step(&mut self, batch: &Batch, rate: f64) -> Step {
         let path = self.network.path();
         team::with_team(self.network.threads(), || {
-            self.gradients.clear();
+            adamw::clear(&mut self.gradients);
             let loss = self.network.learn(&mut self.weights, batch, &mut self.gradients);
-            let norm = adamw::clip(path, &mut self.gradients, CLIP_NORM);
-            self.adam.step(path, &mut self.weights, &self.gradients, rate as f32);
+            // the clipping and the step in one pass over the memory
+            let norm = adamw::norm(path, &self.gradients);
+            let scale = adamw::clip_factor(norm, CLIP_NORM);
+            self.adam
+                .step_clipped(path, &mut self.weights, &mut self.gradients, rate as f32, scale);
             self.steps_of_run += 1;
             self.state.step += 1;
             Step { loss, norm, rate }

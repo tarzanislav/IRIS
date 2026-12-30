@@ -4,7 +4,11 @@
 //! step bench <learning file> <lines> <threads> <seconds>
 //! step cer <learning file> <lines to learn> <lines to test> <steps> <rate> <threads>
 //! step drawn <learning file> <fonts folder> <threads> <seconds> <inline|ahead> <rounds>
+//! step scale <learning file> <lines> <most threads> <seconds>
 //! ```
+//!
+//! `scale` tells the best step with 1, 2, … threads and how many times faster it is than with one: where it stops growing,
+//! the memory (or the cores) are used up.
 //!
 //! `drawn` learns in rounds of a classroom computer from batches of 32 lines drawn in the fonts of the folder, either each
 //! line when the step needs it or ahead on a thread of their own, and tells the best mean time of a whole step of a round
@@ -33,9 +37,11 @@ fn main() -> ExitCode {
         ["bench", start, lines, threads, seconds] => bench(start, lines, threads, seconds),
         ["cer", start, learn, test, steps, rate, threads] => cer(start, learn, test, steps, rate, threads),
         ["drawn", start, fonts, threads, seconds, way, rounds] => drawn(start, fonts, threads, seconds, way, rounds),
+        ["scale", start, lines, most, seconds] => scale(start, lines, most, seconds),
         _ => Err("step bench <learning file> <lines> <threads> <seconds>\n\
                   step cer <learning file> <lines to learn> <lines to test> <steps> <rate> <threads>\n\
-                  step drawn <learning file> <fonts folder> <threads> <seconds> <inline|ahead> <rounds>"
+                  step drawn <learning file> <fonts folder> <threads> <seconds> <inline|ahead> <rounds>\n\
+                  step scale <learning file> <lines> <most threads> <seconds>"
             .into()),
     };
     match result {
@@ -59,24 +65,59 @@ fn trainer(start: &str, threads: &str) -> Result<Trainer, String> {
     Ok(Trainer::new(KernelPath::preferred(), training, threads))
 }
 
-fn bench(start: &str, lines: &str, threads: &str, seconds: &str) -> Outcome {
-    let mut trainer = trainer(start, threads)?;
-    let seconds: f64 = number(seconds, "seconds")?;
+/// The first 32 lines of a file of lines as a batch.
+fn batch(trainer: &Trainer, lines: &str) -> Result<Batch, String> {
     let mut lines = load_lines(Path::new(lines), &trainer.weights.shape).map_err(|e| format!("{lines}: {e}"))?;
     lines.truncate(32);
-    let batch = Batch::new(lines);
+    Ok(Batch::new(lines))
+}
+
+/// The best and the mean time of a step on the batch (after two steps that make the memory), and the steps measured.
+fn steps(trainer: &mut Trainer, batch: &Batch, seconds: f64) -> (f64, f64, usize) {
     for _ in 0..2 {
-        trainer.step(&batch, 1e-6);
+        trainer.step(batch, 1e-6);
     }
     let (mut best, mut count) = (f64::MAX, 0);
     let watch = Instant::now();
     while watch.elapsed().as_secs_f64() < seconds || count < 3 {
         let start = Instant::now();
-        trainer.step(&batch, 1e-6);
+        trainer.step(batch, 1e-6);
         best = best.min(start.elapsed().as_secs_f64());
         count += 1;
     }
-    let mean = watch.elapsed().as_secs_f64() / count as f64;
+    (best, watch.elapsed().as_secs_f64() / count as f64, count)
+}
+
+fn scale(start: &str, lines: &str, most: &str, seconds: &str) -> Outcome {
+    let mut trainer = trainer(start, "1")?;
+    let (most, seconds): (usize, f64) = (number(most, "threads")?, number(seconds, "seconds")?);
+    let batch = batch(&trainer, lines)?;
+    let mut alone = 0.0;
+    println!(
+        "Rust {}: vlákna, najlepší krok, zrýchlenie, účinnosť",
+        trainer.network().path().name()
+    );
+    for threads in 1..=most {
+        trainer.set_threads(threads);
+        let (best, _, _) = steps(&mut trainer, &batch, seconds);
+        if threads == 1 {
+            alone = best;
+        }
+        let faster = alone / best;
+        println!(
+            "{threads:3} {:8.1} ms {faster:6.2}× {:5.0} %",
+            best * 1e3,
+            100.0 * faster / threads as f64
+        );
+    }
+    Ok(())
+}
+
+fn bench(start: &str, lines: &str, threads: &str, seconds: &str) -> Outcome {
+    let mut trainer = trainer(start, threads)?;
+    let seconds: f64 = number(seconds, "seconds")?;
+    let batch = batch(&trainer, lines)?;
+    let (best, mean, count) = steps(&mut trainer, &batch, seconds);
     println!(
         "Rust {} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s (krokov {count})",
         trainer.network().path().name(),
