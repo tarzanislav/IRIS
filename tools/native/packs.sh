@@ -21,4 +21,5 @@ mkdir -p "$folder/models"
 get opus-mt-tc-big-zle-zlw-ru-cs-int8.iris 701a41dab5b8d46439375c1e85d0dac2d44b5af2e9f51f0a13c4b4871d34291a "$folder/models"
 get multislav-bidi-ces-slk-cs-sk-int8.iris 34a516fa17ce20900a69770b9ff7c00fe5268de9223e2cfead98ab497aa5f4e8 "$folder/models"
 get "iris-0.6.3-$system.$archive" "$sum" "$folder"
-if [ "$archive" = zip ]; then unzip -qo "$folder/iris-0.6.3-$system.zip" -d "$folder"; else tar xzf "$folder/iris-0.6.3-$system.tar.gz" -C "$folder"; fi
+# Git Bash has no unzip, the tar of Windows reads zip
+if [ "$archive" = zip ]; then "$SYSTEMROOT/System32/tar.exe" -xf "$folder/iris-0.6.3-$system.zip" -C "$folder"; else tar xzf "$folder/iris-0.6.3-$system.tar.gz" -C "$folder"; fi

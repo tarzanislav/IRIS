@@ -5,6 +5,7 @@ obj/
 /models/
 /out/
 *.iris
+!native/testdata/*.iris
 __pycache__/
 .venv/
 iris-hw-*.txt

@@ -29,7 +29,7 @@ Prvé meranie (120 hovorených viet, 2 vlákna, ten istý stroj, IRIS 0.6.3 → 
 | RU→SK | lúč | 130,6 → 86,7 s | 1 693 → 528 MB |
 | RU→SK | greedy | 53,6 → 16,1 s | 1 106 → 551 MB |
 
-Všetkých 480 riadkov bolo rovnakých.
+Všetkých 480 riadkov bolo rovnakých. Bez AVX2 (cesta `b`, SSE2) proti `-compat`: 30 viet RU→CS lúčom 39,5 → 20,6 s, text rovnaký.
 
 ## Skúšky
 ```sh

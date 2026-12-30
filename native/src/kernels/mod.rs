@@ -10,7 +10,8 @@
 //!
 //! Paths ([`KernelPath`]): A with AVX2 + FMA (`avx2`, x86-64, detected at run time), A with NEON (`neon`, ARM64 – the same
 //! arithmetic of 2 × 4 lanes with `vfmaq_f32`), A without intrinsics (the reference – an array of lanes and `mul_add`, the
-//! same to the bit, for tests and need) and B in plain Rust (for x64 without AVX2). The variable
+//! same to the bit, for tests and need) and B with SSE2 (`sse2`, x64 without AVX2) or in
+//! plain Rust (elsewhere, for tests). The variable
 //! `IRIS_CORE_KERNELS=a|b|ref` forces a path. Rust never fuses multiplication and addition by itself, `mul_add` is only
 //! where the C# code has FMA. int8 weights are widened to float in the register (no integer arithmetic). Every output of a
 //! dense layer is computed the same way alone and in a batch, so a row gives the same result for one sentence, in a beam
@@ -25,6 +26,8 @@ mod exp;
 mod avx2;
 #[cfg(target_arch = "aarch64")]
 mod neon;
+#[cfg(target_arch = "x86_64")]
+mod sse2;
 
 use std::sync::OnceLock;
 
@@ -229,6 +232,9 @@ fn linear_s<V: Weight>(
         #[cfg(target_arch = "aarch64")]
         // SAFETY: every ARM64 processor has NEON; sizes checked above
         KernelPath::Neon => unsafe { neon::linear(x, n, w, scales, v, y) },
+        #[cfg(target_arch = "x86_64")]
+        KernelPath::B => sse2::linear(x, n, w, scales, v, y),
+        #[cfg(not(target_arch = "x86_64"))]
         KernelPath::B => linear_b(x, n, w, scales, v, y),
         _ => linear_ref(x, n, w, scales, v, y),
     }
@@ -265,6 +271,7 @@ fn dot_fma8<V: Weight>(x: &[f32], w: &[V]) -> f32 {
 }
 
 /// B: an int8 row is widened to float, then `Dot` of 4 lanes without FMA; float32 without a scale.
+#[cfg(any(test, not(target_arch = "x86_64")))]
 fn linear_b<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &mut [f32]) {
     let mut row = vec![0f32; v.inputs];
     for o in 0..v.outputs {
@@ -293,6 +300,9 @@ pub fn dot(path: KernelPath, a: &[f32], b: &[f32]) -> f32 {
         #[cfg(target_arch = "aarch64")]
         // SAFETY: every ARM64 processor has NEON; equal lengths
         KernelPath::Neon => unsafe { neon::dot(a, b) },
+        #[cfg(target_arch = "x86_64")]
+        KernelPath::B => sse2::dot(a, b),
+        #[cfg(not(target_arch = "x86_64"))]
         KernelPath::B => dot_b(a, b),
         _ => dot8(a, b),
     }
@@ -317,6 +327,7 @@ fn dot8(a: &[f32], b: &[f32]) -> f32 {
 }
 
 /// B: 4 lanes without FMA.
+#[cfg(any(test, not(target_arch = "x86_64")))]
 #[inline(always)]
 fn dot_b(a: &[f32], b: &[f32]) -> f32 {
     let (asx, _) = a.as_chunks::<4>();
@@ -497,4 +508,38 @@ pub fn positions(count: usize, dim: usize) -> Vec<f32> {
         }
     }
     t
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    /// SSE2 gives to the bit what the plain Rust of arithmetic B does, for every size of tile and rest of a row.
+    #[test]
+    fn sse2_equals_plain_b() {
+        let mut seed = 7u32;
+        let mut number = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as i32 as f32 / 8e6 - 1.0
+        };
+        for (inputs, outputs) in [(1, 1), (3, 9), (4, 8), (7, 3), (16, 17), (45, 11)] {
+            for n in 1..=9 {
+                let x: Vec<f32> = (0..n * inputs).map(|_| number()).collect();
+                let w: Vec<f32> = (0..outputs * inputs).map(|_| number()).collect();
+                let w8: Vec<i8> = w.iter().map(|v| (v * 127.0) as i8).collect();
+                let more: Vec<f32> = (0..outputs).map(|_| number()).collect();
+                for bias in [None, Some(&more[..])] {
+                    let v = Layer { inputs, outputs, bias };
+                    let mut y = vec![vec![0f32; n * outputs]; 4];
+                    linear_b(&x, n, &w, None, &v, &mut y[0]);
+                    sse2::linear(&x, n, &w, None, &v, &mut y[1]);
+                    linear_b(&x, n, &w8, Some(&more), &v, &mut y[2]);
+                    sse2::linear(&x, n, &w8, Some(&more), &v, &mut y[3]);
+                    let bits = |y: &[f32]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+                    assert_eq!(bits(&y[0]), bits(&y[1]), "f32 {inputs}→{outputs}, n {n}");
+                    assert_eq!(bits(&y[2]), bits(&y[3]), "int8 {inputs}→{outputs}, n {n}");
+                }
+            }
+        }
+    }
 }
