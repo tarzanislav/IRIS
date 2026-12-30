@@ -38,6 +38,11 @@ preklad (rozhoduje, kedy sa spustí zberač pamäte), takže podiel k nemu na ni
 potrebuje všade takmer rovnako: veľkosť balíkov trasy a desiatky MB navyše. CI preto stráži, aby nad veľkosť balíkov neprišlo
 viac než 150 MB. Je to len poplach pre vývoj, program sa ním neobmedzuje; viac vlákien pamäť trochu zvyšuje.
 
+**Vlákna.** Pri zozname textov prekladá každé vlákno svoju vetu. Keď je viet menej než vlákien (jedna veta v aplikácii), počíta
+jednu vetu spolu celý tím (`native/src/team.rs`): delí si výstupy hustých vrstiev a riadky slovníka. Výsledok je vždy rovnaký
+na bit. Predvolene najviac 8 vlákien – ďalšie by len čakali na pamäť. Merané po jednej vete (30 viet RU→CS lúčom, 2 jadrá):
+C# 17,4 s, Rust s jedným vláknom 20,1 s, s dvoma 10,5 s.
+
 ## Použitie
 - **`iris lines --core rust`** (`--threads N`): tie isté voľby, súbory a odpoveď ako bez neho; riadky sa prekladajú súbežne.
   Predvolené je `--core csharp`. `iris version` povie, či program nové jadro má.

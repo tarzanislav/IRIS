@@ -101,7 +101,7 @@ jobs:
   compare:
     name: C# and Rust (${{ matrix.system }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: 110
     strategy:
       fail-fast: false
       matrix:
@@ -127,4 +127,4 @@ jobs:
           exe=; if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           python=$(command -v python3 || command -v python)
           "$python" -X utf8 -I tools/native/compare.py --iris "out/compare/iris$exe" --native "native/target/release/examples/lines$exe" \
-            --models out/compare/models --search beam greedy wishes --same ${{ matrix.same }} --max-time 1 --max-overhead 150
+            --models out/compare/models --search beam one greedy wishes --same ${{ matrix.same }} --max-time 1 --max-overhead 150

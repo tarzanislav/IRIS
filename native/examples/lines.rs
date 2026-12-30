@@ -1,5 +1,5 @@
 //! Translates lines like `iris lines --no-memory --no-glossary`, to compare the two cores (`tools/native/compare.py`):
-//! `lines --models <folder> --from ru --to sk [--greedy | --beams N] [--threads N] [--home <folder>]
+//! `lines --models <folder> --from ru --to sk [--greedy | --beams N] [--threads N] [--one-by-one] [--home <folder>]
 //! [--avoid <file>] [--adapter <file>]`, `{"lines": […]}` or `[…]` on the
 //! standard input, `{"format":1,"from":…,"to":…,"route":[…],"lines":[…]}` on the standard output.
 
@@ -85,18 +85,32 @@ fn run() -> Result<(), String> {
         }
     }
 
+    if args.iter().any(|a| a == "--one-by-one") {
+        // as in an application: one text after another, all the threads on one sentence
+        let one = |line: &&str| translator.translate_all(&[line], beams, threads, &mut |_, _| true);
+        let texts = lines
+            .iter()
+            .map(one)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let texts: Vec<String> = texts.into_iter().flatten().map(|t| t.text).collect();
+        return answer(from, to, &translator, texts);
+    }
     let translated = translator
         .translate_all(&lines, beams, threads, &mut |_, _| true)
         .map_err(|e| e.to_string())?;
     let translated: Vec<String> = translated.into_iter().map(|t| t.text).collect();
+    answer(from, to, &translator, translated)
+}
 
+fn answer(from: &str, to: &str, translator: &RouteTranslator, lines: Vec<String>) -> Result<(), String> {
     let route: Vec<String> = translator.route().iter().map(ToString::to_string).collect();
     println!(
         r#"{{"format":1,"from":{},"to":{},"route":{},"lines":{}}}"#,
-        Value::from(from.as_str()),
-        Value::from(to.as_str()),
+        Value::from(from),
+        Value::from(to),
         Value::from(route),
-        Value::from(translated)
+        Value::from(lines)
     );
     Ok(())
 }

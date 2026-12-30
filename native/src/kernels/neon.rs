@@ -4,7 +4,7 @@
 
 use std::arch::aarch64::*;
 
-use super::{scale, sum8, Layer, Weight};
+use super::{scale, sum8, Layer, Output, Weight};
 
 /// Eight lanes: lanes 0–3 and 4–7.
 type Eight = (float32x4_t, float32x4_t);
@@ -110,7 +110,7 @@ unsafe fn tile<V: Weight, const W: usize, const R: usize>(
 #[inline(always)]
 fn store<const W: usize, const R: usize>(
     d: [[f32; R]; W],
-    y: &mut [f32],
+    y: &Output,
     t: usize,
     o: usize,
     scales: Option<&[f32]>,
@@ -119,7 +119,7 @@ fn store<const W: usize, const R: usize>(
     for (k, dk) in d.iter().enumerate() {
         let (m, b) = (scale(scales, o + k), v.offset(o + k));
         for (r, &s) in dk.iter().enumerate() {
-            y[(t + r) * v.outputs + o + k] = s * m + b;
+            y.set((t + r) * v.outputs + o + k, s * m + b);
         }
     }
 }
@@ -132,7 +132,7 @@ unsafe fn column<V: Weight, const W: usize>(
     w: *const V,
     scales: Option<&[f32]>,
     v: &Layer,
-    y: &mut [f32],
+    y: &Output,
     o: usize,
 ) {
     let d = v.inputs;
@@ -152,22 +152,22 @@ unsafe fn column<V: Weight, const W: usize>(
 /// y[t, o] = (x[t] · W[o]) × scale[o] + b[o]; the caller has checked the sizes. One row of x: eight outputs at once; more
 /// rows: tiles of 2 outputs × 4 rows (as the path with AVX2).
 #[target_feature(enable = "neon")]
-pub(super) unsafe fn linear<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &mut [f32]) {
-    let (inputs, outputs) = (v.inputs, v.outputs);
+pub(super) unsafe fn linear<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &Output) {
+    let (inputs, end) = (v.inputs, v.range.end);
     let (xp, wp) = (x.as_ptr(), w.as_ptr());
-    let mut o = 0;
+    let mut o = v.range.start;
     if n == 1 {
-        while o + 8 <= outputs {
+        while o + 8 <= end {
             let r = outputs_n::<V, 8>(xp, wp.add(o * inputs), inputs);
             store(r.map(|s| [s]), y, 0, o, scales, v);
             o += 8;
         }
     }
-    while o + 2 <= outputs {
+    while o + 2 <= end {
         column::<V, 2>(xp, n, wp.add(o * inputs), scales, v, y, o);
         o += 2;
     }
-    if o < outputs {
+    if o < end {
         column::<V, 1>(xp, n, wp.add(o * inputs), scales, v, y, o);
     }
 }

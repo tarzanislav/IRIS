@@ -11,7 +11,7 @@ use crate::error::Error;
 
 use super::config::SearchSettings;
 use super::kernels;
-use super::search::{top, Decoder, Hypothesis};
+use super::search::{top_of_rows, Decoder, Hypothesis};
 use super::sentences::to_upper;
 use super::tokenizer::MarianTokenizer;
 use super::words::{met, AvoidedWords, Folded, TermEntry};
@@ -56,14 +56,18 @@ pub fn find(
     let max_length = (2 * expected + 10 * (terms.len() + 1)).min(settings.max_length - 1);
     for length in 1..=max_length {
         let logits = session.step(&last)?;
-        let divisor = (length.min(expected) as f64).powf(f64::from(settings.length_penalty)) as f32;
-        let mut classes: Vec<Vec<Candidate>> = (0..=2 * terms.len()).map(|_| Vec::new()).collect();
-        for (r, row) in running.iter_mut().enumerate() {
-            let values = &mut logits[r * vocab..(r + 1) * vocab];
+        // log-probabilities of the running rows and what the model likes best in each
+        let logits = &mut logits[..running.len() * vocab];
+        let best_tokens = top_of_rows(logits, vocab, 2 * rows, &|_, values| {
             for &bad in &settings.bad_tokens {
                 values[bad as usize] = f32::NEG_INFINITY;
             }
             kernels::log_softmax(path, values);
+        });
+        let divisor = (length.min(expected) as f64).powf(f64::from(settings.length_penalty)) as f32;
+        let mut classes: Vec<Vec<Candidate>> = (0..=2 * terms.len()).map(|_| Vec::new()).collect();
+        for ((r, row), liked) in running.iter_mut().enumerate().zip(best_tokens) {
+            let values = &logits[r * vocab..(r + 1) * vocab];
             // a running text has no word to avoid before its last word, so only that one has to be looked at
             let is_clean = |text: &Folded, from: usize, finished: bool| {
                 !avoid.is_some_and(|words| words.stand_from(text, from, finished))
@@ -77,7 +81,7 @@ pub fn find(
             }
 
             // what the model likes best, and a begun or a new form
-            let mut tokens: Vec<Id> = top(values, 2 * rows).into_iter().map(|t| t as Id).collect();
+            let mut tokens: Vec<Id> = liked.into_iter().map(|t| t as Id).collect();
             let mut add = |token: Id| {
                 if !tokens.contains(&token) {
                     tokens.push(token);

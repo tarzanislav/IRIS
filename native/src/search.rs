@@ -5,12 +5,14 @@
 //! `renormalize`).
 
 use std::cmp::Ordering;
+use std::sync::{Mutex, PoisonError};
 
 use crate::error::Error;
 
 use super::config::{EarlyStopping, SearchSettings};
 use super::kernels::{self, KernelPath};
 use super::marian::DecoderSession;
+use super::team;
 use super::Id;
 
 /// The "very large negative number" with which the reference excludes hypotheses.
@@ -158,10 +160,9 @@ pub fn beam(d: &mut impl Decoder, n: &SearchSettings) -> Result<Hypothesis, Erro
     loop {
         // log-probabilities of every continuation of every beam plus the score of the beam, in the place of the logits
         let all = d.step(&last_tokens)?;
-        for b in 0..beams {
+        let rows = top_of_rows(all, vocabulary, keep, &|b, row| {
             // with renormalization the reference normalizes again after the restriction – which is one normalization of the
             // restricted logits
-            let row = &mut all[b * vocabulary..(b + 1) * vocabulary];
             if n.renormalize {
                 restrict(row, length, n);
                 kernels::log_softmax(path, row);
@@ -169,12 +170,18 @@ pub fn beam(d: &mut impl Decoder, n: &SearchSettings) -> Result<Hypothesis, Erro
                 kernels::log_softmax(path, row);
                 restrict(row, length, n);
             }
-            let sb = running_scores[b];
-            row.iter_mut().for_each(|v| *v += sb);
-        }
+            let score = running_scores[b];
+            row.iter_mut().for_each(|v| *v += score);
+        });
 
-        // the best 2 × beams continuations
-        let best = top(all, keep);
+        // the best 2 × beams continuations: the best of the best of each beam
+        let candidates: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(b, row)| row.iter().map(move |&v| b * vocabulary + v))
+            .collect();
+        let values: Vec<f32> = candidates.iter().map(|&c| all[c]).collect();
+        let best: Vec<usize> = top(&values, keep).into_iter().map(|c| candidates[c]).collect();
         let mut parent = vec![0usize; keep];
         let mut token = vec![0 as Id; keep];
         let mut score = vec![0f32; keep];
@@ -293,6 +300,30 @@ fn restrict(row: &mut [f32], length: usize, n: &SearchSettings) {
             row[end as usize] = 0.0;
         }
     }
+}
+
+/// Prepares every row of the logits (`prepare(r, row)`) and finds the indexes of its `k` greatest values, the rows side by
+/// side on the threads of the team.
+pub(crate) fn top_of_rows(
+    logits: &mut [f32],
+    vocabulary: usize,
+    k: usize,
+    prepare: &(dyn Fn(usize, &mut [f32]) + Sync),
+) -> Vec<Vec<usize>> {
+    let rows: Vec<Mutex<(&mut [f32], Vec<usize>)>> = logits
+        .chunks_exact_mut(vocabulary)
+        .map(|row| Mutex::new((row, Vec::new())))
+        .collect();
+    team::run(rows.len(), &|r| {
+        // each row has a piece of its own, so nobody waits for the lock
+        let mut place = rows[r].lock().unwrap_or_else(PoisonError::into_inner);
+        let (row, best) = &mut *place;
+        prepare(r, row);
+        *best = top(row, k);
+    });
+    rows.into_iter()
+        .map(|row| row.into_inner().unwrap_or_else(PoisonError::into_inner).1)
+        .collect()
 }
 
 /// Indexes of the `k` greatest values, the greatest first; equal values keep their order.

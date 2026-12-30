@@ -2,10 +2,11 @@
 """The Rust core against the C# core on real packs: the same invented Russian sentences (tools/reference/spoken) through
 `iris lines` and through the example `lines` of native/ – every line must be the same; time and peak memory are reported.
 
-  compare.py --iris "<command>" --native <path of lines> --models <folder> [--to cs sk] [--search beam greedy wishes]
+  compare.py --iris "<command>" --native <path of lines> --models <folder> [--to cs sk] [--search beam one greedy wishes]
              [--same 100] [--max-time 1.0] [--max-memory 0.6] [--max-overhead 150]
 
-The search "wishes" is a beam search with the terms of tools/reference/spoken, a glossary, a memory with one sentence, a
+The search "one" is a beam search with one line after another, as an application translates: all the threads work on one
+sentence (the C# core always works so). The search "wishes" is a beam search with the terms of tools/reference/spoken, a glossary, a memory with one sentence, a
 few words to avoid and an adapter of small random numbers for the pack of ru→cs, so that every part of a translation is
 compared.
 --same is the least share of equal lines in percent; --max-time and --max-memory are the greatest ratios Rust / C#;
@@ -81,7 +82,7 @@ def main():
     p.add_argument("--native", required=True)
     p.add_argument("--models", required=True)
     p.add_argument("--to", nargs="+", default=["cs", "sk"])
-    p.add_argument("--search", nargs="+", default=["beam", "greedy"], choices=["beam", "greedy", "wishes"])
+    p.add_argument("--search", nargs="+", default=["beam", "greedy"], choices=["beam", "one", "greedy", "wishes"])
     p.add_argument("--same", type=float, default=100)
     p.add_argument("--max-time", type=float)
     p.add_argument("--max-memory", type=float)
@@ -107,9 +108,10 @@ def main():
         for to in o.to:
             for search in o.search:
                 options = ["--models", o.models, "--from", "ru", "--to", to] + (["--greedy"] if search == "greedy" else [])
+                alone = ["--one-by-one"] if search == "one" else []
                 plain = search != "wishes"
                 old, t0, m0 = run(iris + ["lines"] + options + (["--no-memory", "--no-glossary"] if plain else wishes), data, env)
-                new, t1, m1 = run([o.native] + options + ([] if plain else ["--home", home] + wishes), data, env)
+                new, t1, m1 = run([o.native] + options + alone + ([] if plain else ["--home", home] + wishes), data, env)
                 where = f"ru→{to} {search}"
                 if old["route"] != new["route"] or not len(old["lines"]) == len(new["lines"]) == len(lines):
                     sys.exit(f"{where}: another route or number of lines")

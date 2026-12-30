@@ -5,7 +5,7 @@
 
 use std::arch::x86_64::*;
 
-use super::{scale, sum4, Layer, Weight};
+use super::{scale, sum4, Layer, Output, Weight};
 
 /// Most outputs of one tile.
 const OUTPUTS: usize = 8;
@@ -47,13 +47,13 @@ unsafe fn tile<const W: usize, const R: usize>(x: *const f32, w: *const f32, len
 }
 
 /// y[t, o] = (x[t] · W[o]) × scale[o] + b[o]; the caller has checked the sizes.
-pub(super) fn linear<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &mut [f32]) {
+pub(super) fn linear<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &Output) {
     let d = v.inputs;
-    assert!(x.len() >= n * d && w.len() >= v.outputs * d);
+    assert!(x.len() >= n * d && w.len() >= v.range.end * d);
     let mut rows = vec![0f32; OUTPUTS * d];
-    let mut o = 0;
-    while o < v.outputs {
-        let count = match (n, v.outputs - o) {
+    let mut o = v.range.start;
+    while o < v.range.end {
+        let count = match (n, v.range.end - o) {
             (1, OUTPUTS..) => OUTPUTS,
             (_, 2..) => 2,
             _ => 1,
@@ -84,7 +84,7 @@ pub(super) fn linear<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f
 #[inline(always)]
 fn store<const W: usize, const R: usize>(
     s: [[f32; R]; W],
-    y: &mut [f32],
+    y: &Output,
     t: usize,
     o: usize,
     scales: Option<&[f32]>,
@@ -93,7 +93,7 @@ fn store<const W: usize, const R: usize>(
     for (k, row) in s.iter().enumerate() {
         let (m, b) = (scale(scales, o + k), v.offset(o + k));
         for (r, &s) in row.iter().enumerate() {
-            y[(t + r) * v.outputs + o + k] = s * m + b;
+            y.set((t + r) * v.outputs + o + k, s * m + b);
         }
     }
     R

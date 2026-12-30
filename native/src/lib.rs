@@ -33,6 +33,7 @@ pub mod search;
 pub mod sentencepiece;
 pub mod sentences;
 pub mod sha256;
+mod team;
 pub mod tokenizer;
 pub mod translator;
 pub mod wishes;

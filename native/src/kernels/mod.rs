@@ -29,9 +29,11 @@ mod neon;
 #[cfg(target_arch = "x86_64")]
 mod sse2;
 
+use std::ops::Range;
 use std::sync::OnceLock;
 
 use super::matrix::{Matrix, Weights};
+use super::team;
 
 pub(crate) use exp::{exp_a, exp_b};
 
@@ -189,10 +191,59 @@ pub fn linear(path: KernelPath, x: &[f32], n: usize, w: &Matrix, bias: Option<&[
         x.len() >= n * inputs && y.len() >= n * outputs && bias.is_none_or(|b| b.len() >= outputs),
         "dense layer: sizes do not match (n {n}, inputs {inputs}, outputs {outputs})"
     );
-    let v = Layer { inputs, outputs, bias };
-    match w.weights() {
-        Weights::F32(values) => linear_s(path, x, n, values, None, &v, y),
-        Weights::I8 { values, scales } => linear_s(path, x, n, values, Some(scales), &v, y),
+    let path = path.effective();
+    let y = Output::new(y);
+    let compute = |range: Range<usize>| {
+        let v = Layer {
+            inputs,
+            outputs,
+            range,
+            bias,
+        };
+        match w.weights() {
+            Weights::F32(values) => linear_s(path, x, n, values, None, &v, &y),
+            Weights::I8 { values, scales } => linear_s(path, x, n, values, Some(scales), &v, &y),
+        }
+    };
+    let work = n * inputs * outputs;
+    if work < 2 * PIECE || !team::has_team() {
+        return compute(0..outputs);
+    }
+    // each piece computes its own outputs (whole tiles of 8), so no two threads write the same value
+    let step = (outputs * PIECE).div_ceil(work).next_multiple_of(8).max(8);
+    team::run(outputs.div_ceil(step), &|i| {
+        compute(i * step..((i + 1) * step).min(outputs))
+    });
+}
+
+/// Multiplications in one piece of work for a thread: some 10 µs, so that sharing them out costs little and a thread
+/// that is slower or busy with something else takes fewer of them.
+const PIECE: usize = 1 << 18;
+
+/// Where the results of a dense layer go: shared by the threads that compute it, each of which writes other places.
+pub(crate) struct Output<'a> {
+    values: *mut f32,
+    length: usize,
+    owner: std::marker::PhantomData<&'a mut [f32]>,
+}
+
+// SAFETY: threads only write, each the outputs of its own range (see `linear`)
+unsafe impl Sync for Output<'_> {}
+
+impl<'a> Output<'a> {
+    fn new(y: &'a mut [f32]) -> Self {
+        Self {
+            values: y.as_mut_ptr(),
+            length: y.len(),
+            owner: std::marker::PhantomData,
+        }
+    }
+
+    #[inline(always)]
+    fn set(&self, i: usize, value: f32) {
+        assert!(i < self.length);
+        // SAFETY: inside the array, and no other thread writes this place (see above)
+        unsafe { self.values.add(i).write(value) }
     }
 }
 
@@ -200,6 +251,8 @@ pub fn linear(path: KernelPath, x: &[f32], n: usize, w: &Matrix, bias: Option<&[
 pub(crate) struct Layer<'a> {
     pub inputs: usize,
     pub outputs: usize,
+    /// the outputs to compute now
+    pub range: Range<usize>,
     pub bias: Option<&'a [f32]>,
 }
 
@@ -215,17 +268,9 @@ pub(crate) fn scale(scales: Option<&[f32]>, o: usize) -> f32 {
     scales.map_or(1.0, |m| m[o])
 }
 
-fn linear_s<V: Weight>(
-    path: KernelPath,
-    x: &[f32],
-    n: usize,
-    w: &[V],
-    scales: Option<&[f32]>,
-    v: &Layer,
-    y: &mut [f32],
-) {
-    assert!(w.len() >= v.inputs * v.outputs);
-    match path.effective() {
+fn linear_s<V: Weight>(path: KernelPath, x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &Output) {
+    assert!(w.len() >= v.inputs * v.outputs && v.range.end <= v.outputs);
+    match path {
         #[cfg(target_arch = "x86_64")]
         // SAFETY: the path Avx2 only when AVX2 and FMA were detected (`effective`); sizes checked above
         KernelPath::Avx2 => unsafe { avx2::linear(x, n, w, scales, v, y) },
@@ -241,13 +286,13 @@ fn linear_s<V: Weight>(
 }
 
 /// A without intrinsics: one accumulator of 8 lanes with FMA per output.
-fn linear_ref<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &mut [f32]) {
-    for o in 0..v.outputs {
+fn linear_ref<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &Output) {
+    for o in v.range.clone() {
         let row = &w[o * v.inputs..(o + 1) * v.inputs];
         let (m, b) = (scale(scales, o), v.offset(o));
         for t in 0..n {
             let s = dot_fma8(&x[t * v.inputs..(t + 1) * v.inputs], row);
-            y[t * v.outputs + o] = s * m + b;
+            y.set(t * v.outputs + o, s * m + b);
         }
     }
 }
@@ -272,9 +317,9 @@ fn dot_fma8<V: Weight>(x: &[f32], w: &[V]) -> f32 {
 
 /// B: an int8 row is widened to float, then `Dot` of 4 lanes without FMA; float32 without a scale.
 #[cfg(any(test, not(target_arch = "x86_64")))]
-fn linear_b<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &mut [f32]) {
+fn linear_b<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: &Layer, y: &Output) {
     let mut row = vec![0f32; v.inputs];
-    for o in 0..v.outputs {
+    for o in v.range.clone() {
         for (r, h) in row.iter_mut().zip(&w[o * v.inputs..(o + 1) * v.inputs]) {
             *r = h.f();
         }
@@ -282,10 +327,7 @@ fn linear_b<V: Weight>(x: &[f32], n: usize, w: &[V], scales: Option<&[f32]>, v: 
         for t in 0..n {
             let s = dot_b(&x[t * v.inputs..(t + 1) * v.inputs], &row);
             // C#: float32 `Dot + bias`, int8 `Dot × scale + bias`
-            y[t * v.outputs + o] = match scales {
-                Some(m) => s * m[o] + b,
-                None => s + b,
-            };
+            y.set(t * v.outputs + o, scales.map_or(s + b, |m| s * m[o] + b));
         }
     }
 }
@@ -529,12 +571,17 @@ mod tests {
                 let w8: Vec<i8> = w.iter().map(|v| (v * 127.0) as i8).collect();
                 let more: Vec<f32> = (0..outputs).map(|_| number()).collect();
                 for bias in [None, Some(&more[..])] {
-                    let v = Layer { inputs, outputs, bias };
+                    let v = Layer {
+                        inputs,
+                        outputs,
+                        range: 0..outputs,
+                        bias,
+                    };
                     let mut y = vec![vec![0f32; n * outputs]; 4];
-                    linear_b(&x, n, &w, None, &v, &mut y[0]);
-                    sse2::linear(&x, n, &w, None, &v, &mut y[1]);
-                    linear_b(&x, n, &w8, Some(&more), &v, &mut y[2]);
-                    sse2::linear(&x, n, &w8, Some(&more), &v, &mut y[3]);
+                    linear_b(&x, n, &w, None, &v, &Output::new(&mut y[0]));
+                    sse2::linear(&x, n, &w, None, &v, &Output::new(&mut y[1]));
+                    linear_b(&x, n, &w8, Some(&more), &v, &Output::new(&mut y[2]));
+                    sse2::linear(&x, n, &w8, Some(&more), &v, &Output::new(&mut y[3]));
                     let bits = |y: &[f32]| y.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
                     assert_eq!(bits(&y[0]), bits(&y[1]), "f32 {inputs}→{outputs}, n {n}");
                     assert_eq!(bits(&y[2]), bits(&y[3]), "int8 {inputs}→{outputs}, n {n}");
