@@ -37,7 +37,7 @@ pub trait Lanes: Copy {
     /// Eight rows of bytes as eight columns.
     fn columns(self, rows: &Bytes8) -> [Self::F; 8];
     fn widen(self, bytes: &[u8; 8]) -> Self::F;
-    /// Eight columns of values 0 – 255, cut down to whole numbers, as eight rows of bytes.
+    /// Eight columns of values cut down to whole numbers and kept within 0 – 255, as eight rows of bytes.
     fn floor_rows(self, columns: [Self::F; 8]) -> Bytes8;
     /// Rounded (halves to the even number) and kept within 0 – 255.
     fn to_bytes(self, values: [Self::F; 4]) -> [u8; 32];

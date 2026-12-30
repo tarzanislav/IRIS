@@ -33,13 +33,16 @@ impl Gray {
     /// Eight bytes of eight rows from (x, y) on.
     #[inline(always)]
     fn block(&self, x: usize, y: usize) -> Bytes8 {
-        std::array::from_fn(|i| *eight(&self.pixels, (y + i) * self.stride + x))
+        let rows = &self.pixels[y * self.stride + x..];
+        let row = |i: usize| *eight(rows, i * self.stride);
+        [row(0), row(1), row(2), row(3), row(4), row(5), row(6), row(7)]
     }
 
     #[inline(always)]
     fn set_block(&mut self, x: usize, y: usize, block: &Bytes8) {
+        let rows = &mut self.pixels[y * self.stride + x..];
         for (i, row) in block.iter().enumerate() {
-            *eight_mut(&mut self.pixels, (y + i) * self.stride + x) = *row;
+            *eight_mut(rows, i * self.stride) = *row;
         }
     }
 }
@@ -198,7 +201,6 @@ impl Job for Expose<'_> {
         };
 
         let plain = l.splat(sheet.paper);
-        let (black, white) = (l.splat(0.0), l.splat(255.0));
         let bare = light.is_none() && next.is_none();
         for y in (0..height).step_by(8) {
             // the light of the rows
@@ -309,7 +311,6 @@ impl Job for Expose<'_> {
                         *value = l.add(*value, l.mul(l.quarters(states), scale));
                     }
                 }
-                let block = block.map(|value| l.min(l.max(value, black), white));
                 picture.set_block(x, y, &l.floor_rows(block));
             }
             if let Some(next) = next {
@@ -552,7 +553,7 @@ pub struct ResampleDesk {
 
 /// The cells of the source each cell of the target takes, and how much of each.
 #[derive(Default)]
-struct Weights {
+pub(super) struct Weights {
     first: Vec<usize>,
     /// cells taken
     count: Vec<usize>,
@@ -562,7 +563,7 @@ struct Weights {
 }
 
 impl Weights {
-    fn set(&mut self, source: usize, target: usize) {
+    pub fn set(&mut self, source: usize, target: usize) {
         let scale = source as f64 / target as f64;
         self.taps = if scale >= 1.0 { scale.ceil() as usize + 1 } else { 2 };
         self.first.clear();
@@ -598,7 +599,7 @@ impl Weights {
         }
     }
 
-    fn of(&self, t: usize) -> (usize, &[f32]) {
+    pub fn of(&self, t: usize) -> (usize, &[f32]) {
         (self.first[t], &self.weights[t * self.taps..][..self.count[t]])
     }
 }
@@ -628,12 +629,20 @@ impl Job for Resample<'_> {
                     }
                 }
                 let ring = &mut desk.ring[came % RING * stride..][..8 * stride];
+                let taps = desk.across.taps;
+                let targets = desk.across.first.iter().zip(&desk.across.count);
+                let mut targets = targets.zip(desk.across.weights.chunks_exact(taps));
                 for x in (0..width).step_by(8) {
                     let mut block = [l.splat(0.0); 8];
-                    for (t, value) in (x..width).zip(&mut block) {
-                        let (first, weights) = desk.across.of(t);
-                        let cells = &desk.strip[first..first + weights.len()];
-                        *value = weighted(l, cells, weights);
+                    for value in &mut block {
+                        let Some(((&first, &count), weights)) = targets.next() else {
+                            break;
+                        };
+                        let cells = &desk.strip[first..first + count];
+                        *value = match (cells, weights) {
+                            ([a, b], [v, w, ..]) => l.add(l.mul(l.splat(*v), l.load(a)), l.mul(l.splat(*w), l.load(b))),
+                            _ => weighted(l, cells, &weights[..count]),
+                        };
                     }
                     for (i, row) in l.transpose(block).into_iter().enumerate() {
                         l.store(row, eight_mut(ring, i * stride + x));
@@ -767,13 +776,7 @@ impl Job for Jpeg<'_> {
                     if present[v] == 0 {
                         continue;
                     }
-                    let mut row = l.splat(0.0);
-                    let mut left = present[v];
-                    while left != 0 {
-                        let u = left.trailing_zeros() as usize;
-                        row = l.add(row, l.mul(l.splat(kept[v][u]), l.load(&rows[u])));
-                        left &= left - 1;
-                    }
+                    let row = combine(l, &kept[v], rows);
                     for (value, &cosine) in result.iter_mut().zip(&rows[v]) {
                         *value = l.add(*value, l.mul(l.splat(cosine), row));
                     }

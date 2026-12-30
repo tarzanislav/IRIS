@@ -5,8 +5,12 @@
 //! Areas are kept in strips of eight rows, the eight values of a column side by side, so that eight running sums go at once;
 //! and only the part of the picture where something was drawn is ever computed, stored or cleaned.
 
+use std::array::from_fn;
+use std::hint::select_unpredictable;
+use std::sync::LazyLock;
+
 use super::lanes::{Job, Lanes, Level};
-use super::outline::{Outline, Place, Stroke};
+use super::outline::{Between, Curve, Curves, Outline, Place};
 
 /// How far a curve may be from the lines that replace it, in pixels.
 const TOLERANCE: f32 = 0.05;
@@ -26,6 +30,8 @@ pub struct Ink {
     touched: Vec<(usize, usize)>,
     /// what the running sums leave behind the last touched column of each strip, as values of the picture
     traces: Vec<[f32; 8]>,
+    points: Points,
+    edges: Vec<Edge>,
 }
 
 const UNTOUCHED: (usize, usize) = (usize::MAX, 0);
@@ -43,65 +49,59 @@ impl Ink {
     }
 
     /// Draws an outline with its origin at (x, y) in pixels; `scale` = pixels in a font unit (y of the font points up).
-    pub fn draw(&mut self, outline: &Outline, x: f32, y: f32, scale: f32) {
-        let at = |p: Place| (x + p.0 * scale, y - p.1 * scale);
-        let middle = |a: Place, b: Place| ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
-        let (mut start, mut now) = ((0.0, 0.0), (0.0, 0.0));
-        for &stroke in outline.strokes() {
-            now = match stroke {
-                Stroke::Start(p) => {
-                    start = at(p);
-                    start
-                }
-                Stroke::StartBetween(a, b) => {
-                    start = middle(at(a), at(b));
-                    start
-                }
-                Stroke::Line(p) => self.edge(now, at(p)),
-                Stroke::Curve(c, p) => self.curve(now, at(c), at(p)),
-                Stroke::CurveTowards(c, next) => {
-                    let c = at(c);
-                    self.curve(now, c, middle(c, at(next)))
-                }
-                Stroke::CurveHome(c) => self.curve(now, at(c), start),
-                Stroke::Cubic(a, b, p) => self.cubic(now, at(a), at(b), at(p)),
-                Stroke::Close => self.edge(now, start),
-            }
+    pub fn draw(&mut self, level: Level, outline: &Outline, x: f32, y: f32, scale: f32) {
+        let Some(((x0, y0), (x1, y1))) = outline.bounds() else {
+            return;
+        };
+        // a little more than what the edges can touch: the sums are the same, some are only computed for nothing
+        let (left, right) = (x + x0 * scale - 1.0, x + x1 * scale + 1.0);
+        let (top, bottom) = (y - y1 * scale - 1.0, y - y0 * scale + 1.0);
+        let columns = (
+            (left as usize).min(self.width),
+            (right as usize + 1).min(self.width + 1),
+        );
+        let strips = top as usize / 8..(bottom as usize / 8 + 1).min(self.touched.len());
+        for touched in self.touched.get_mut(strips).unwrap_or_default() {
+            *touched = (touched.0.min(columns.0), touched.1.max(columns.1));
+        }
+        let inside = left >= 0.0 && right <= self.width as f32 && top >= 0.0 && bottom <= self.height as f32;
+        let (curves, place) = (outline.curves(), Scaled { x, y, scale });
+        level.run(Trace {
+            ink: self,
+            curves,
+            place,
+            inside,
+        });
+    }
+
+    /// Adds edges that lie on the canvas. There is one loop for all rows of all edges: most edges end after a row or two, and a loop
+    /// for each would make the processor guess wrong at every end.
+    #[inline(always)]
+    fn edges(&mut self, edges: &[Edge]) {
+        let area = self.area.as_flattened_mut();
+        let (mut i, mut row, mut top) = (0, edges[0].row, edges[0].y0);
+        while i + 1 < edges.len() {
+            let edge = &edges[i];
+            let below = (row + 1) as f32;
+            let last = edge.y1 <= below;
+            let bottom = select_unpredictable(last, edge.y1, below);
+            let a = edge.x0 + (top - edge.y0) * edge.slope;
+            let b = edge.x0 + (bottom - edge.y0) * edge.slope;
+            let line = (row as usize / 8 * self.stride) * 8 + row as usize % 8;
+            cells(area, line, a, b, (bottom - top) * edge.direction);
+            i += usize::from(last);
+            let next = &edges[i];
+            row = select_unpredictable(last, next.row, row + 1);
+            top = select_unpredictable(last, next.y0, below);
         }
     }
 
-    fn curve(&mut self, from: Place, c: Place, to: Place) -> Place {
-        let deviation = (from.0 - 2.0 * c.0 + to.0).abs() + (from.1 - 2.0 * c.1 + to.1).abs();
-        let pieces = pieces(deviation / (4.0 * TOLERANCE));
-        let mut now = from;
-        for i in 1..=pieces {
-            let t = i as f32 / pieces as f32;
-            let u = 1.0 - t;
-            let at = |a: f32, b: f32, c: f32| u * u * a + 2.0 * u * t * b + t * t * c;
-            now = self.edge(now, (at(from.0, c.0, to.0), at(from.1, c.1, to.1)));
-        }
-        now
-    }
-
-    fn cubic(&mut self, from: Place, c: Place, d: Place, to: Place) -> Place {
-        let bend = |a: Place, b: Place, c: Place| (a.0 - 2.0 * b.0 + c.0).abs() + (a.1 - 2.0 * b.1 + c.1).abs();
-        let pieces = pieces(3.0 * bend(from, c, d).max(bend(c, d, to)) / (4.0 * TOLERANCE));
-        let mut now = from;
-        for i in 1..=pieces {
-            let t = i as f32 / pieces as f32;
-            let u = 1.0 - t;
-            let at = |a: f32, b: f32, c: f32, d: f32| {
-                u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
-            };
-            now = self.edge(now, (at(from.0, c.0, d.0, to.0), at(from.1, c.1, d.1, to.1)));
-        }
-        now
-    }
-
-    /// A straight edge, row by row; returns its end.
-    fn edge(&mut self, from: Place, to: Place) -> Place {
+    /// An edge that may lie anywhere. What lies left of the canvas covers the row from its first pixel, what lies right of it
+    /// nothing.
+    #[cold]
+    fn edge_anywhere(&mut self, from: Place, to: Place) {
         if from.1 == to.1 || (from.0 + from.1 + to.0 + to.1).is_nan() {
-            return to;
+            return;
         }
         let (direction, (x0, y0), (x1, y1)) = if from.1 > to.1 {
             (-1.0, to, from)
@@ -109,60 +109,40 @@ impl Ink {
             (1.0, from, to)
         };
         let slope = (x1 - x0) / (y1 - y0);
-        let first = y0.floor().max(0.0) as usize;
-        let end = (y1.ceil().max(0.0) as usize).min(self.height);
-        for row in first..end {
-            let top = y0.max(row as f32);
-            let bottom = y1.min((row + 1) as f32);
-            if bottom > top {
-                let (a, b) = (x0 + (top - y0) * slope, x0 + (bottom - y0) * slope);
-                self.cells(row, a, b, (bottom - top) * direction);
+        let width = self.width as f32;
+        for row in y0.max(0.0) as usize..(y1.ceil().max(0.0) as usize).min(self.height) {
+            let (top, bottom) = (y0.max(row as f32), y1.min((row + 1) as f32));
+            if bottom <= top {
+                continue;
             }
-        }
-        to
-    }
-
-    /// The part of an edge inside one row, from x = a to x = b, of the height `dy` with its sign. What lies left of the
-    /// canvas covers the row from its first pixel, what lies right of it nothing.
-    #[inline]
-    fn cells(&mut self, row: usize, a: f32, b: f32, dy: f32) {
-        let (mut left, mut right) = if a < b { (a, b) } else { (b, a) };
-        let (strip, lane) = (row / 8, row % 8);
-        let line = &mut self.area[strip * self.stride..][..self.stride];
-        let edge = self.width as f32;
-        let span = right - left;
-        let first;
-        let last;
-        if span < 1e-6 {
-            let x = left.max(0.0).min(edge);
-            first = (x as usize).min(self.width);
-            last = first + 1;
-            let middle = x - first as f32;
-            line[first][lane] += dy * (1.0 - middle);
-            line[last][lane] += dy * middle;
-        } else {
+            let (a, b) = (x0 + (top - y0) * slope, x0 + (bottom - y0) * slope);
+            let dy = (bottom - top) * direction;
+            let (left, right) = (a.min(b), a.max(b));
+            let span = right - left;
+            let line = row / 8 * self.stride;
+            let mut add = |x: usize, part: f32| self.area[line + x][row % 8] += part;
+            if span < 1e-6 {
+                let x = left.clamp(0.0, width);
+                let middle = x - (x as usize) as f32;
+                add(x as usize, dy * (1.0 - middle));
+                add(x as usize + 1, dy * middle);
+                continue;
+            }
             if left < 0.0 {
-                line[0][lane] += dy * (right.min(0.0) - left) / span;
-                left = 0.0;
+                add(0, dy * (right.min(0.0) - left) / span);
             }
-            right = right.min(edge);
-            first = left as usize;
-            let mut x = first;
-            while (x as f32) < right {
+            let (left, right) = (left.max(0.0), right.min(width));
+            for x in left as usize..right.max(0.0).ceil() as usize {
                 let start = x as f32;
                 let (from, to) = (left.max(start), right.min((x + 1) as f32));
                 if to > from {
                     let part = dy * (to - from) / span;
                     let middle = (from + to) / 2.0 - start;
-                    line[x][lane] += part * (1.0 - middle);
-                    line[x + 1][lane] += part * middle;
+                    add(x, part * (1.0 - middle));
+                    add(x + 1, part * middle);
                 }
-                x += 1;
             }
-            last = x.min(self.width + 1);
         }
-        let touched = &mut self.touched[strip];
-        *touched = (touched.0.min(first.min(last)), touched.1.max(last));
     }
 
     /// The text on paper: the box of the ink with a margin on each side. The canvas is clean again afterwards.
@@ -177,8 +157,322 @@ impl Ink {
     }
 }
 
-fn pieces(square: f32) -> u32 {
-    (square.sqrt().ceil() as u32).clamp(1, 256)
+/// From font units to pixels.
+#[derive(Clone, Copy)]
+struct Scaled {
+    x: f32,
+    y: f32,
+    scale: f32,
+}
+
+impl Scaled {
+    #[inline(always)]
+    fn at(self, p: Place) -> Place {
+        (self.x + p.0 * self.scale, self.y - p.1 * self.scale)
+    }
+
+    #[inline(always)]
+    fn between(self, (a, b): Between) -> Place {
+        let (a, b) = (self.at(a), self.at(b));
+        ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+    }
+}
+
+/// An edge from the top down; places inside the canvas.
+#[derive(Clone, Copy, Default)]
+struct Edge {
+    x0: f32,
+    y0: f32,
+    y1: f32,
+    slope: f32,
+    /// 1 = it went down, −1 = up
+    direction: f32,
+    /// the first row
+    row: u32,
+}
+
+/// Adds the part of an edge inside one row, from x = a to x = b, of the height `dy` with its sign, split at the borders of pixels.
+/// `line` is the place of the row in the first column.
+#[inline(always)]
+fn cells(area: &mut [f32], line: usize, a: f32, b: f32, dy: f32) {
+    let (left, right) = (if a < b { a } else { b }, if a < b { b } else { a });
+    let span = right - left;
+    let first = left as i32;
+    let start = first as f32;
+    let end = start + 1.0;
+    let mut place = line + 8 * first as usize;
+    // a part without a width keeps its whole height in one pixel
+    let upright = span < 1e-6;
+    if right <= end + 1.0 || upright {
+        // Nearly always one pixel or two. Both are computed every time – a second one without a width adds zeros.
+        let border = if right < end { right } else { end };
+        let width = select_unpredictable(upright, 1.0, border - left);
+        let ends = select_unpredictable(upright, left + left, left + border);
+        let more = select_unpredictable(upright, 0.0, right - border);
+        let span = select_unpredictable(upright, 1.0, span);
+        let (part, next) = (dy * width / span, dy * more / span);
+        let (middle, next_middle) = (ends * 0.5 - start, (end + right) * 0.5 - end);
+        if let Some(places) = area.get_mut(place..place + 17) {
+            places[0] += part * (1.0 - middle);
+            places[8] = places[8] + part * middle + next * (1.0 - next_middle);
+            places[16] += next * next_middle;
+        }
+        return;
+    }
+    let (mut x, mut from) = (first, left);
+    while (x as f32) < right {
+        let end = (x + 1) as f32;
+        let to = if right < end { right } else { end };
+        let part = dy * (to - from) / span;
+        let middle = (from + to) * 0.5 - x as f32;
+        if let Some(places) = area.get_mut(place..place + 9) {
+            places[0] += part * (1.0 - middle);
+            places[8] += part * middle;
+        }
+        (place, x, from) = (place + 8, x + 1, end);
+    }
+}
+
+/// Lines that replace a curve at most.
+const PIECES: usize = 256;
+
+/// Draws the contours of a glyph: curves into points, points into edges, edges into areas.
+struct Trace<'a> {
+    ink: &'a mut Ink,
+    curves: &'a Curves,
+    place: Scaled,
+    /// all of it lies on the canvas
+    inside: bool,
+}
+
+/// How much of the start, of the control points and of the end is in each point of a curve cut into `i` lines, for the first eight
+/// points: `[i][which]`. A curve of a letter hardly ever needs more.
+struct Shares {
+    quadratic: [[[f32; 8]; 3]; 9],
+    cubic: [[[f32; 8]; 4]; 9],
+}
+
+fn quadratic_shares(i: usize, pieces: usize) -> [f32; 3] {
+    let t = i as f32 / pieces as f32;
+    let u = 1.0 - t;
+    [u * u, 2.0 * u * t, t * t]
+}
+
+fn cubic_shares(i: usize, pieces: usize) -> [f32; 4] {
+    let t = i as f32 / pieces as f32;
+    let u = 1.0 - t;
+    [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t]
+}
+
+static SHARES: LazyLock<Shares> = LazyLock::new(|| Shares {
+    quadratic: from_fn(|n| from_fn(|which| from_fn(|i| quadratic_shares(i + 1, n.max(1))[which]))),
+    cubic: from_fn(|n| from_fn(|which| from_fn(|i| cubic_shares(i + 1, n.max(1))[which]))),
+});
+
+/// How many lines replace a curve that bends this much, so that they are nowhere farther from it than the tolerance.
+#[inline(always)]
+fn pieces(square: f32) -> usize {
+    let root = square.sqrt();
+    let whole = root as u32;
+    (whole.saturating_add(u32::from(whole as f32 != root))).clamp(1, PIECES as u32) as usize
+}
+
+#[inline(always)]
+fn bend(a: Place, b: Place, c: Place) -> f32 {
+    (a.0 - 2.0 * b.0 + c.0).abs() + (a.1 - 2.0 * b.1 + c.1).abs()
+}
+
+/// The points of the contours of a glyph; the arrays are longer than there are points.
+#[derive(Default)]
+struct Points {
+    x: Vec<f32>,
+    y: Vec<f32>,
+    count: usize,
+    /// the first point of each contour, at last the number of the points
+    starts: Vec<usize>,
+}
+
+impl Points {
+    /// Adds the points of a curve through `corners` (start, control points, end) cut into `pieces` lines.
+    #[inline(always)]
+    fn add<L: Lanes, const N: usize>(
+        &mut self,
+        l: L,
+        corners: [Place; N],
+        pieces: usize,
+        shares: &[[[f32; 8]; N]; 9],
+        share: fn(usize, usize) -> [f32; N],
+    ) {
+        self.make_room();
+        if let Some(shares) = shares.get(pieces) {
+            let at = |of: fn(Place) -> f32| {
+                let part = |i: usize| l.mul(l.load(&shares[i]), l.splat(of(corners[i])));
+                (1..N).fold(part(0), |sum, i| l.add(sum, part(i)))
+            };
+            l.store(at(|p| p.0), eight_mut(&mut self.x, self.count));
+            l.store(at(|p| p.1), eight_mut(&mut self.y, self.count));
+        } else {
+            for i in 1..=pieces {
+                let shares = share(i, pieces);
+                let at = |of: fn(Place) -> f32| {
+                    (1..N).fold(shares[0] * of(corners[0]), |sum, i| sum + shares[i] * of(corners[i]))
+                };
+                self.x[self.count + i - 1] = at(|p| p.0);
+                self.y[self.count + i - 1] = at(|p| p.1);
+            }
+        }
+        self.count += pieces;
+    }
+
+    #[inline(always)]
+    fn make_room(&mut self) {
+        let size = self.count + PIECES + 16;
+        if self.x.len() < size {
+            self.x.resize(2 * size, 0.0);
+            self.y.resize(2 * size, 0.0);
+        }
+    }
+
+    /// The first point of a contour.
+    #[inline(always)]
+    fn begin(&mut self, p: Place) {
+        self.make_room();
+        self.starts.push(self.count);
+        (self.x[self.count], self.y[self.count]) = p;
+        self.count += 1;
+    }
+
+    /// The edges between the points that are not horizontal, and one more after them that has no meaning.
+    #[inline(always)]
+    fn edges<L: Lanes>(&self, l: L, edges: &mut Vec<Edge>) {
+        let count = self.count.saturating_sub(1);
+        edges.resize(count.next_multiple_of(8) + 1, Edge::default());
+        let mut kept = 0;
+        let mut starts = self.starts.iter().skip(1);
+        let mut next_start = starts.next().copied().unwrap_or(0);
+        for i in (0..count).step_by(8) {
+            let (x, y): (&[f32; 9], &[f32; 9]) = (nine(&self.x, i), nine(&self.y, i));
+            let difference = |v: &[f32; 9]| l.sub(l.load(eight(v, 1)), l.load(eight(v, 0)));
+            let mut slopes = [0.0; 8];
+            l.store(l.div(difference(x), difference(y)), &mut slopes);
+            for k in 0..(count - i).min(8) {
+                let up = y[k] > y[k + 1];
+                let y0 = select_unpredictable(up, y[k + 1], y[k]);
+                // a horizontal edge is written over by the next one
+                edges[kept] = Edge {
+                    x0: select_unpredictable(up, x[k + 1], x[k]),
+                    y0,
+                    y1: select_unpredictable(up, y[k], y[k + 1]),
+                    slope: slopes[k],
+                    direction: select_unpredictable(up, -1.0, 1.0),
+                    row: y0 as u32,
+                };
+                // from the end of a contour to the start of the next one there is no edge
+                let gap = i + k + 1 == next_start;
+                if gap {
+                    next_start = starts.next().copied().unwrap_or(0);
+                }
+                kept += usize::from((y[k] != y[k + 1]) & !gap);
+            }
+        }
+        edges.truncate(kept + 1);
+    }
+}
+
+#[inline(always)]
+fn nine(values: &[f32], at: usize) -> &[f32; 9] {
+    values[at..at + 9].try_into().expect("nine values")
+}
+
+#[inline(always)]
+fn eight(values: &[f32], at: usize) -> &[f32; 8] {
+    values[at..at + 8].try_into().expect("eight values")
+}
+
+#[inline(always)]
+fn eight_mut(values: &mut [f32], at: usize) -> &mut [f32; 8] {
+    (&mut values[at..at + 8]).try_into().expect("eight values")
+}
+
+impl Job for Trace<'_> {
+    type Out = ();
+
+    #[inline(always)]
+    fn run<L: Lanes>(self, l: L) {
+        let shares = &*SHARES;
+        match self.curves {
+            Curves::Quadratic(curves) => {
+                let bend = |[from, c, to]: [Place; 3]| bend(from, c, to) / (4.0 * TOLERANCE);
+                let corners = |from, [c]: [Place; 1], to| [from, c, to];
+                trace(
+                    l,
+                    self.ink,
+                    curves,
+                    self.place,
+                    self.inside,
+                    corners,
+                    |points, corners| {
+                        points.add(l, corners, pieces(bend(corners)), &shares.quadratic, quadratic_shares);
+                    },
+                );
+            }
+            Curves::Cubic(curves) => {
+                let bend =
+                    |[from, c, d, to]: [Place; 4]| 3.0 * bend(from, c, d).max(bend(c, d, to)) / (4.0 * TOLERANCE);
+                let corners = |from, [c, d]: [Place; 2], to| [from, c, d, to];
+                trace(
+                    l,
+                    self.ink,
+                    curves,
+                    self.place,
+                    self.inside,
+                    corners,
+                    |points, corners| {
+                        points.add(l, corners, pieces(bend(corners)), &shares.cubic, cubic_shares);
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[inline(always)]
+fn trace<L: Lanes, const CONTROLS: usize, const CORNERS: usize>(
+    l: L,
+    ink: &mut Ink,
+    curves: &[Curve<CONTROLS>],
+    place: Scaled,
+    inside: bool,
+    corners: impl Fn(Place, [Place; CONTROLS], Place) -> [Place; CORNERS],
+    add: impl Fn(&mut Points, [Place; CORNERS]),
+) {
+    let mut points = std::mem::take(&mut ink.points);
+    let mut edges = std::mem::take(&mut ink.edges);
+    points.count = 0;
+    let mut now = (0.0, 0.0);
+    for curve in curves {
+        let end = place.between(curve.end);
+        if curve.begins {
+            points.begin(end);
+        } else {
+            // the last point of a curve is its end, exactly
+            add(&mut points, corners(now, curve.controls.map(|c| place.at(c)), end));
+        }
+        now = end;
+    }
+    points.starts.push(points.count);
+    if inside {
+        points.edges(l, &mut edges);
+        ink.edges(&edges);
+    } else {
+        for i in 1..points.count {
+            if !points.starts.contains(&i) {
+                ink.edge_anywhere((points.x[i - 1], points.y[i - 1]), (points.x[i], points.y[i]));
+            }
+        }
+    }
+    points.starts.clear();
+    (ink.points, ink.edges) = (points, edges);
 }
 
 /// A canvas of paper with ink somewhere on it. Only the part with ink is stored, with paper around it: eight columns on each

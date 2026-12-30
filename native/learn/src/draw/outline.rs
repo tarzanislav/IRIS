@@ -25,82 +25,183 @@ pub type Contour = Vec<Point>;
 /// A place in font units.
 pub type Place = (f32, f32);
 
-/// One stroke from where the one before it ended. The halves are taken only after the points are in pixels, as in C#: the
-/// rounding decides the last bit.
+/// Half way between two places – or a place itself, when both are the same. The half is taken only after both are in pixels, as
+/// in C#: the rounding decides the last bit.
+pub type Between = (Place, Place);
+
+/// A curve with `CONTROLS` control points, from where the one before it ended. A line is a curve as well, with control points on
+/// it, so the same steps draw everything.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Stroke {
-    /// begins a contour
-    Start(Place),
-    /// begins a contour half way between two control points
-    StartBetween(Place, Place),
-    Line(Place),
-    /// a quadratic curve: the control point and the end
-    Curve(Place, Place),
-    /// a quadratic curve that ends half way to the next control point
-    CurveTowards(Place, Place),
-    /// a quadratic curve that ends where the contour began
-    CurveHome(Place),
-    /// a cubic curve: two control points and the end
-    Cubic(Place, Place, Place),
-    /// a line to where the contour began, if it is not there yet
-    Close,
+pub struct Curve<const CONTROLS: usize> {
+    pub controls: [Place; CONTROLS],
+    pub end: Between,
+    /// Nothing is drawn: a new contour begins at the end. The contour before it has come back to where it began.
+    pub begins: bool,
 }
 
-/// The strokes of a glyph.
-#[derive(Clone, Default, PartialEq, Debug)]
-pub struct Outline(Box<[Stroke]>);
+/// The contours of a glyph, one after another: quadratic curves of TrueType or cubic ones of PostScript.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Curves {
+    Quadratic(Box<[Curve<1>]>),
+    Cubic(Box<[Curve<2>]>),
+}
+
+/// A glyph ready to be drawn.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Outline {
+    curves: Curves,
+    /// the lowest and the highest coordinates of all the points
+    bounds: Option<(Place, Place)>,
+}
 
 impl Outline {
     pub fn new(contours: &[Contour]) -> Self {
-        let mut strokes = Vec::with_capacity(contours.iter().map(|c| c.len() + 2).sum());
-        contours.iter().for_each(|c| trace(c, &mut strokes));
-        Self(strokes.into())
+        let points = || contours.iter().flatten();
+        let extent = |of: fn(&Point) -> f32| {
+            // a coordinate that is no number makes the bounds infinite
+            let every = points().map(of).map(|v| {
+                if v.is_finite() {
+                    (v, v)
+                } else {
+                    (f32::NEG_INFINITY, f32::INFINITY)
+                }
+            });
+            every.reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+        };
+        let bounds = extent(|p| p.x).zip(extent(|p| p.y));
+        Self {
+            curves: if points().any(|p| p.kind == Kind::Cubic) {
+                Curves::Cubic(collect(contours, cubic))
+            } else {
+                Curves::Quadratic(collect(contours, quadratic))
+            },
+            bounds: bounds.map(|((left, right), (low, high))| ((left, low), (right, high))),
+        }
     }
 
-    pub fn strokes(&self) -> &[Stroke] {
-        &self.0
+    pub fn curves(&self) -> &Curves {
+        &self.curves
+    }
+
+    /// The box around all the points, control points as well; `None` when there are none.
+    pub fn bounds(&self) -> Option<(Place, Place)> {
+        self.bounds
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.bounds.is_none()
     }
 }
 
-fn trace(points: &[Point], strokes: &mut Vec<Stroke>) {
-    let place = |p: &Point| (p.x, p.y);
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return;
-    };
-    let on = points.iter().position(|p| p.kind == Kind::On);
-    strokes.push(match on {
-        Some(on) => Stroke::Start(place(&points[on])),
-        None => Stroke::StartBetween(place(first), place(last)),
-    });
-    // all the points after the start, the start itself as the last one
-    let (before, after) = points.split_at(on.map_or(0, |on| on + 1));
-    let around: Vec<&Point> = after.iter().chain(before).collect();
-    let mut control: Option<Place> = None;
-    let mut n = 0;
-    while let Some(&point) = around.get(n) {
-        let p = place(point);
-        match point.kind {
-            Kind::Cubic => {
-                let at = |i: usize| place(around[(n + i) % around.len()]);
-                strokes.push(Stroke::Cubic(p, at(1), at(2)));
-                n += 2;
-            }
-            Kind::On => strokes.push(match control.take() {
-                Some(c) => Stroke::Curve(c, p),
-                None => Stroke::Line(p),
-            }),
-            Kind::Quadratic => {
-                if let Some(c) = control.replace(p) {
-                    strokes.push(Stroke::CurveTowards(c, p));
-                }
-            }
-        }
-        n += 1;
+fn place(p: &Point) -> Place {
+    (p.x, p.y)
+}
+
+/// The part `t` of the way from one place to another.
+fn along(a: Between, b: Between, t: f32) -> Place {
+    let middle = |b: Between| ((b.0 .0 + b.1 .0) / 2.0, (b.0 .1 + b.1 .1) / 2.0);
+    let (a, b) = (middle(a), middle(b));
+    (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+}
+
+/// The points of a contour from the one after its start on, with the start as the last one.
+fn after(points: &[Point], start: usize) -> impl Iterator<Item = &Point> {
+    let (before, after) = points.split_at(start + 1);
+    after.iter().chain(before)
+}
+
+/// All contours traced into one list.
+fn collect<const N: usize>(contours: &[Contour], trace: fn(&[Point], &mut Trace<N>) -> Option<()>) -> Box<[Curve<N>]> {
+    let mut all = Trace(Vec::new());
+    for contour in contours {
+        // a contour without a place to begin is left out
+        let _ = trace(contour, &mut all);
     }
-    strokes.extend(control.map(Stroke::CurveHome));
-    strokes.push(Stroke::Close);
+    all.0.into()
+}
+
+/// The curves so far.
+struct Trace<const N: usize>(Vec<Curve<N>>);
+
+impl<const N: usize> Trace<N> {
+    fn begin(&mut self, start: Between) {
+        self.0.push(Curve {
+            controls: [start.0; N],
+            end: start,
+            begins: true,
+        });
+    }
+
+    fn curve(&mut self, controls: [Place; N], end: Between) {
+        self.0.push(Curve {
+            controls,
+            end,
+            begins: false,
+        });
+    }
+
+    fn line(&mut self, end: Between) {
+        let from = self.now();
+        let part = |i: usize| (i + 1) as f32 / (N + 1) as f32;
+        self.curve(std::array::from_fn(|i| along(from, end, part(i))), end);
+    }
+
+    /// Where the last curve ended.
+    fn now(&self) -> Between {
+        self.0.last().map_or_else(Between::default, |c| c.end)
+    }
+
+    fn close(&mut self, start: Between) {
+        if self.now() != start {
+            self.line(start);
+        }
+    }
+}
+
+fn quadratic(points: &[Point], trace: &mut Trace<1>) -> Option<()> {
+    let twice = |p: &Point| (place(p), place(p));
+    let on = points.iter().position(|p| p.kind == Kind::On);
+    // without a point on the curve it begins between the first and the last control point
+    let start = match on {
+        Some(on) => twice(&points[on]),
+        None => (place(points.first()?), place(points.last()?)),
+    };
+    trace.begin(start);
+    let mut control: Option<Place> = None;
+    for point in after(points, on.unwrap_or(points.len() - 1)) {
+        let on = point.kind == Kind::On;
+        match control {
+            Some(c) if on => trace.curve([c], twice(point)),
+            // between two control points in a row lies a point on the curve
+            Some(c) => trace.curve([c], (c, place(point))),
+            None if on => trace.line(twice(point)),
+            None => {}
+        }
+        control = (!on).then(|| place(point));
+    }
+    if let Some(c) = control {
+        trace.curve([c], start);
+    }
+    trace.close(start);
+    Some(())
+}
+
+fn cubic(points: &[Point], trace: &mut Trace<2>) -> Option<()> {
+    let on = points.iter().position(|p| p.kind == Kind::On)?;
+    let start = place(&points[on]);
+    trace.begin((start, start));
+    let mut around = after(points, on);
+    while let Some(point) = around.next() {
+        let p = place(point);
+        if point.kind == Kind::Cubic {
+            // always two control points and the end; a contour cut short ends at its start
+            let mut next = || around.next().map_or(start, place);
+            let (second, end) = (next(), next());
+            trace.curve([p, second], (end, end));
+        } else {
+            trace.line((p, p));
+        }
+    }
+    trace.close((start, start));
+    Some(())
 }

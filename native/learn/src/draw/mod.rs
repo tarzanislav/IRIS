@@ -363,7 +363,7 @@ impl LineArtist {
         desk.ink.start(width, height);
         for (&x, (_, letter)) in desk.positions.iter().zip(&letters) {
             let (x, y) = ((2 * size) as f32 + x, size as f32 + ascent);
-            desk.ink.draw(&letter.outline, x, y, scale);
+            desk.ink.draw(self.level, &letter.outline, x, y, scale);
         }
         desk.ink.set(self.level, size as usize, paper, ink, &mut desk.sheet);
     }

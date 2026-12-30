@@ -2,7 +2,7 @@
 //! reader, as ink from 0 (white) to 1 (black).
 
 use super::lanes::{Job, Lanes};
-use super::picture::Gray;
+use super::picture::{Gray, Weights};
 use super::random::Random;
 
 /// A part of a picture.
@@ -89,6 +89,8 @@ pub struct ScaleDesk {
     rows: Vec<f32>,
     strip: Vec<[f32; 8]>,
     exact: Vec<f64>,
+    across: Weights,
+    down: Weights,
 }
 
 /// The ink of a part of a picture in another size, row after row.
@@ -125,16 +127,6 @@ impl Scale<'_> {
     }
 }
 
-/// The cells of the source that a cell of the target covers, and the share of each in it.
-fn covered(t: usize, scale: f64, source: usize) -> (usize, impl Iterator<Item = f32> + Clone) {
-    let from = t as f64 * scale;
-    let to = from + scale;
-    let cells = from as usize..source.min(to.ceil() as usize);
-    let part = move |i: usize| ((i + 1) as f64).min(to) - (i as f64).max(from);
-    let whole: f64 = cells.clone().map(part).sum();
-    (cells.start, cells.map(move |i| (part(i) / whole) as f32))
-}
-
 impl Job for Scale<'_> {
     type Out = Vec<f32>;
 
@@ -159,22 +151,23 @@ impl Scale<'_> {
     fn shrink<L: Lanes>(&mut self, l: L, scale: (f64, f64)) -> Vec<f32> {
         let (width, height) = (self.width, self.height);
         let stride = self.frame.width.next_multiple_of(8);
-        let desk = std::mem::take(self.desk);
-        let ScaleDesk {
-            mut rows,
-            mut strip,
-            exact,
-        } = desk;
-        rows.clear();
+        let mut desk = std::mem::take(self.desk);
+        desk.across.set(self.frame.width, width);
+        desk.down.set(self.frame.height, height);
+        let (rows, strip) = (&mut desk.rows, &mut desk.strip);
         rows.resize(height.next_multiple_of(8) * stride, 0.0);
         for (y, target) in rows.chunks_exact_mut(stride).take(height).enumerate() {
-            let (first, weights) = covered(y, scale.1, self.frame.height);
-            for (k, weight) in weights.enumerate() {
-                let row = self.row(first + k);
-                target
-                    .iter_mut()
-                    .zip(row)
-                    .for_each(|(target, &v)| *target += weight * f32::from(v));
+            let (first, weights) = desk.down.of(y);
+            // all rows of the picture that make a part of this one are read together
+            for (x, target) in target.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+                let mut sum = l.splat(0.0);
+                for (k, &weight) in weights.iter().enumerate() {
+                    let at = (self.frame.y + first + k) * self.picture.stride + self.frame.x + 8 * x;
+                    // the row ends sooner than the last eight: what is behind it has no meaning and is never used
+                    let v = self.picture.pixels.get(at..at + 8).and_then(|v| v.as_array());
+                    sum = l.add(sum, l.mul(l.splat(weight), l.widen(v.unwrap_or(&[0; 8]))));
+                }
+                l.store(sum, target);
             }
         }
         // every weight, product and sum is off by at most 2⁻²⁴ of 255: a weight and a product in each direction, and the sums
@@ -183,7 +176,6 @@ impl Scale<'_> {
         let (white, one) = (l.splat(255.0), l.splat(1.0));
         strip.resize(stride, [0.0; 8]);
         let mut ink = vec![0.0; width * height];
-        let weights: Vec<_> = (0..width).map(|x| covered(x, scale.0, self.frame.width)).collect();
         for (band, rows) in rows.chunks_exact(8 * stride).enumerate() {
             for x in (0..stride).step_by(8) {
                 let at = |i: usize| l.load(rows[i * stride + x..][..8].try_into().expect("eight values"));
@@ -195,9 +187,9 @@ impl Scale<'_> {
             for x in (0..width).step_by(8) {
                 let mut block = [one; 8];
                 for (x, value) in (x..width).zip(&mut block) {
-                    let (first, weights) = &weights[x];
+                    let (first, weights) = desk.across.of(x);
                     let mut sum = l.splat(0.0);
-                    for (column, weight) in strip[*first..].iter().zip(weights.clone()) {
+                    for (column, &weight) in strip[first..].iter().zip(weights) {
                         sum = l.add(sum, l.mul(l.splat(weight), l.load(column)));
                     }
                     let mut whole = l.round(sum);
@@ -226,7 +218,7 @@ impl Scale<'_> {
                 }
             }
         }
-        *self.desk = ScaleDesk { rows, strip, exact };
+        *self.desk = desk;
         ink
     }
 
