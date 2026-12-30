@@ -23,10 +23,10 @@ use super::{Id, MarianConfig, MarianTokenizer, ModelFile};
 /// Most threads a request may ask for; more would only cost memory and the start of threads.
 pub const MOST_THREADS: usize = 64;
 
-/// Hypotheses computed side by side in one session for every [`ROWS_FOR_THREADS`] threads begun: what takes the time is
-/// reading the weights from the main memory, and every row of weights read serves all the hypotheses; when more threads
-/// compute, more of them keep the memory as busy. Each costs memory for its keys and values (48 kB per token of a big
-/// model), so their number grows only with the team (with the threads the caller asks for), at most [`MOST_ROWS`].
+/// Hypotheses computed side by side in one session for every [`ROWS_FOR_THREADS`] threads of the team begun. Every row of
+/// weights read from the main memory serves all of them: one thread has its multipliers busy with some thirty, many threads
+/// wait for the memory unless there are more. Each costs memory for its keys and values (48 kB per token of a big model),
+/// so more of them come only with more threads (as many as the caller asks for), at most [`MOST_ROWS`].
 const ROWS: usize = 32;
 
 /// Threads that share [`ROWS`] hypotheses.
@@ -53,8 +53,8 @@ fn session_rows() -> usize {
     forced.unwrap_or_else(|| (ROWS * team::threads().div_ceil(ROWS_FOR_THREADS)).min(MOST_ROWS))
 }
 
-/// Most threads used when the caller does not say: every thread reads the weights of the whole model, so the memory of the
-/// computer is what limits more of them, and each needs its own working arrays.
+/// Most threads used when the caller does not say: more of them mostly wait for the main memory, and with them would come
+/// more hypotheses side by side, which cost memory.
 pub const MAX_THREADS: usize = 8;
 
 /// One sentence translated by the bare model: text, the ids the model saw and gave, and the score of the search.
