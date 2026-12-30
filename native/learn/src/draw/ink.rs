@@ -475,7 +475,7 @@ fn trace<L: Lanes, const CONTROLS: usize, const CORNERS: usize>(
     (ink.points, ink.edges) = (points, edges);
 }
 
-/// A canvas of paper with ink somewhere on it. Only the part with ink is stored, with paper around it: eight columns on each
+/// A canvas of paper with ink somewhere on it. Only the part with ink is stored, with paper around it: sixteen columns on each
 /// side and four rows above and below. Places are given as on the whole canvas.
 #[derive(Default)]
 pub struct Sheet {
@@ -546,11 +546,11 @@ impl Job for Set<'_> {
         let last = ink.touched.iter().rposition(used).unwrap_or(0);
         let lo = ink.touched.iter().map(|t| t.0).min().unwrap_or(0).min(width);
         // the stored part in places of the coverage: rows of the used strips, columns from `lo` to the right edge
-        let (rows, stride) = ((last - first + 1) * 8, (width - lo + 24).next_multiple_of(8));
+        let (rows, stride) = ((last - first + 1) * 8, (width - lo + 40).next_multiple_of(8));
         sheet.stride = stride;
         sheet.values.clear();
         sheet.values.resize((rows + 8) * stride, paper as f32);
-        let (start_x, start_y) = (lo as i32 - 8, first as i32 * 8 - 4);
+        let (start_x, start_y) = (lo as i32 - 16, first as i32 * 8 - 4);
 
         let (visible, plain) = (l.splat(VISIBLE), l.splat(paper as f32));
         let (base, difference) = (l.splat_d(paper), l.splat_d(color - paper));
@@ -587,7 +587,7 @@ impl Job for Set<'_> {
                     inked_rows |= l.above(plain, *value);
                 }
                 for (row, values) in l.transpose(block).into_iter().enumerate() {
-                    let at = (rows + row) * stride + start - lo + 8;
+                    let at = (rows + row) * stride + start - lo + 16;
                     l.store(
                         values,
                         (&mut sheet.values[at..at + 8]).try_into().expect("eight values"),
@@ -644,7 +644,7 @@ impl Job for Set<'_> {
             };
             for (row, &value) in trace.iter().enumerate() {
                 if value != paper as f32 && from < end {
-                    let line = ((strip - first) * 8 + 4 + row) * stride + 8;
+                    let line = ((strip - first) * 8 + 4 + row) * stride + 16;
                     sheet.values[line + from - lo..line + end - lo].fill(value);
                 }
             }

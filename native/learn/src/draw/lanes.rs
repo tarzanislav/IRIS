@@ -37,8 +37,8 @@ pub trait Lanes: Copy {
     /// Eight rows of bytes as eight columns.
     fn columns(self, rows: &Bytes8) -> [Self::F; 8];
     fn widen(self, bytes: &[u8; 8]) -> Self::F;
-    /// Eight columns of values cut down to whole numbers and kept within 0 – 255, as eight rows of bytes.
-    fn floor_rows(self, columns: [Self::F; 8]) -> Bytes8;
+    /// Eight rows of values cut down to whole numbers and kept within 0 – 255.
+    fn cut_down(self, rows: [Self::F; 8]) -> Bytes8;
     /// Rounded (halves to the even number) and kept within 0 – 255.
     fn to_bytes(self, values: [Self::F; 4]) -> [u8; 32];
 
@@ -188,8 +188,8 @@ impl Lanes for Plain {
         bytes.map(f32::from)
     }
     #[inline(always)]
-    fn floor_rows(self, columns: [[f32; 8]; 8]) -> Bytes8 {
-        std::array::from_fn(|y| std::array::from_fn(|x| columns[x][y] as u8))
+    fn cut_down(self, rows: [[f32; 8]; 8]) -> Bytes8 {
+        rows.map(|row| row.map(|v| v as u8))
     }
     #[inline(always)]
     fn to_bytes(self, values: [[f32; 8]; 4]) -> [u8; 32] {
@@ -412,20 +412,13 @@ pub mod x86 {
             unsafe { _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64(bytes.as_ptr().cast()))) }
         }
         #[inline(always)]
-        fn floor_rows(self, c: [__m256; 8]) -> Bytes8 {
+        fn cut_down(self, r: [__m256; 8]) -> Bytes8 {
             unsafe {
-                let two = |i: usize| _mm256_packs_epi32(_mm256_cvttps_epi32(c[i]), _mm256_cvttps_epi32(c[i + 1]));
-                // in each half: four bytes of column 0, of 1, of 2, of 3 → the four columns of a row side by side
-                let order =
-                    _mm256_broadcastsi128_si256(_mm_setr_epi8(0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15));
-                let left = _mm256_shuffle_epi8(_mm256_packus_epi16(two(0), two(2)), order);
-                let right = _mm256_shuffle_epi8(_mm256_packus_epi16(two(4), two(6)), order);
-                let (a, b) = (_mm256_unpacklo_epi32(left, right), _mm256_unpackhi_epi32(left, right));
-                let rows = [
-                    _mm256_permute2x128_si256::<0x20>(a, b),
-                    _mm256_permute2x128_si256::<0x31>(a, b),
-                ];
-                std::mem::transmute::<[__m256i; 2], Bytes8>(rows)
+                let two = |i: usize| _mm256_packs_epi32(_mm256_cvttps_epi32(r[i]), _mm256_cvttps_epi32(r[i + 1]));
+                // the halves of the registers are packed each for itself: four bytes of each of four rows, then the other four
+                let order = _mm256_setr_epi32(0, 4, 1, 5, 2, 6, 3, 7);
+                let four = |i: usize| _mm256_permutevar8x32_epi32(_mm256_packus_epi16(two(i), two(i + 2)), order);
+                std::mem::transmute::<[__m256i; 2], Bytes8>([four(0), four(4)])
             }
         }
         #[inline(always)]
@@ -688,20 +681,11 @@ pub mod x86 {
             }
         }
         #[inline(always)]
-        fn floor_rows(self, c: [[__m128; 2]; 8]) -> Bytes8 {
+        fn cut_down(self, r: [[__m128; 2]; 8]) -> Bytes8 {
             unsafe {
-                // the columns i … i + 3, four rows of each → the four columns of a row side by side
-                let quarter = |i: usize, j: usize| {
-                    let two = |i: usize| _mm_packs_epi32(_mm_cvttps_epi32(c[i][j]), _mm_cvttps_epi32(c[i + 1][j]));
-                    let v = _mm_packus_epi16(two(i), two(i + 2));
-                    let v = _mm_unpacklo_epi8(v, _mm_unpackhi_epi64(v, v));
-                    _mm_unpacklo_epi8(v, _mm_unpackhi_epi64(v, v))
-                };
-                let half = |j: usize| {
-                    let (left, right) = (quarter(0, j), quarter(4, j));
-                    [_mm_unpacklo_epi32(left, right), _mm_unpackhi_epi32(left, right)]
-                };
-                std::mem::transmute::<[[__m128i; 2]; 2], Bytes8>([half(0), half(1)])
+                let one = |i: usize| _mm_packs_epi32(_mm_cvttps_epi32(r[i][0]), _mm_cvttps_epi32(r[i][1]));
+                let two = |i: usize| _mm_packus_epi16(one(i), one(i + 1));
+                std::mem::transmute::<[__m128i; 4], Bytes8>([two(0), two(2), two(4), two(6)])
             }
         }
         #[inline(always)]

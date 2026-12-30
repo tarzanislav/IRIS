@@ -43,13 +43,7 @@ fn main() {
                 let line = artist.line(&text, &mut random, WIDEST, &mut desk);
                 let text: String = text.iter().collect();
                 let _ = match line {
-                    // FNV-1a of the bits of the ink
-                    Some(line) => {
-                        let sum = line.ink.iter().fold(0xCBF2_9CE4_8422_2325u64, |sum, v| {
-                            (sum ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01B3)
-                        });
-                        writeln!(record, "{i}\t{}\t{sum:016x}\t{text}", line.width)
-                    }
+                    Some(line) => writeln!(record, "{i}\t{}\t{:016x}\t{text}", line.width, line.sum()),
                     None => writeln!(record, "{i}\t-\t-\t{text}"),
                 };
             }

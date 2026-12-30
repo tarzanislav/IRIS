@@ -3,6 +3,8 @@
 //! grain and the cut to whole numbers are done in one pass over the picture, eight rows at a time, and leave bytes; blur and
 //! resampling go through a few rows of floats that stay in the cache. Nothing is written to memory in floats as a whole.
 
+use std::array::from_fn;
+
 use super::ink::Sheet;
 use super::lanes::{Bytes8, Job, Lanes};
 use super::noise::Leap;
@@ -144,6 +146,61 @@ fn turned_pixel(sheet: &Sheet, x: f64, y: f64) -> f32 {
     top + (bottom - top) * ay
 }
 
+/// Eight pixels of eight rows of a turned sheet, all of them on it; the places move on by eight steps.
+#[inline(always)]
+fn turned<L: Lanes>(l: L, sheet: &Sheet, (sx, sy): (&mut L::D, &mut L::D), (cos, sin): (L::D, L::D)) -> [L::F; 8] {
+    // the places of the eight columns, added up one after another as in C#
+    let places: [(L::D, L::D); 8] = from_fn(|_| {
+        let place = (*sx, *sy);
+        (*sx, *sy) = (l.add_d(*sx, cos), l.add_d(*sy, sin));
+        place
+    });
+    let stride = sheet.stride as i16;
+    let base = -sheet.y0 * i32::from(stride) - sheet.x0;
+    // what lies further from the ink than the stored part is paper, as its edge is
+    let limits =
+        |a: usize, before: i32, b: usize| (l.splat_d(f64::from((a as i32 - before).max(0))), l.splat_d(b as f64));
+    let clamp = |v: L::D, (low, high): (L::D, L::D)| l.clamp_d(v, low, high);
+    let rows = limits(sheet.top, 2, sheet.bottom);
+
+    // The turn is slight, so eight pixels in a row nearly always come from between the same two rows of the sheet, each from one
+    // column further than the one before it. A step is not longer than a column, so the last pixel tells it for all.
+    let (x0, y0, _) = l.cells(places[0].0, places[0].1, stride, base);
+    let across = |i: usize| l.to_f(l.sub_d(places[i].0, l.add_d(x0, l.splat_d(i as f64))));
+    let down = |i: usize| l.to_f(l.sub_d(places[i].1, y0));
+    let (zero, one) = (l.splat(0.0), l.splat(1.0));
+    let (last_across, last_down) = (across(7), down(7));
+    if l.above(zero, last_across) | l.above(zero, last_down) == 0 && l.above(one, last_down) == 0xFF {
+        let columns = limits(sheet.left, 9, sheet.right);
+        let (_, _, at) = l.cells(clamp(places[0].0, columns), clamp(places[0].1, rows), stride, base);
+        let across = l.transpose(from_fn(|i| if i < 7 { across(i) } else { last_across }));
+        let down = l.transpose(from_fn(|i| if i < 7 { down(i) } else { last_down }));
+        return from_fn(|i| {
+            let load = |at: usize| l.load(eight(&sheet.values, at));
+            let mix = |a, b, part| l.add(a, l.mul(l.sub(b, a), part));
+            let at = at[i] as usize;
+            let above = mix(load(at), load(at + 1), across[i]);
+            let below = mix(load(at + sheet.stride), load(at + sheet.stride + 1), across[i]);
+            mix(above, below, down[i])
+        });
+    }
+    let columns = limits(sheet.left, 2, sheet.right);
+    l.transpose(places.map(|(x, y)| {
+        let (fx, fy) = (clamp(x, columns), clamp(y, rows));
+        let (ix, iy, at) = l.cells(fx, fy, stride, base);
+        let (ax, ay) = (l.to_f(l.sub_d(fx, ix)), l.to_f(l.sub_d(fy, iy)));
+        let below = at.map(|at| at + i32::from(stride));
+        debug_assert!(at.iter().all(|&a| a >= 0));
+        debug_assert!(below.iter().all(|&b| (b as usize) + 1 < sheet.values.len()));
+        // SAFETY: the places are clamped to the stored part, which goes on for at least two rows and columns around the ink
+        // (`Sheet`)
+        let ((a, b), (c, d)) = unsafe { (l.pairs(&sheet.values, &at), l.pairs(&sheet.values, &below)) };
+        let top = l.add(a, l.mul(l.sub(b, a), ax));
+        let bottom = l.add(c, l.mul(l.sub(d, c), ax));
+        l.add(top, l.mul(l.sub(bottom, top), ay))
+    }))
+}
+
 impl Job for Expose<'_> {
     type Out = ();
 
@@ -178,9 +235,9 @@ impl Job for Expose<'_> {
             let last = if width == 1 { f64::INFINITY } else { (width - 1) as f64 };
             columns.clear();
             columns.extend(
-                (0..width).step_by(8).map(|x| {
-                    std::array::from_fn(|i| light.left + (light.right - light.left) * ((x + i) as f64 / last))
-                }),
+                (0..width)
+                    .step_by(8)
+                    .map(|x| from_fn(|i| light.left + (light.right - light.left) * ((x + i) as f64 / last))),
             );
         }
         let grain = grain.map(|g| {
@@ -204,7 +261,7 @@ impl Job for Expose<'_> {
         let bare = light.is_none() && next.is_none();
         for y in (0..height).step_by(8) {
             // the light of the rows
-            let vertical = l.load_d(&std::array::from_fn(|i| {
+            let vertical: [f64; 8] = from_fn(|i| {
                 light.map_or(1.0, |light| {
                     let part = if height == 1 {
                         1.0
@@ -213,9 +270,9 @@ impl Job for Expose<'_> {
                     };
                     light.top + (1.0 - light.top) * part
                 })
-            }));
+            });
             // where on the sheet the rows lie, from which column on there may be ink, and up to where
-            let starts: [(f64, f64); 8] = std::array::from_fn(|i| match &turn {
+            let starts: [(f64, f64); 8] = from_fn(|i| match &turn {
                 Some(turn) => turn.start(y + i),
                 None => (0.0, (y + i) as f64),
             });
@@ -250,47 +307,27 @@ impl Job for Expose<'_> {
                 let mut block = [plain; 8];
                 match &turn {
                     None if ink => {
-                        let rows = std::array::from_fn(|i| {
-                            let row = (y + i).clamp((sheet.top).max(1) - 1, sheet.bottom);
-                            let at = (row as i32 - sheet.y0) as usize * sheet.stride + (x as i32 - sheet.x0) as usize;
-                            l.load(eight(&sheet.values, at))
+                        block = from_fn(|i| {
+                            let row = (y + i).clamp(sheet.top.max(1) - 1, sheet.bottom);
+                            l.load(eight(&sheet.values, sheet.at(x as i32, row as i32)))
                         });
-                        block = l.transpose(rows);
                     }
                     Some(turn) if from <= inked.1 => {
-                        let (cos, sin) = (l.splat_d(turn.cos), l.splat_d(turn.sin));
+                        let steps = (l.splat_d(turn.cos), l.splat_d(turn.sin));
                         if ink && from >= inside.0 && to <= inside.1 {
-                            // the stored part has at least two rows and columns of paper around the ink
-                            let low = |v: usize| l.splat_d(v.saturating_sub(2) as f64);
-                            let (x0, x1) = (low(sheet.left), l.splat_d(sheet.right as f64));
-                            let (y0, y1) = (low(sheet.top), l.splat_d(sheet.bottom as f64));
-                            let stride = sheet.stride as i16;
-                            let base = -sheet.y0 * i32::from(stride) - sheet.x0;
-                            for value in &mut block {
-                                let (fx, fy) = (l.clamp_d(sx, x0, x1), l.clamp_d(sy, y0, y1));
-                                let (ix, iy, at) = l.cells(fx, fy, stride, base);
-                                let (ax, ay) = (l.to_f(l.sub_d(fx, ix)), l.to_f(l.sub_d(fy, iy)));
-                                let below = at.map(|at| at + i32::from(stride));
-                                debug_assert!(at.iter().all(|&a| a >= 0));
-                                debug_assert!(below.iter().all(|&b| (b as usize) + 1 < sheet.values.len()));
-                                // SAFETY: the places are clamped to the stored part, which goes on for at least two rows
-                                // and columns around the ink (`Sheet`)
-                                let ((a, b), (c, d)) =
-                                    unsafe { (l.pairs(&sheet.values, &at), l.pairs(&sheet.values, &below)) };
-                                let top = l.add(a, l.mul(l.sub(b, a), ax));
-                                let bottom = l.add(c, l.mul(l.sub(d, c), ax));
-                                *value = l.add(top, l.mul(l.sub(bottom, top), ay));
-                                (sx, sy) = (l.add_d(sx, cos), l.add_d(sy, sin));
-                            }
+                            block = turned(l, sheet, (&mut sx, &mut sy), steps);
+                        } else if ink {
+                            let columns = from_fn(|_| {
+                                let (mut xs, mut ys) = ([0.0; 8], [0.0; 8]);
+                                l.store_d(sx, &mut xs);
+                                l.store_d(sy, &mut ys);
+                                (sx, sy) = (l.add_d(sx, steps.0), l.add_d(sy, steps.1));
+                                l.load(&from_fn(|i| turned_pixel(sheet, xs[i], ys[i])))
+                            });
+                            block = l.transpose(columns);
                         } else {
-                            for value in &mut block {
-                                if ink {
-                                    let (mut xs, mut ys) = ([0.0; 8], [0.0; 8]);
-                                    l.store_d(sx, &mut xs);
-                                    l.store_d(sy, &mut ys);
-                                    *value = l.load(&std::array::from_fn(|i| turned_pixel(sheet, xs[i], ys[i])));
-                                }
-                                (sx, sy) = (l.add_d(sx, cos), l.add_d(sy, sin));
+                            for _ in 0..8 {
+                                (sx, sy) = (l.add_d(sx, steps.0), l.add_d(sy, steps.1));
                             }
                         }
                     }
@@ -301,17 +338,21 @@ impl Job for Expose<'_> {
                     continue;
                 }
                 if light.is_some() {
-                    for (value, &column) in block.iter_mut().zip(&columns[x / 8]) {
-                        *value = l.mul(*value, l.to_f(l.mul_d(l.splat_d(column), vertical)));
+                    let across = l.load_d(&columns[x / 8]);
+                    for (row, &down) in block.iter_mut().zip(&vertical) {
+                        *row = l.mul(*row, l.to_f(l.mul_d(across, l.splat_d(down))));
                     }
                 }
                 if next.is_some() {
-                    for value in &mut block {
+                    let grains = from_fn(|_| {
                         states = l.step_u(states);
-                        *value = l.add(*value, l.mul(l.quarters(states), scale));
+                        l.mul(l.quarters(states), scale)
+                    });
+                    for (row, grains) in block.iter_mut().zip(l.transpose(grains)) {
+                        *row = l.add(*row, grains);
                     }
                 }
-                picture.set_block(x, y, &l.floor_rows(block));
+                picture.set_block(x, y, &l.cut_down(block));
             }
             if let Some(next) = next {
                 states = next.eight(l, states);
@@ -465,7 +506,7 @@ fn to_bytes<L: Lanes>(l: L, values: &[f32], bytes: &mut [u8]) {
     let (values, _) = values.as_chunks::<32>();
     let (bytes, _) = bytes.as_chunks_mut::<32>();
     for (from, to) in values.iter().zip(bytes) {
-        *to = l.to_bytes(std::array::from_fn(|i| l.load(eight(from, 8 * i))));
+        *to = l.to_bytes(from_fn(|i| l.load(eight(from, 8 * i))));
     }
 }
 
@@ -504,9 +545,7 @@ fn box_rows<L: Lanes>(
     const BEFORE: usize = 4;
     let stride = band.len() / 8;
     for x in (0..width).step_by(8) {
-        let block = l.transpose(std::array::from_fn(|i| {
-            l.load(eight(band, i.min(rows - 1) * stride + x))
-        }));
+        let block = l.transpose(from_fn(|i| l.load(eight(band, i.min(rows - 1) * stride + x))));
         for (value, column) in block.into_iter().zip(&mut strip[BEFORE + x..BEFORE + x + 8]) {
             l.store(value, column);
         }
@@ -522,7 +561,7 @@ fn box_rows<L: Lanes>(
     for x in (0..width).step_by(8) {
         let enter = &strip[BEFORE + x + radius + 1..][..8];
         let leave = &strip[BEFORE + x - radius..][..8];
-        let block = std::array::from_fn(|i| {
+        let block = from_fn(|i| {
             let mean = l.mul(sum, scale);
             sum = l.add(sum, l.sub(l.load(&enter[i]), l.load(&leave[i])));
             mean
@@ -705,10 +744,7 @@ fn cosines() -> &'static [[[f32; 8]; 8]; 2] {
             let scale = if u == 0 { 0.125f64.sqrt() } else { 0.5 };
             (scale * (((2 * x + 1) * u) as f64 * std::f64::consts::PI / 16.0).cos()) as f32
         };
-        [
-            std::array::from_fn(|u| std::array::from_fn(|x| of(u, x))),
-            std::array::from_fn(|x| std::array::from_fn(|u| of(u, x))),
-        ]
+        [from_fn(|u| from_fn(|x| of(u, x))), from_fn(|x| from_fn(|u| of(u, x)))]
     });
     &COSINES
 }
@@ -784,7 +820,7 @@ impl Job for Jpeg<'_> {
                 let result = result.map(|v| l.add(v, middle));
                 let low = l.to_bytes([result[0], result[1], result[2], result[3]]);
                 let high = l.to_bytes([result[4], result[5], result[6], result[7]]);
-                let result: Bytes8 = std::array::from_fn(|i| *eight(if i < 4 { &low } else { &high }, i % 4 * 8));
+                let result: Bytes8 = from_fn(|i| *eight(if i < 4 { &low } else { &high }, i % 4 * 8));
                 if same {
                     flat[usize::from(gray)] = (result == [[result[0][0]; 8]; 8]).then_some(result[0][0]);
                 }

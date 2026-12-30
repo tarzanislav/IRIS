@@ -164,7 +164,7 @@ impl Scale<'_> {
                 for (k, &weight) in weights.iter().enumerate() {
                     let at = (self.frame.y + first + k) * self.picture.stride + self.frame.x + 8 * x;
                     // the row ends sooner than the last eight: what is behind it has no meaning and is never used
-                    let v = self.picture.pixels.get(at..at + 8).and_then(|v| v.as_array());
+                    let v = self.picture.pixels.get(at..at + 8).and_then(|v| v.try_into().ok());
                     sum = l.add(sum, l.mul(l.splat(weight), l.widen(v.unwrap_or(&[0; 8]))));
                 }
                 l.store(sum, target);

@@ -25,6 +25,9 @@ pub mod picture;
 pub mod random;
 pub mod texts;
 
+#[cfg(test)]
+mod tests;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
@@ -53,8 +56,20 @@ pub struct TrainingLine {
     pub labels: Vec<u16>,
 }
 
+impl TrainingLine {
+    /// A checksum of the ink (FNV-1a over the bits of the values), to compare lines drawn elsewhere.
+    pub fn sum(&self) -> u64 {
+        self.ink.iter().fold(0xCBF2_9CE4_8422_2325, |sum, v| {
+            (sum ^ u64::from(v.to_bits())).wrapping_mul(0x100_0000_01B3)
+        })
+    }
+}
+
 /// The widest line of the learning, in pixels of the reader.
 pub const WIDEST: usize = 1600;
+
+/// The largest picture a text is set on. A line that needs more is far wider than [`WIDEST`], or its font is damaged.
+const LARGEST: (usize, usize) = (32_000, 4_000);
 
 /// The longest text of a line.
 pub const LONGEST: usize = 70;
@@ -232,7 +247,7 @@ impl LineArtist {
     /// A line to learn from, or `None` when it does not fit: wider than `widest`, too many characters for its frames, or one that
     /// the reader does not know.
     pub fn line(&self, text: &[char], r: &mut Random, widest: usize, desk: &mut Desk) -> Option<TrainingLine> {
-        let frame = self.spoiled(text, r, desk);
+        let frame = self.spoiled(text, r, desk)?;
         let height = self.reader.height;
         let width = frame.width as f64 * height as f64 / frame.height as f64;
         let width = (width.round_ties_even() as usize).max(8);
@@ -260,14 +275,15 @@ impl LineArtist {
         })
     }
 
-    /// Draws a spoiled picture of a line into `desk.picture`; returns the part of it that is the line.
-    fn spoiled(&self, text: &[char], r: &mut Random, desk: &mut Desk) -> Frame {
+    /// Draws a spoiled picture of a line into `desk.picture`; returns the part of it that is the line, `None` when the letters are
+    /// too large for a picture.
+    fn spoiled(&self, text: &[char], r: &mut Random, desk: &mut Desk) -> Option<Frame> {
         let level = self.level;
         let case = r.pick(&self.cases);
         let size = r.between(16, 61);
         let paper = r.between(170, 256);
         let ink = r.between(0, (paper - 60).min(110) + 1);
-        self.typeset(text, case, size, paper.into(), ink.into(), desk);
+        self.typeset(text, case, size, paper.into(), ink.into(), desk)?;
         if r.chance(0.15) {
             let thicker = r.chance(0.5);
             desk.sheet.filter(level, thicker, &mut desk.spare);
@@ -321,11 +337,11 @@ impl LineArtist {
                 quality: r.between(25, 91) as u32,
             });
         }
-        cut_out(level, &desk.picture, &mut desk.dark, r)
+        Some(cut_out(level, &desk.picture, &mut desk.dark, r))
     }
 
     /// The text set in a font of a size in pixels, with a margin of the size around the ink.
-    fn typeset(&self, text: &[char], case: &Case, size: i32, paper: f64, ink: f64, desk: &mut Desk) {
+    fn typeset(&self, text: &[char], case: &Case, size: i32, paper: f64, ink: f64, desk: &mut Desk) -> Option<()> {
         let face = &case.face;
         let units = face.units_per_em();
         let scale = size as f32 / units as f32;
@@ -360,11 +376,15 @@ impl LineArtist {
         let descent = (-face.descender()).max(units / 3) as f32 * scale;
         let width = (pen + (4 * size) as f32).ceil().max(1.0) as usize;
         let height = (ascent + descent + (2 * size) as f32).ceil() as usize;
+        if width > LARGEST.0 || height > LARGEST.1 {
+            return None;
+        }
         desk.ink.start(width, height);
         for (&x, (_, letter)) in desk.positions.iter().zip(&letters) {
             let (x, y) = ((2 * size) as f32 + x, size as f32 + ascent);
             desk.ink.draw(self.level, &letter.outline, x, y, scale);
         }
         desk.ink.set(self.level, size as usize, paper, ink, &mut desk.sheet);
+        Some(())
     }
 }
