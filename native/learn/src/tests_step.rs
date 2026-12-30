@@ -303,3 +303,45 @@ fn real_step() {
         }
     }
 }
+
+/// Fixed16 in the LSTM and output layers: the same bits for any threads and on the paths of one arithmetic, and close to
+/// floats – the same loss nearly and every gradient pointing the same way.
+#[test]
+fn fixed16_pass_is_close_to_floats_and_the_same_for_any_threads() {
+    use crate::gemm::Precision;
+    let folder = golden();
+    let training = load_training(&folder.join("step-start.iris")).unwrap();
+    let lines = load_lines(&folder.join("step-lines.iris"), &training.weights.shape).unwrap();
+    let batch = Batch::new(lines);
+    let pass = |precision: Precision, path: KernelPath, threads: usize| {
+        let mut w = training.weights.clone();
+        let mut network = Network::new_in(precision, path, &w, threads);
+        let mut g = OcrWeights::new(&w.shape);
+        let loss = network.learn(&mut w, &batch, &mut g);
+        let mut all: Vec<Vec<f32>> = g.values().iter().map(|v| v.to_vec()).collect();
+        all.push(vec![loss as f32]);
+        all
+    };
+    let floats = pass(Precision::Float, KernelPath::Reference, 1);
+    let reference = pass(Precision::Fixed16, KernelPath::Reference, 1);
+    let (loss, float_loss) = (reference.last().unwrap()[0], floats.last().unwrap()[0]);
+    assert!(
+        (loss - float_loss).abs() < 1e-4 * float_loss,
+        "loss {loss} {float_loss}"
+    );
+    for (t, (fixed, float)) in reference.iter().zip(&floats).enumerate() {
+        let cosine = crate::tests::cosine(fixed, float);
+        assert!(cosine > 0.9999, "tensor {t}: cosine {cosine}");
+    }
+    for path in KernelPath::available() {
+        for threads in [1, 3] {
+            let got = pass(Precision::Fixed16, path, threads);
+            if path != KernelPath::B {
+                assert!(crate::tests::same_bits(&got, &reference), "{} × {threads}", path.name());
+            } else if threads == 3 {
+                let alone = pass(Precision::Fixed16, path, 1);
+                assert!(crate::tests::same_bits(&got, &alone), "{} × {threads}", path.name());
+            }
+        }
+    }
+}

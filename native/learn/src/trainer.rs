@@ -12,6 +12,7 @@ use iris_core::team;
 
 use crate::adamw::{self, AdamW};
 use crate::files::{OcrLearningState, Training};
+use crate::gemm::Precision;
 use crate::network::{Batch, Line, Network};
 use crate::weights::OcrWeights;
 
@@ -40,9 +41,14 @@ pub struct Trainer {
 
 impl Trainer {
     pub fn new(path: KernelPath, training: Training, threads: usize) -> Self {
+        Self::new_in(Precision::Float, path, training, threads)
+    }
+
+    /// The same with the products of the network in the given precision (the weights and the optimizer stay in floats).
+    pub fn new_in(precision: Precision, path: KernelPath, training: Training, threads: usize) -> Self {
         let Training { weights, adam, state } = training;
         Self {
-            network: Network::new(path, &weights, threads),
+            network: Network::new_in(precision, path, &weights, threads),
             gradients: OcrWeights::new(&weights.shape),
             weights,
             adam,
