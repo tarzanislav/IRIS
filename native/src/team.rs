@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 const AWAKE: Duration = Duration::from_micros(300);
 
 /// Work for the team: `task(i)` for every piece i.
-type Task<'a> = &'a (dyn Fn(usize) + Sync);
+pub type Task<'a> = &'a (dyn Fn(usize) + Sync);
 
 struct Shared {
     /// the task of the leader; valid only while `open`
@@ -42,7 +42,7 @@ thread_local! {
 }
 
 /// Runs `work` with a team of `threads` (this one included): [`run`] called inside divides its pieces among them.
-pub(crate) fn with_team<R>(threads: usize, work: impl FnOnce() -> R) -> R {
+pub fn with_team<R>(threads: usize, work: impl FnOnce() -> R) -> R {
     if threads <= 1 {
         return work();
     }
@@ -79,12 +79,12 @@ pub(crate) fn with_team<R>(threads: usize, work: impl FnOnce() -> R) -> R {
 }
 
 /// Whether this thread leads a team now.
-pub(crate) fn has_team() -> bool {
+pub fn has_team() -> bool {
     TEAM.get().is_some()
 }
 
 /// Calls `task(i)` for every i < pieces, on the threads of the team of this thread, or here when it has none.
-pub(crate) fn run(pieces: usize, task: Task) {
+pub fn run(pieces: usize, task: Task) {
     match TEAM.get() {
         Some(team) if pieces > 1 => {
             // a task that itself calls `run` computes that part alone
@@ -96,7 +96,7 @@ pub(crate) fn run(pieces: usize, task: Task) {
 }
 
 /// Calls `work(i, item)` for every item, the items divided among the threads of the team; the results in their order.
-pub(crate) fn each<T: Send, R: Send>(items: impl Iterator<Item = T>, work: impl Fn(usize, T) -> R + Sync) -> Vec<R> {
+pub fn each<T: Send, R: Send>(items: impl Iterator<Item = T>, work: impl Fn(usize, T) -> R + Sync) -> Vec<R> {
     if !has_team() {
         return items.enumerate().map(|(i, item)| work(i, item)).collect();
     }

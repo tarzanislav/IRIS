@@ -15,6 +15,7 @@
 //! - [`translator`] – all of it together, and routes through other languages,
 //! - [`provenance`] – what a translation was made with,
 //! - [`ffi`] – the C interface for other languages (`include/iris_core.h`),
+//! - [`team`] – threads that compute one thing together (also for `iris-learn`),
 //! - [`json`], [`sha256`], [`error`] – own small tools.
 
 pub mod adapter;
@@ -35,7 +36,7 @@ pub mod search;
 pub mod sentencepiece;
 pub mod sentences;
 pub mod sha256;
-mod team;
+pub mod team;
 pub mod tokenizer;
 pub mod translator;
 pub mod wishes;
