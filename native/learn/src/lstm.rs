@@ -19,7 +19,7 @@ use std::sync::{Mutex, PoisonError};
 use iris_core::kernels::{add_to, KernelPath};
 use iris_core::team;
 
-use crate::gemm::{interleave, long_part, multiply, Columns, PackA, PackB, PackedB, Rows, KC, MC, MR, NR};
+use crate::gemm::{interleave, long_part, multiply, Columns, PackA, PackB, PackedB, Precision, Rows, KC, MC, MR, NR};
 use crate::lanes::{kernel, Register, Unit};
 
 /// Lines of one run. Three fill the registers of the narrow kernels, so a run of so few costs no more than a wider one, and
@@ -86,7 +86,8 @@ impl Sequences {
     }
 }
 
-/// The weights of one direction packed for the products of the way forward and of the way back.
+/// The weights of one direction packed for the products of the way forward and of the way back, in the precision of the
+/// layer; the gradients of the weights take it too.
 #[derive(Default)]
 struct Packed {
     input: PackedB,
@@ -95,7 +96,24 @@ struct Packed {
     hidden_back: PackedB,
 }
 
-/// The layer: its memory, used again for every batch. The weights stay outside, with the optimizer.
+impl Packed {
+    fn new(precision: Precision) -> Self {
+        Self {
+            input: PackedB::empty(precision),
+            hidden: PackedB::empty(precision),
+            input_back: PackedB::empty(precision),
+            hidden_back: PackedB::empty(precision),
+        }
+    }
+
+    fn precision(&self) -> Precision {
+        self.input.precision()
+    }
+}
+
+/// The layer: its memory, used again for every batch. The weights stay outside, with the optimizer. Its products – of the
+/// input, of the state before, of the gradients – go in its [`Precision`]; the cells, the states and the sums of the
+/// biases always in floats.
 #[derive(Default)]
 pub struct LstmLayer {
     sequences: Sequences,
@@ -109,6 +127,18 @@ pub struct LstmLayer {
 impl LstmLayer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A layer whose products go in the given precision.
+    pub fn new_in(precision: Precision) -> Self {
+        Self {
+            packed: [Packed::new(precision), Packed::new(precision)],
+            ..Self::default()
+        }
+    }
+
+    pub fn precision(&self) -> Precision {
+        self.packed[0].precision()
     }
 
     /// The states h of every frame, `[frames, 2 · hidden]`, the forward direction and then the backward one, from the
@@ -430,6 +460,7 @@ impl Run {
             };
             let more = block.end < rows;
             return long_part(
+                w.precision(),
                 path,
                 &dz,
                 &read,
@@ -770,8 +801,13 @@ mod tests {
 
     /// Output, gradients of the weights and of the input.
     fn learn(path: KernelPath, case: &Case) -> Vec<Vec<f32>> {
+        learn_in(Precision::Float, path, case)
+    }
+
+    fn learn_in(precision: Precision, path: KernelPath, case: &Case) -> Vec<Vec<f32>> {
         let Case { p, x, lines, weight } = case;
-        let mut layer = LstmLayer::new();
+        let mut layer = LstmLayer::new_in(precision);
+        assert_eq!(layer.precision(), precision);
         // the second time in memory that is not empty
         layer.forward(path, p, x, lines);
         let mut g = [0, 1].map(|d| LstmParameters::new(p[d].inputs, p[d].hidden));
@@ -830,6 +866,30 @@ mod tests {
             let alone = learn(path, &case);
             for threads in [2, 3] {
                 let shared = team::with_team(threads, || learn(path, &case));
+                assert!(same_bits(&alone, &shared), "{}, {threads} threads", path.name());
+            }
+            if path != KernelPath::B {
+                assert!(same_bits(&alone, &reference), "{} and the reference", path.name());
+            }
+        }
+    }
+
+    /// In fixed16 the products give the same bits on every unit, so the layer is the same for any threads and on the paths
+    /// of one arithmetic of the cells, and close to floats: every tensor points the same way.
+    #[test]
+    fn fixed16_is_close_to_floats_and_the_same_for_any_threads() {
+        let frames: Vec<usize> = (0..29).map(|i| 150 - 5 * i).collect();
+        let case = case(70, 40, &frames);
+        let floats = learn(KernelPath::Reference, &case);
+        let reference = learn_in(Precision::Fixed16, KernelPath::Reference, &case);
+        for (t, (fixed, float)) in reference.iter().zip(&floats).enumerate() {
+            let cosine = crate::tests::cosine(fixed, float);
+            assert!(cosine > 0.99999, "tensor {t}: cosine {cosine}");
+        }
+        for path in KernelPath::available() {
+            let alone = learn_in(Precision::Fixed16, path, &case);
+            for threads in [2, 3] {
+                let shared = team::with_team(threads, || learn_in(Precision::Fixed16, path, &case));
                 assert!(same_bits(&alone, &shared), "{}, {threads} threads", path.name());
             }
             if path != KernelPath::B {

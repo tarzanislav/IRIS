@@ -476,9 +476,11 @@ fn long_product(
     });
 }
 
-/// The rows `range` of k of a long product, by this thread alone; B is packed block by block as it is needed.
+/// The rows `range` of k of a long product in the given precision, by this thread alone; B is packed block by block as it
+/// is needed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn long_part(
+    precision: Precision,
     path: KernelPath,
     a: &impl PackA,
     b: &impl PackB,
@@ -488,7 +490,7 @@ pub(crate) fn long_part(
     stride: usize,
     add: bool,
 ) {
-    long_part_on(Way::Float(Unit::wide(path)), a, b, (m, n), range, c, stride, add);
+    long_part_on(Way::new(path, precision), a, b, (m, n), range, c, stride, add);
 }
 
 #[allow(clippy::too_many_arguments)]
