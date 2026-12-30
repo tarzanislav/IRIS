@@ -56,19 +56,18 @@ impl Padded {
     }
 }
 
-/// Σ a · b, four sums side by side.
-#[inline(always)]
+/// Σ a · b, eight sums side by side.
 fn dot(a: &[f64], b: &[f64]) -> f64 {
-    let mut sums = [0.0; 4];
-    let (a, a_rest) = a.as_chunks::<4>();
-    let (b, b_rest) = b.as_chunks::<4>();
+    let mut sums = [0.0; 8];
+    let (a, a_rest) = a.as_chunks::<8>();
+    let (b, b_rest) = b.as_chunks::<8>();
     for (a, b) in a.iter().zip(b) {
-        for i in 0..4 {
+        for i in 0..8 {
             sums[i] += a[i] * b[i];
         }
     }
     let rest: f64 = a_rest.iter().zip(b_rest).map(|(a, b)| a * b).sum();
-    (sums[0] + sums[1]) + (sums[2] + sums[3]) + rest
+    sums.iter().sum::<f64>() + rest
 }
 
 impl Neighbours {
@@ -154,11 +153,13 @@ impl Neighbours {
         let dot = |a: &[f64; TAPS], w: &[f32]| a.iter().zip(w).map(|(a, &w)| a * f64::from(w)).sum::<f64>() / count;
         let filters = || weight.chunks_exact(TAPS);
         let mean: Vec<f64> = filters().map(|w| dot(&self.sum, w)).collect();
-        let variance = filters()
-            .zip(&mean)
-            .map(|(w, mean)| (dot(&self.times(w), w) - mean * mean).max(0.0));
-        let variance: Vec<f64> = variance.collect();
-        Moments::known(self.pixels, mean, variance.into_iter())
+        let variance = filters().zip(&mean);
+        let variance = variance.map(|(w, mean)| (dot(&self.times(w), w) - mean * mean).max(0.0));
+        Moments {
+            count: self.pixels,
+            variance: variance.collect(),
+            mean,
+        }
     }
 
     /// Adds the gradient of the filters to `gw`, from Σ v q of every tap and output.
@@ -403,9 +404,8 @@ pub(super) fn backward(
             let outputs = self.normal.channels();
             let windows = Windows { count, ..self.windows };
             let gradient = self.gradient.add(first * outputs);
-            self.normal.sums::<L>(map, windows, gradient, self.sums);
             // the gradient takes the place of the map
-            self.normal.spread::<L>(map, windows, gradient, None, map, windows);
+            self.normal.sums::<L>(map, windows, gradient, self.sums, Some(map));
             let pixels = count * windows.step / outputs;
             for row in 0..self.rows {
                 let (picture, v) = (picture.add(row * stride), map.add(row * STRETCH * outputs));

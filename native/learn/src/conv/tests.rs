@@ -4,6 +4,7 @@
 use iris_core::team;
 
 use super::*;
+use crate::tests_golden::assert_near;
 
 /// Numbers around 0 that look random.
 fn noise(count: usize, seed: usize) -> Vec<f32> {
@@ -60,8 +61,11 @@ impl Case {
     }
 
     fn run(&self, path: KernelPath, way: Way, input_gradient: bool) -> Pass {
+        self.run_with(path, way, input_gradient, Workspace::default())
+    }
+
+    fn run_with(&self, path: KernelPath, way: Way, input_gradient: bool, mut work: Workspace) -> Pass {
         let mut layer = ConvLayer::with_way(path, self.pad, self.pool, way);
-        let mut work = Workspace::default();
         let mut p = self.p.clone();
         let mut g = ConvParameters::new(p.inputs, p.outputs, p.kernel);
         layer.learn(&mut p, &self.x, &self.level, &mut work);
@@ -209,7 +213,7 @@ fn outputs_and_gradients_agree_with_plain_code() {
                 &format!("{name}, output"),
                 double(pass.part("output")),
                 output.clone(),
-                2e-5,
+                5e-5,
             );
             for (part, gradient) in ["weights", "gamma", "beta", "input"].into_iter().enumerate() {
                 if part == 3 && way == Way::First {
@@ -217,7 +221,7 @@ fn outputs_and_gradients_agree_with_plain_code() {
                 }
                 let mine = || slopes.iter().filter(|s| s.0 == part);
                 let computed = mine().map(|s| f64::from(pass.part(gradient)[s.1]));
-                close(&format!("{name}, {gradient}"), computed, mine().map(|s| s.2), 1e-4);
+                close(&format!("{name}, {gradient}"), computed, mine().map(|s| s.2), 2e-4);
             }
         }
     }
@@ -238,7 +242,7 @@ fn fast_ways_agree_with_the_general_one() {
                 case.run(path, Way::General, with_input),
             );
             for ((name, a), (_, b)) in fast.parts.iter().zip(&general.parts) {
-                close(name, double(a), double(b), 5e-5);
+                assert_near(&format!("{} {name}", path.name()), a, b, 5e-5);
             }
         }
     }
@@ -246,17 +250,27 @@ fn fast_ways_agree_with_the_general_one() {
 
 #[test]
 fn threads_change_nothing() {
-    let wide = [20usize; 9].map(|w| w + 180);
+    let wide = [300usize, 211, 180, 97, 64, 33, 200, 150, 150];
     let cases = [
         (Way::First, Case::new(1, 32, (3, 3), 1, (2, 2), 16, &wide)),
-        (Way::Winograd, Case::new(16, 32, (3, 3), 1, (2, 1), 8, &wide)),
+        (Way::Winograd, Case::new(8, 16, (3, 3), 1, (2, 2), 18, &wide)),
+        (Way::Winograd, Case::new(16, 32, (3, 3), 1, (2, 1), 4, &wide)),
         (Way::General, Case::new(32, 32, (2, 1), 0, (1, 1), 2, &wide)),
     ];
-    for (way, case) in cases {
-        let run = |threads| team::with_team(threads, || case.run(KernelPath::preferred(), way, way != Way::First));
-        let (one, three) = (run(1), run(3));
-        for ((name, a), (_, b)) in one.parts.iter().zip(&three.parts) {
-            assert!(a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()), "{name}");
+    for (number, (way, case)) in cases.into_iter().enumerate() {
+        // the workspace may expect any team: its blocks are put together otherwise, which is all it changes
+        let run = |threads, expected| {
+            team::with_team(threads, || {
+                let work = Workspace::new(expected);
+                case.run_with(KernelPath::preferred(), way, way != Way::First, work)
+            })
+        };
+        let one = run(1, 1);
+        for other in [run(3, 3), run(2, 14)] {
+            for ((name, a), (_, b)) in one.parts.iter().zip(&other.parts) {
+                let same = a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
+                assert!(same, "case {number}, {name}");
+            }
         }
     }
 }

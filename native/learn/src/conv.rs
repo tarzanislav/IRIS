@@ -186,7 +186,7 @@ impl ConvLayer {
             Some(neighbours) => neighbours.moments(&p.weight),
             None => {
                 let gathered = self.convolve(p, x, true, work);
-                gathered.unwrap_or_else(|| norm::moments(self.path, &self.z, p.outputs))
+                gathered.unwrap_or_else(|| norm::Moments::of(self.path, &self.z, &p.mean))
             }
         };
         self.normal.learn(p, &moments);

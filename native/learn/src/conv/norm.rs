@@ -4,6 +4,8 @@
 //! works them and the winners of the pooling out of the convolution again – the same operations on the same values give the
 //! same bits – a few pixels at a time, straight for whoever needs the gradient next.
 
+use std::ops::Range;
+
 use super::lanes::{dispatch, Kernel, Lanes};
 use super::{share, ConvParameters, KernelPath, Level, Shared, EPSILON, MOMENTUM};
 
@@ -24,147 +26,58 @@ macro_rules! each_vector {
 }
 pub(super) use each_vector;
 
-/// Pixels of a map with `channels` values each: `columns` side by side, `rows` with their starts `stride` values apart.
-#[derive(Clone, Copy)]
-pub(super) struct Block {
-    pub at: *const f32,
-    pub rows: usize,
-    pub columns: usize,
-    pub stride: usize,
-    pub channels: usize,
-}
-
-impl Block {
-    #[inline(always)]
-    fn pixel(&self, row: usize, column: usize) -> *const f32 {
-        self.at.wrapping_add(row * self.stride + column * self.channels)
-    }
-}
-
-/// Count, mean and Σ (z − mean)² of every channel over some pixels.
+/// Mean and variance (Σ (z − mean)² / count) of every channel over all pixels of a map.
 pub(super) struct Moments {
-    count: f64,
-    mean: Vec<f64>,
-    squares: Vec<f64>,
+    pub count: usize,
+    pub mean: Vec<f64>,
+    pub variance: Vec<f64>,
 }
 
 impl Moments {
-    pub fn new(channels: usize) -> Self {
-        Self {
-            count: 0.0,
-            mean: vec![0.0; channels],
-            squares: vec![0.0; channels],
-        }
-    }
-
-    /// Of a map whose means and variances are known already.
-    pub fn known(count: usize, mean: Vec<f64>, variance: impl Iterator<Item = f64>) -> Self {
-        let count = count as f64;
+    /// From Σ (z − center) and, after them, Σ (z − center)² of every channel. Any center near the mean will do – it only
+    /// keeps the sums small, so that they can be gathered in float a few pixels at a time; the running mean is one.
+    pub fn around(center: &[f32], sums: &[f64], count: usize) -> Self {
+        let (offsets, squares) = sums.split_at(center.len());
+        let n = count.max(1) as f64;
+        let mean = center.iter().zip(offsets).map(|(&c, o)| f64::from(c) + o / n);
+        let variance = squares.iter().zip(offsets).map(|(s, o)| ((s - o * o / n) / n).max(0.0));
         Self {
             count,
-            mean,
-            squares: variance.map(|v| v * count).collect(),
+            mean: mean.collect(),
+            variance: variance.collect(),
         }
     }
 
-    /// Adds the sums of a run of pixels (Chan's formula: the squares around the common mean).
-    pub fn add(&mut self, run: &[f32], pixels: usize) {
-        if pixels == 0 {
-            return;
-        }
-        let (channels, n) = (self.mean.len(), pixels as f64);
-        let (center, sums) = run.split_at(channels);
-        let (offset, square) = sums.split_at(channels);
-        let total = self.count + n;
-        for (c, (mean, squares)) in self.mean.iter_mut().zip(&mut self.squares).enumerate() {
-            let shift = f64::from(offset[c]);
-            let delta = f64::from(center[c]) + shift / n - *mean;
-            let own = (f64::from(square[c]) - shift * shift / n).max(0.0);
-            *mean += delta * n / total;
-            *squares += own + delta * delta * self.count * n / total;
-        }
-        self.count = total;
-    }
-}
-
-/// Values a run needs: the center of every channel, then Σ (z − center), then Σ (z − center)².
-pub(super) const RUN_VALUES: usize = 3;
-
-/// Adds a block to a run of pixels. The first block sets the center: near the mean, so that the sums can be in float.
-///
-/// # Safety
-/// The block is readable, `run` has [`RUN_VALUES`] · channels values, the processor has the instructions of `L`.
-#[inline(always)]
-pub(super) unsafe fn add_to_run<L: Lanes>(run: *mut f32, block: Block, first: bool) {
-    let channels = block.channels;
-    let (offsets, squares) = (run.add(channels), run.add(2 * channels));
-    if first {
-        let share = L::splat(1.0 / (block.rows * block.columns) as f32);
-        each_vector!(L, channels, |k, n| {
-            let mut sum = L::zero();
-            for r in 0..block.rows {
-                for c in 0..block.columns {
-                    sum = L::add(sum, L::load_first(block.pixel(r, c).add(k), n));
+    /// Of a whole map (for a convolution that does not gather the sums itself).
+    pub fn of(path: KernelPath, z: &[f32], center: &[f32]) -> Self {
+        /// Pixels summed in float.
+        const RUN: usize = 256;
+        struct Run<'a>(&'a [f32], &'a [f32], &'a mut [f32]);
+        impl Kernel for Run<'_> {
+            #[inline(always)]
+            unsafe fn run<L: Lanes>(self) {
+                let Self(z, center, sums) = self;
+                let channels = center.len();
+                let (center, offsets) = (center.as_ptr(), sums.as_mut_ptr());
+                let squares = offsets.add(channels);
+                for pixel in z.chunks_exact(channels) {
+                    each_vector!(L, channels, |k, n| {
+                        let d = L::sub(L::load_first(pixel.as_ptr().add(k), n), L::load_first(center.add(k), n));
+                        let offset = L::add(L::load_first(offsets.add(k), n), d);
+                        let square = L::mul_add(d, d, L::load_first(squares.add(k), n));
+                        L::store_first(offsets.add(k), offset, n);
+                        L::store_first(squares.add(k), square, n);
+                    });
                 }
             }
-            L::store_first(run.add(k), L::mul(sum, share), n);
-            L::store_first(offsets.add(k), L::zero(), n);
-            L::store_first(squares.add(k), L::zero(), n);
+        }
+        let channels = center.len();
+        let runs: Vec<&[f32]> = z.chunks(RUN * channels).collect();
+        let sums = sum_of_parts(runs.len(), 2 * channels, z.len(), |i, sums| {
+            dispatch(path, Run(runs[i], center, sums));
         });
+        Self::around(center, &sums, z.len() / channels)
     }
-    each_vector!(L, channels, |k, n| {
-        let center = L::load_first(run.add(k), n);
-        let mut offset = L::load_first(offsets.add(k), n);
-        let mut square = L::load_first(squares.add(k), n);
-        for r in 0..block.rows {
-            for c in 0..block.columns {
-                let d = L::sub(L::load_first(block.pixel(r, c).add(k), n), center);
-                offset = L::add(offset, d);
-                square = L::mul_add(d, d, square);
-            }
-        }
-        L::store_first(offsets.add(k), offset, n);
-        L::store_first(squares.add(k), square, n);
-    });
-}
-
-/// Pixels of a run and of the blocks it is read in.
-const RUN: usize = 256;
-const STRETCH: usize = 16;
-
-/// The moments of a whole map (for a convolution that does not gather them itself).
-pub(super) fn moments(path: KernelPath, z: &[f32], channels: usize) -> Moments {
-    struct Run<'a>(&'a [f32], &'a mut [f32]);
-    impl Kernel for Run<'_> {
-        #[inline(always)]
-        unsafe fn run<L: Lanes>(self) {
-            let channels = self.1.len() / RUN_VALUES;
-            for (i, stretch) in self.0.chunks(STRETCH * channels).enumerate() {
-                let block = Block {
-                    at: stretch.as_ptr(),
-                    rows: 1,
-                    columns: stretch.len() / channels,
-                    stride: 0,
-                    channels,
-                };
-                add_to_run::<L>(self.1.as_mut_ptr(), block, i == 0);
-            }
-        }
-    }
-    let size = RUN_VALUES * channels;
-    let pieces: Vec<&[f32]> = z.chunks(RUN * channels).collect();
-    let mut runs = vec![0.0; pieces.len() * size];
-    let places = Shared::new(&mut runs);
-    share(pieces.len(), z.len(), |i| {
-        // SAFETY: every run has a place of its own
-        let run = unsafe { places.part(i * size..(i + 1) * size) };
-        dispatch(path, Run(pieces[i], run));
-    });
-    let mut moments = Moments::new(channels);
-    for (piece, run) in pieces.iter().zip(runs.chunks_exact(size)) {
-        moments.add(run, piece.len() / channels);
-    }
-    moments
 }
 
 /// The windows of the pooling in one row of windows: where the values of a window are from its first one, how far the
@@ -226,18 +139,19 @@ pub(super) struct Slopes {
 impl Normal {
     /// By the statistics of the batch, which also move the running ones (momentum 0.1, the variance unbiased, as PyTorch).
     pub fn learn(&mut self, p: &mut ConvParameters, moments: &Moments) {
-        let count = moments.count.max(1.0);
-        let momentum = f64::from(MOMENTUM);
-        let variance: Vec<f64> = moments.squares.iter().map(|s| s / count).collect();
+        let count = moments.count.max(1) as f64;
+        let unbiased = count / (count - 1.0).max(1.0);
+        let moved = |running: f32, now: f64| {
+            (f64::from(1.0 - MOMENTUM) * f64::from(running) + f64::from(MOMENTUM) * now) as f32
+        };
         for (running, mean) in p.mean.iter_mut().zip(&moments.mean) {
-            *running = (f64::from(1.0 - MOMENTUM) * f64::from(*running) + momentum * mean) as f32;
+            *running = moved(*running, *mean);
         }
-        for (running, variance) in p.variance.iter_mut().zip(&variance) {
-            let unbiased = variance * count / (count - 1.0).max(1.0);
-            *running = (f64::from(1.0 - MOMENTUM) * f64::from(*running) + momentum * unbiased) as f32;
+        for (running, variance) in p.variance.iter_mut().zip(&moments.variance) {
+            *running = moved(*running, variance * unbiased);
         }
         self.mean = moments.mean.iter().map(|&m| m as f32).collect();
-        self.set(p, variance.into_iter());
+        self.set(p, moments.variance.iter().copied());
     }
 
     /// By the running statistics, as in use.
@@ -287,14 +201,23 @@ impl Normal {
     }
 
     /// Adds Σ v and Σ v (z − mean) of a row of windows to `sums` and to the channels after them; v is the gradient of the
-    /// output where it is above zero, and belongs to the winner of the window – the first of its largest values.
+    /// output where it is above zero, and belongs to the winner of the window – the first of its largest values. It is
+    /// written to `through` at the places of z when asked for, zeros for the others.
     ///
     /// # Safety
-    /// As [`Normal::activate`]; `gradient` has a pixel per window, `sums` two values per channel.
+    /// As [`Normal::activate`]; `gradient` has a pixel per window, `sums` two values per channel; `through` is writable
+    /// where `z` is readable, and may be the same.
     #[inline(always)]
-    pub unsafe fn sums<L: Lanes>(&self, z: *const f32, windows: Windows, gradient: *const f32, sums: *mut f32) {
+    pub unsafe fn sums<L: Lanes>(
+        &self,
+        z: *const f32,
+        windows: Windows,
+        gradient: *const f32,
+        sums: *mut f32,
+        through: Option<*mut f32>,
+    ) {
         for_taps!(windows.taps, |taps| self
-            .sums_taps::<L>(z, windows, taps, gradient, sums));
+            .sums_taps::<L>(z, windows, taps, gradient, sums, through));
     }
 
     #[inline(always)]
@@ -305,24 +228,30 @@ impl Normal {
         taps: &[usize],
         gradient: *const f32,
         sums: *mut f32,
+        through: Option<*mut f32>,
     ) {
         let channels = self.channels();
         let (mean, products) = (self.mean.as_ptr(), sums.add(channels));
         for w in 0..windows.count {
-            let (z, gradient) = (z.add(w * windows.step), gradient.add(w * channels));
+            let first = w * windows.step;
+            let (z, gradient) = (z.add(first), gradient.add(w * channels));
             each_vector!(L, channels, |k, n| {
                 let best = self.best::<L>(z, taps, k, n);
                 let v = L::and(L::load_first(gradient.add(k), n), L::above(best, L::zero()));
-                let mut winner = L::load_first(z.add(taps[0] + k), n);
-                if taps.len() > 1 {
-                    // from the last tap to the first, so that the first of equal ones stays
-                    winner = L::zero();
-                    let mut taken = L::zero();
-                    for &tap in taps {
-                        let z = L::load_first(z.add(tap + k), n);
-                        let mine = L::without(self.wins::<L>(z, best, k, n), taken);
-                        taken = L::or(taken, mine);
-                        winner = L::or(winner, L::and(z, mine));
+                let (mut winner, mut taken) = (L::zero(), L::zero());
+                for &tap in taps {
+                    let z = L::load_first(z.add(tap + k), n);
+                    let mut mine = v;
+                    if taps.len() > 1 {
+                        let wins = L::without(self.wins::<L>(z, best, k, n), taken);
+                        taken = L::or(taken, wins);
+                        winner = L::or(winner, L::and(z, wins));
+                        mine = L::and(v, wins);
+                    } else {
+                        winner = z;
+                    }
+                    if let Some(through) = through {
+                        L::store_first(through.add(first + tap + k), mine, n);
                     }
                 }
                 let centered = L::sub(winner, L::load_first(mean.add(k), n));
@@ -334,23 +263,25 @@ impl Normal {
         }
     }
 
-    /// Writes v (see [`Normal::sums`]) of every value of a row of windows, or, with slopes, the gradient of the convolution.
-    /// `target` has rows and windows of its own.
+    /// Writes some channels of the gradient of the convolution at a row of windows. `target` has rows and windows of its
+    /// own, and only these channels.
     ///
     /// # Safety
-    /// As [`Normal::sums`]; `target` is writable at its windows and overlaps the maps only when it is `z` itself.
+    /// As [`Normal::sums`]; `target` is writable at its windows and does not overlap the maps.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn spread<L: Lanes>(
         &self,
         z: *const f32,
         windows: Windows,
         gradient: *const f32,
-        slopes: Option<&Slopes>,
+        slopes: &Slopes,
+        part: Range<usize>,
         target: *mut f32,
         places: Windows,
     ) {
         for_taps!(windows.taps, |taps| self
-            .spread_taps::<L>(z, windows, taps, gradient, slopes, target, places));
+            .spread_taps::<L>(z, windows, taps, gradient, slopes, part, target, places));
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -361,7 +292,8 @@ impl Normal {
         windows: Windows,
         taps: &[usize],
         gradient: *const f32,
-        slopes: Option<&Slopes>,
+        slopes: &Slopes,
+        part: Range<usize>,
         target: *mut f32,
         places: Windows,
     ) {
@@ -369,9 +301,13 @@ impl Normal {
         for w in 0..windows.count {
             let (z, gradient) = (z.add(w * windows.step), gradient.add(w * channels));
             let target = target.add(w * places.step);
-            each_vector!(L, channels, |k, n| {
+            each_vector!(L, part.len(), |j, n| {
+                let k = part.start + j;
                 let best = self.best::<L>(z, taps, k, n);
                 let v = L::and(L::load_first(gradient.add(k), n), L::above(best, L::zero()));
+                let scale = L::load_first(slopes.scale.as_ptr().add(k), n);
+                let base = L::load_first(slopes.base.as_ptr().add(k), n);
+                let slope = L::load_first(slopes.slope.as_ptr().add(k), n);
                 let mut taken = L::zero();
                 for (t, &tap) in taps.iter().enumerate() {
                     let z = L::load_first(z.add(tap + k), n);
@@ -381,13 +317,8 @@ impl Normal {
                         taken = L::or(taken, wins);
                         mine = L::and(v, wins);
                     }
-                    if let Some(s) = slopes {
-                        let through = L::load_first(s.scale.as_ptr().add(k), n);
-                        let base = L::load_first(s.base.as_ptr().add(k), n);
-                        let slope = L::load_first(s.slope.as_ptr().add(k), n);
-                        mine = L::mul_add(slope, z, L::mul_add(through, mine, base));
-                    }
-                    L::store_first(target.add(*places.taps.get_unchecked(t) + k), mine, n);
+                    let dz = L::mul_add(slope, z, L::mul_add(scale, mine, base));
+                    L::store_first(target.add(*places.taps.get_unchecked(t) + j), dz, n);
                 }
             });
         }
@@ -465,7 +396,7 @@ impl Back<'_> {
                 };
                 let z = back.z[back.conv.pixel(line, y * back.pool.0, 0) * channels..].as_ptr();
                 let gradient = back.gradient[back.out.pixel(line, y, 0) * channels..].as_ptr();
-                back.normal.sums::<L>(z, windows, gradient, sums.as_mut_ptr());
+                back.normal.sums::<L>(z, windows, gradient, sums.as_mut_ptr(), None);
             }
         }
         let size = 2 * self.normal.channels();
@@ -475,35 +406,46 @@ impl Back<'_> {
         })
     }
 
-    /// Writes the gradient of the convolution at `rows` × `columns` pixels from (y, x) of a line, which starts at the
-    /// corner of a window, into `target` with rows `stride` values apart.
+    /// Writes the channels `part` of the gradient of the convolution at `rows` × `columns` pixels from (y, x) of a line, the
+    /// corner of a window, into `target`. There pixels and rows are the two given
+    /// steps apart.
     ///
     /// # Safety
     /// The pixels are inside the line, `target` has room for them, the processor has the instructions of `L`.
     #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
     pub unsafe fn block<L: Lanes>(
         &self,
         slopes: &Slopes,
         (line, y, x): (usize, usize, usize),
         (rows, columns): (usize, usize),
+        part: Range<usize>,
         target: *mut f32,
-        stride: usize,
+        (apart, stride): (usize, usize),
     ) {
         let channels = self.normal.channels();
         let (high, wide) = self.pool;
         let width = self.conv.widths()[line] * channels;
-        let count = (self.out.widths()[line] - (x / wide).min(self.out.widths()[line])).min(columns / wide);
+        let count = self.out.widths()[line].saturating_sub(x / wide).min(columns / wide);
         // up to 16 taps without asking for memory: this is called for every tile
         let mut from = [0; 16];
         let mut to = [0; 16];
         let size = high * wide;
-        assert!(size <= from.len() && y % high == 0 && x % wide == 0);
+        assert!(size <= from.len() && y.is_multiple_of(high) && x.is_multiple_of(wide));
         for tap in 0..size {
             let (dy, dx) = (tap / wide, tap % wide);
-            (from[tap], to[tap]) = (dy * width + dx * channels, dy * stride + dx * channels);
+            (from[tap], to[tap]) = (dy * width + dx * channels, dy * stride + dx * apart);
         }
-        let step = wide * channels;
-        let windows = |taps| Windows { taps, step, count };
+        let windows = Windows {
+            taps: &from[..size],
+            step: wide * channels,
+            count,
+        };
+        let places = Windows {
+            taps: &to[..size],
+            step: wide * apart,
+            count,
+        };
         let mut r = 0;
         while r < rows {
             let z = self.z.as_ptr().add(self.conv.pixel(line, y + r, x) * channels);
@@ -511,23 +453,18 @@ impl Back<'_> {
             if (y + r) / high < self.out.height() {
                 let gradient = self.out.pixel(line, (y + r) / high, 0) + x / wide;
                 let gradient = self.gradient.as_ptr().wrapping_add(gradient * channels);
-                self.normal.spread::<L>(
-                    z,
-                    windows(&from[..size]),
-                    gradient,
-                    Some(slopes),
-                    target,
-                    windows(&to[..size]),
-                );
+                self.normal
+                    .spread::<L>(z, windows, gradient, slopes, part.clone(), target, places);
                 // the columns at the right that the pooling leaves over
+                let rest = columns - count * wide;
                 for row in 0..high {
-                    let first = count * step;
-                    let rest = columns - count * wide;
-                    slopes.rest::<L>(z.add(row * width + first), rest, target.add(row * stride + first));
+                    let (z, target) = (z.add(row * width), target.add(row * stride));
+                    let (z, target) = (z.add(count * windows.step), target.add(count * places.step));
+                    slopes.rest::<L>(z, rest, part.clone(), target, apart);
                 }
                 r += high;
             } else {
-                slopes.rest::<L>(z, columns, target);
+                slopes.rest::<L>(z, columns, part.clone(), target, apart);
                 r += 1;
             }
         }
@@ -540,9 +477,9 @@ impl Back<'_> {
             #[inline(always)]
             unsafe fn run<L: Lanes>(self) {
                 let Row(back, slopes, line, y, rows, target) = self;
-                let width = back.conv.widths()[line];
-                let stride = width * back.normal.channels();
-                back.block::<L>(slopes, (line, y, 0), (rows, width), target, stride);
+                let (width, channels) = (back.conv.widths()[line], back.normal.channels());
+                let steps = (channels, width * channels);
+                back.block::<L>(slopes, (line, y, 0), (rows, width), 0..channels, target, steps);
             }
         }
         let channels = self.normal.channels();
@@ -563,14 +500,16 @@ impl Back<'_> {
 impl Slopes {
     /// The gradient of the convolution at pixels to which none comes from above; the normalization still has some for them.
     #[inline(always)]
-    unsafe fn rest<L: Lanes>(&self, z: *const f32, pixels: usize, target: *mut f32) {
+    unsafe fn rest<L: Lanes>(&self, z: *const f32, pixels: usize, part: Range<usize>, target: *mut f32, apart: usize) {
         let channels = self.base.len();
         for pixel in 0..pixels {
-            let (z, target) = (z.add(pixel * channels), target.add(pixel * channels));
-            each_vector!(L, channels, |k, n| {
+            let (z, target) = (z.add(pixel * channels), target.add(pixel * apart));
+            each_vector!(L, part.len(), |j, n| {
+                let k = part.start + j;
                 let base = L::load_first(self.base.as_ptr().add(k), n);
                 let slope = L::load_first(self.slope.as_ptr().add(k), n);
-                L::store_first(target.add(k), L::mul_add(slope, L::load_first(z.add(k), n), base), n);
+                let dz = L::mul_add(slope, L::load_first(z.add(k), n), base);
+                L::store_first(target.add(j), dz, n);
             });
         }
     }

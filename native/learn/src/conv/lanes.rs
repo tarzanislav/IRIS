@@ -3,7 +3,7 @@
 //! an old processor with 16 small registers does not have to juggle two of them for every value.
 //!
 //! Kernels work value by value, and so the paths with fused multiplication (AVX2, NEON and the reference) agree to the
-//! bit, whatever the number of their lanes.
+//! bit whatever the number of their lanes, and so do those without it (AVX, SSE2 and plain Rust).
 
 use iris_core::kernels::KernelPath;
 
@@ -91,6 +91,12 @@ pub(crate) fn dispatch(path: KernelPath, kernel: impl Kernel) {
         // SAFETY: every ARM64 processor has NEON
         KernelPath::Neon => unsafe { kernel.run::<Neon>() },
         #[cfg(target_arch = "x86_64")]
+        // only where nothing newer is, so that a newer processor on which this path is forced shows what an old one does
+        KernelPath::B if KernelPath::vector_a().is_none() && is_x86_feature_detected!("avx") => {
+            // SAFETY: checked just above
+            unsafe { with_avx(kernel) }
+        }
+        #[cfg(target_arch = "x86_64")]
         // SAFETY: every x86-64 processor has SSE2
         KernelPath::B => unsafe { kernel.run::<Sse2>() },
         // SAFETY: plain Rust needs no instructions
@@ -107,6 +113,12 @@ unsafe fn with_avx2(kernel: impl Kernel) {
     kernel.run::<Avx2>();
 }
 
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn with_avx(kernel: impl Kernel) {
+    kernel.run::<Avx>();
+}
+
 /// Writes the functions of a path whose operations are single instructions.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 macro_rules! instructions {
@@ -121,42 +133,58 @@ macro_rules! instructions {
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-/// 8 lanes with fused multiplication.
+/// Registers of 8 lanes, which AVX and AVX2 share but for the multiplication with an addition.
 #[cfg(target_arch = "x86_64")]
-#[derive(Clone, Copy)]
-pub(crate) struct Avx2;
+macro_rules! eight_lanes {
+    ($(#[$about:meta])* $name:ident, mul_add($a:ident, $b:ident, $c:ident) => $fused:expr) => {
+        $(#[$about])*
+        #[derive(Clone, Copy)]
+        pub(crate) struct $name;
+
+        impl Lanes for $name {
+            const N: usize = 8;
+            type V = __m256;
+
+            #[inline(always)]
+            unsafe fn splat(value: f32) -> __m256 {
+                _mm256_set1_ps(value)
+            }
+            #[inline(always)]
+            unsafe fn load(p: *const f32) -> __m256 {
+                _mm256_loadu_ps(p)
+            }
+            #[inline(always)]
+            unsafe fn store(p: *mut f32, v: __m256) {
+                _mm256_storeu_ps(p, v)
+            }
+            instructions! { __m256;
+                add(a, b) => _mm256_add_ps(a, b);
+                sub(a, b) => _mm256_sub_ps(a, b);
+                mul(a, b) => _mm256_mul_ps(a, b);
+                div(a, b) => _mm256_div_ps(a, b);
+                sqrt(a) => _mm256_sqrt_ps(a);
+                max(a, b) => _mm256_max_ps(a, b);
+                mul_add($a, $b, $c) => $fused;
+                above(a, b) => _mm256_cmp_ps::<_CMP_GT_OQ>(a, b);
+                equal(a, b) => _mm256_cmp_ps::<_CMP_EQ_OQ>(a, b);
+                and(a, b) => _mm256_and_ps(a, b);
+                or(a, b) => _mm256_or_ps(a, b);
+                without(a, mask) => _mm256_andnot_ps(mask, a);
+            }
+        }
+    };
+}
 
 #[cfg(target_arch = "x86_64")]
-impl Lanes for Avx2 {
-    const N: usize = 8;
-    type V = __m256;
+eight_lanes! {
+    /// 8 lanes with fused multiplication.
+    Avx2, mul_add(a, b, c) => _mm256_fmadd_ps(a, b, c)
+}
 
-    #[inline(always)]
-    unsafe fn splat(value: f32) -> __m256 {
-        _mm256_set1_ps(value)
-    }
-    #[inline(always)]
-    unsafe fn load(p: *const f32) -> __m256 {
-        _mm256_loadu_ps(p)
-    }
-    #[inline(always)]
-    unsafe fn store(p: *mut f32, v: __m256) {
-        _mm256_storeu_ps(p, v)
-    }
-    instructions! { __m256;
-        add(a, b) => _mm256_add_ps(a, b);
-        sub(a, b) => _mm256_sub_ps(a, b);
-        mul(a, b) => _mm256_mul_ps(a, b);
-        div(a, b) => _mm256_div_ps(a, b);
-        sqrt(a) => _mm256_sqrt_ps(a);
-        max(a, b) => _mm256_max_ps(a, b);
-        mul_add(a, b, c) => _mm256_fmadd_ps(a, b, c);
-        above(a, b) => _mm256_cmp_ps::<_CMP_GT_OQ>(a, b);
-        equal(a, b) => _mm256_cmp_ps::<_CMP_EQ_OQ>(a, b);
-        and(a, b) => _mm256_and_ps(a, b);
-        or(a, b) => _mm256_or_ps(a, b);
-        without(a, mask) => _mm256_andnot_ps(mask, a);
-    }
+#[cfg(target_arch = "x86_64")]
+eight_lanes! {
+    /// 8 lanes, multiplication and addition by themselves: processors of 2011 to 2013.
+    Avx, mul_add(a, b, c) => _mm256_add_ps(_mm256_mul_ps(a, b), c)
 }
 
 /// 4 lanes, multiplication and addition by themselves: what every x86-64 processor has.
@@ -334,5 +362,75 @@ impl<const FUSED: bool> Lanes for Plain<FUSED> {
     #[inline(always)]
     unsafe fn without(a: [f32; 4], mask: [f32; 4]) -> [f32; 4] {
         lanes!(i => f32::from_bits(a[i].to_bits() & !mask[i].to_bits()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every operation, on numbers that show a difference in rounding, zeros of both signs and parts of vectors.
+    struct Everything<'a>(&'a mut Vec<f32>);
+
+    impl Kernel for Everything<'_> {
+        #[inline(always)]
+        unsafe fn run<L: Lanes>(self) {
+            let numbers: Vec<f32> = (0..24).map(|i| (i as f32 * 0.7 - 8.4) / 3.0).collect();
+            let (a, b, c) = (
+                &numbers[..8],
+                &numbers[8..16],
+                [&numbers[1..5], &[0.0, -0.0, 1.5, -2.5]].concat(),
+            );
+            let mut results = [[0f32; 8]; 15];
+            for i in (0..8).step_by(L::N) {
+                let [a, b, c] = [a, b, &c[..]].map(|v| v.as_ptr().add(i));
+                let (a, b, c) = (L::load(a), L::load(b), L::load(c));
+                let values = [
+                    L::add(a, b),
+                    L::sub(a, b),
+                    L::mul(a, b),
+                    L::div(a, b),
+                    L::sqrt(L::max(a, L::zero())),
+                    L::max(a, c),
+                    L::mul_add(a, b, c),
+                    L::mul_add(a, L::splat(0.3), b),
+                    L::and(a, L::above(b, c)),
+                    L::and(a, L::equal(b, b)),
+                    L::or(L::and(a, L::above(c, b)), L::without(b, L::above(c, b))),
+                    L::without(a, L::equal(a, a)),
+                ];
+                for (row, value) in results.iter_mut().zip(values) {
+                    L::store(row.as_mut_ptr().add(i), value);
+                }
+            }
+            for (n, row) in results[12..].iter_mut().enumerate() {
+                L::store_first(row.as_mut_ptr(), L::load_first(a.as_ptr(), n + 1), n + 1);
+            }
+            self.0.extend(results.as_flattened());
+        }
+    }
+
+    fn results(run: impl FnOnce(Everything)) -> Vec<u32> {
+        let mut values = Vec::new();
+        run(Everything(&mut values));
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    #[test]
+    fn all_registers_agree_to_the_bit() {
+        // SAFETY: plain Rust needs no instructions
+        let fused = results(|e| unsafe { e.run::<Plain<true>>() });
+        // SAFETY: as above
+        let separate = results(|e| unsafe { e.run::<Plain<false>>() });
+        assert_ne!(fused, separate);
+        for path in KernelPath::available() {
+            let expected = if path == KernelPath::B { &separate } else { &fused };
+            assert_eq!(&results(|e| dispatch(path, e)), expected, "{}", path.name());
+        }
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx") {
+            // SAFETY: just asked
+            assert_eq!(results(|e| unsafe { with_avx(e) }), separate, "AVX");
+        }
     }
 }
