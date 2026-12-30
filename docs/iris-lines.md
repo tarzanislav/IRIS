@@ -63,6 +63,20 @@ mieste). Prázdny text sa vráti prázdny.
 ```
 `route` = modely, cez ktoré preklad išiel. Návratový kód 0.
 
+### Pôvod prekladov (`provenance`, od 0.6.4)
+Čím preklady vznikli – pre programy, ktoré si ich ukladajú a chcú neskôr vedieť, ktoré sú staré:
+```json
+"provenance": {"id": "5B1F…", "behaviour": 1, "iris": "0.6.4", "core": "rust 0.1.0",
+  "models": [{"pair": "ru-cs", "name": "Helsinki-NLP/opus-mt-tc-big-zle-zlw", "revision": "e14020b9…", "sha256": "701A…",
+              "beams": 4, "adapter": null, "glossary": null, "terms": null}],
+  "avoid": null, "memory": null}
+```
+- **`id` stačí porovnať:** kým je rovnaké, rovnaké vety vyjdú rovnako. Mení sa s modelom, počtom lúčov, adaptérom, slovníkom
+  mien, pojmami, `--avoid` a číslom `behaviour`. Nemení ho verzia programu, jadro (C# alebo Rust) ani počet vlákien.
+- `behaviour` sa zvýši, len keď rovnaký model s rovnakými nastaveniami môže dať iný text.
+- **Pamäť prekladov do `id` nepatrí** – rastie s každou opravou a mení len vety, ktoré v nej sú. Jej SHA-256 je v `memory`.
+- Súbory používateľa sú tu len ako SHA-256, bez ciest, názvov a obsahu; `null` = súbor sa nepoužil.
+
 ## Priebeh (stderr)
 Po každej položke jeden riadok JSON: `{"done": 1, "total": 2}`.
 

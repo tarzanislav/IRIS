@@ -854,11 +854,7 @@ static int CheckOcrTraining(string folder, Options options)
 // and the native builds in CI, read it)
 static int Version()
 {
-    var version = typeof(Iris.Numerics.VectorPath).Assembly
-        .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-        .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "?";
-    var plus = version.IndexOf('+');
-    Console.WriteLine($"iris {(plus < 0 ? version : version[..plus])}; vectors {Iris.Numerics.VectorPath.Name}; " +
+    Console.WriteLine($"iris {Provenance.IrisVersion}; vectors {Iris.Numerics.VectorPath.Name}; " +
                       $"{Environment.ProcessorCount} processors; {System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}" +
                       (RustCore.Version is { } rust ? $"; Rust core {rust}" : ""));
     return 0;

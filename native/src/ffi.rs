@@ -55,6 +55,12 @@ pub extern "C" fn iris_core_version() -> *const c_char {
     VERSION.as_ptr()
 }
 
+/// [`crate::BEHAVIOUR`].
+#[no_mangle]
+pub extern "C" fn iris_core_behaviour() -> u32 {
+    crate::BEHAVIOUR
+}
+
 /// Opens a route. On success `*handle` is set; on failure the answer has the error.
 ///
 /// # Safety

@@ -43,16 +43,22 @@ internal static class LinesCommand
             var rust = UseRust(options.Value("--core"));
             var adapters = Adapters(options.Values("--adapter"), route, store);
             var avoid = Avoided(options.Value("--avoid"));
+            string? Existing(string path) => !options.Has("--no-glossary") && File.Exists(path) ? path : null;
+            var steps = route.Select(p => new RustStep(p.ToString(), store.PathOf(p), adapters.GetValueOrDefault(p),
+                Existing(IrisPaths.Glossary(p.ToString())), Existing(IrisPaths.Terms(p.ToString())))).ToList();
+            var memory = options.Has("--no-memory") ? null : IrisPaths.Memory($"{from}-{to}");
+            // the files are read while the translation runs
+            var provenance = Task.Run(() => Provenance.Of(rust ? $"rust {RustCore.Version}" : "csharp", steps, beams, memory, options.Value("--avoid")));
             var translations = new JsonArray();
             var error = Console.Error;
             if (rust)
             {
-                foreach (var text in WithRust(lines, from, to, beams, options, store, route, adapters))
+                foreach (var text in WithRust(lines, beams, options, steps, memory))
                 {
                     translations.Add((JsonNode?)text);
                 }
 
-                return Answer(from, to, route, translations);
+                return Answer(from, to, route, translations, provenance);
             }
 
             var service = new TranslationService(
@@ -69,7 +75,7 @@ internal static class LinesCommand
                 error.WriteLine(new JsonObject { ["done"] = i + 1, ["total"] = lines.Count }.ToJsonString());
             }
 
-            return Answer(from, to, route, translations);
+            return Answer(from, to, route, translations, provenance);
         }
         catch (LinesException e)
         {
@@ -81,7 +87,7 @@ internal static class LinesCommand
         }
     }
 
-    private static int Answer(string from, string to, IReadOnlyList<LanguagePair> route, JsonArray translations)
+    private static int Answer(string from, string to, IReadOnlyList<LanguagePair> route, JsonArray translations, Task<JsonObject> provenance)
     {
         Write(new JsonObject
         {
@@ -90,6 +96,7 @@ internal static class LinesCommand
             ["to"] = to,
             ["route"] = new JsonArray([.. route.Select(p => (JsonNode?)p.ToString())]),
             ["lines"] = translations,
+            ["provenance"] = provenance.GetAwaiter().GetResult(),
         });
         return 0;
     }
@@ -104,14 +111,9 @@ internal static class LinesCommand
     };
 
     // the same files as the C# core, all lines at once in several threads; an empty line stays as it is
-    private static List<string> WithRust(List<string> lines, string from, string to, int? beams, Options options, PackStore store,
-        IReadOnlyList<LanguagePair> route, Dictionary<LanguagePair, string> adapters)
+    private static List<string> WithRust(List<string> lines, int? beams, Options options, List<RustStep> route, string? memory)
     {
-        string? Existing(string path) => !options.Has("--no-glossary") && File.Exists(path) ? path : null;
-        using var core = RustCore.Open(
-            route.Select(p => new RustStep(p.ToString(), store.PathOf(p), adapters.GetValueOrDefault(p), Existing(IrisPaths.Glossary(p.ToString())), Existing(IrisPaths.Terms(p.ToString())))),
-            options.Has("--no-memory") ? null : IrisPaths.Memory($"{from}-{to}"),
-            options.Value("--avoid"));
+        using var core = RustCore.Open(route, memory, options.Value("--avoid"));
         var full = Enumerable.Range(0, lines.Count).Where(i => lines[i].Trim().Length > 0).ToList();
         void Report(int done) => Console.Error.WriteLine(new JsonObject { ["done"] = done, ["total"] = lines.Count }.ToJsonString());
         var translated = core.Translate([.. full.Select(i => lines[i])], beams, options.Int("--threads", 1), (done, _) => Report(done == full.Count ? lines.Count : done));

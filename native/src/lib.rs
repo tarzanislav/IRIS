@@ -48,6 +48,10 @@ mod tests_text;
 #[cfg(test)]
 mod tests_wishes;
 
+/// Raised only when the same models and settings can give another text than before – never for speed or memory. The same
+/// number as `Provenance.Behaviour` of the C# core: programs that keep translations learn from it which ones are outdated.
+pub const BEHAVIOUR: u32 = 1;
+
 /// Id of a token (a piece of the vocabulary).
 pub type Id = u32;
 

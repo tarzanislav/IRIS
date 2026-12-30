@@ -43,6 +43,9 @@ public sealed unsafe partial class RustCore : IDisposable
         }
     }
 
+    /// <summary>The number of the behaviour of this core (see <see cref="Provenance.Behaviour"/>).</summary>
+    internal static int Behaviour => (int)CoreBehaviour();
+
     /// <summary>Loads the models of a route; memory is the file of the whole direction, avoid the list of words to avoid.</summary>
     public static RustCore Open(IEnumerable<RustStep> route, string? memory = null, string? avoid = null)
     {
@@ -221,6 +224,10 @@ public sealed unsafe partial class RustCore : IDisposable
             return true;
         }
     }
+
+    [LibraryImport(Library, EntryPoint = "iris_core_behaviour")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial uint CoreBehaviour();
 
     [LibraryImport(Library, EntryPoint = "iris_core_version")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

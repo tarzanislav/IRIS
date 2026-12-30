@@ -23,6 +23,7 @@ public static class RustCoreTests
             return;
         }
 
+        Assert.Equal(Provenance.Behaviour, RustCore.Behaviour, "both cores have the same number of behaviour");
         using var tiny = TinyModel.Create();
         var translator = Translator.Load(tiny.Path);
         using var core = RustCore.Open([new RustStep("en-sk", tiny.Path)]);

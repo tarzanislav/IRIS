@@ -32,6 +32,9 @@ typedef int (*iris_progress)(size_t done, size_t total, void *context);
 /* "0.1.0" */
 const char *iris_core_version(void);
 
+/* raised only when the same models and settings can give another text than before */
+uint32_t iris_core_behaviour(void);
+
 /* {"route":[{"pair":"ru-cs","model":"path","adapter":null,"glossary":null,"terms":null}],"memory":null,"avoid":null} */
 int iris_core_open(const uint8_t *request, size_t length, iris_route **route, iris_bytes *answer);
 

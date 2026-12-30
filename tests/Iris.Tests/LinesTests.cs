@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
+using Iris.Model;
 
 namespace Iris.Tests;
 
@@ -32,6 +33,26 @@ public static class LinesTests
             var lines = answer["lines"]!.AsArray().Select(n => n!.GetValue<string>()).ToList();
             Assert.True(lines.Count == 4 && lines[1] == "" && lines[2] == "noc zo pamäte", $"same order, empty stays empty, the owner's memory: {output}");
             Assert.True(error.Split('\n', StringSplitOptions.RemoveEmptyEntries).Last().Contains("\"done\":4", StringComparison.Ordinal), "progress on the error output");
+
+            // what the translations were made with: files only as SHA-256, never their paths
+            JsonObject Made(params string[] more)
+            {
+                var (_, text, _) = Run(["lines", "--models", folder, "--from", "ru", "--to", "sk", .. more], "[\"film\"]", home);
+                Assert.True(!text.Contains(Path.GetFileName(home), StringComparison.Ordinal) && !text.Contains(Path.GetFileName(folder), StringComparison.Ordinal), $"no paths: {text}");
+                return JsonNode.Parse(text)!["provenance"]!.AsObject();
+            }
+
+            string Id(JsonObject made) => made["id"]!.GetValue<string>();
+            var first = Made();
+            Assert.Equal(ModelFile.Sha256(tiny.Path), first["models"]![1]!["sha256"]!.GetValue<string>(), "the second model");
+            Assert.True(first["memory"] is not null && first["avoid"] is null, "the memory was there, words to avoid not");
+            Assert.Equal(Id(first), Id(Made()), "the same again");
+            Assert.Equal(Id(first), Id(Made("--no-memory")), "the memory does not change the identity");
+            Assert.True(Id(first) != Id(Made("--greedy")), "greedy is another one");
+            File.WriteAllText(Path.Combine(home, "glossary-cs-sk.tsv"), "film\tFILM\n");
+            var named = Made();
+            Assert.True(Id(first) != Id(named) && named["models"]![1]!["glossary"] is not null && named["models"]![0]!["glossary"] is null, "so is a glossary of one step");
+            Assert.Equal(Id(first), Id(Made("--no-glossary")), "a glossary that is not used does not count");
 
             (code, output, _) = Run(["lines", "--models", folder, "--from", "ru", "--to", "de"], "[\"x\"]", home);
             Assert.True(code == 1 && JsonNode.Parse(output)!["error"]!["code"]!.GetValue<string>() == "route", $"no route is a JSON error: {output}");

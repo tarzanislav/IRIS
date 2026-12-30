@@ -58,7 +58,11 @@ for core in csharp rust; do
     IRIS_HOME="$work/home" "$iris" lines --models "$work/models" --from en --to sk --core $core > "$work/$core.json" 2> "$work/$core.log" ||
     fail "iris lines --core $core: $(cat "$work/$core.json" "$work/$core.log")"
 done
-cmp "$work/csharp.json" "$work/rust.json" || fail "the cores translate differently: $(cat "$work/csharp.json" "$work/rust.json")"
+# only the name of the core may differ
+sed 's/"core":"[^"]*"/"core":""/' "$work/csharp.json" > "$work/csharp-lines.json"
+sed 's/"core":"[^"]*"/"core":""/' "$work/rust.json" > "$work/rust-lines.json"
+grep -q '"core":"rust ' "$work/rust.json" || fail "the provenance does not name the core in Rust: $(cat "$work/rust.json")"
+cmp "$work/csharp-lines.json" "$work/rust-lines.json" || fail "the cores translate differently: $(cat "$work/csharp.json" "$work/rust.json")"
 
 # the tokenizer (SentencePiece, NFKC)
 "$iris" tokenize tests/Iris.Tests/testdata/tokenizer/nfkc.model "The premiere is tonight."
