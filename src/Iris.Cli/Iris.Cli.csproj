@@ -34,7 +34,7 @@
     <DirectPInvoke Include="iris_core" />
     <NativeLibrary Include="$(IrisRustCore)" />
     <LinkerArg Include="-lgcc_s" Condition="$(RuntimeIdentifier.StartsWith('linux'))" />
-    <LinkerArg Include="ntdll.lib userenv.lib ws2_32.lib dbghelp.lib" Condition="$(RuntimeIdentifier.StartsWith('win'))" />
+    <LinkerArg Include="ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib" Condition="$(RuntimeIdentifier.StartsWith('win'))" />
   </ItemGroup>
   <ItemGroup Condition="'$(PublishAot)' != 'true'">
     <None Include="..\..\native\target\release\libiris_core.so" Condition="Exists('..\..\native\target\release\libiris_core.so')" Link="libiris_core.so" CopyToOutputDirectory="PreserveNewest" />
