@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use iris_core::kernels::KernelPath;
 use iris_core::team;
+use iris_learn::clock::thread_seconds;
 use iris_learn::draw::texts::{Reader, Sentences};
 use iris_learn::draw::{find_fonts, LineArtist};
 use iris_learn::drawn::{Drawer, Drawing};
@@ -92,20 +93,41 @@ fn batch(trainer: &Trainer, lines: &str) -> Result<Batch, String> {
     Ok(Batch::new(lines))
 }
 
-/// The best and the mean time of a step on the batch (after two steps that make the memory), and the steps measured.
-fn steps(trainer: &mut Trainer, batch: &Batch, seconds: f64) -> (f64, f64, usize) {
+/// The time of the steps on the batch (after two steps that make the memory).
+struct Timing {
+    best: f64,
+    mean: f64,
+    count: usize,
+    /// the best time of the calling thread on the processor
+    processor: f64,
+    parts: Parts,
+}
+
+fn steps(trainer: &mut Trainer, batch: &Batch, seconds: f64) -> Timing {
     for _ in 0..2 {
         trainer.step(batch, 1e-6);
     }
+    #[cfg(feature = "clock")]
+    iris_learn::clock::take();
     let (mut best, mut count) = (f64::MAX, 0);
+    let mut best_processor = f64::MAX;
+    let mut parts = Parts::default();
     let watch = Instant::now();
     while watch.elapsed().as_secs_f64() < seconds || count < 3 {
-        let start = Instant::now();
+        let (start, processor) = (Instant::now(), thread_seconds());
         trainer.step(batch, 1e-6);
         best = best.min(start.elapsed().as_secs_f64());
+        best_processor = best_processor.min(thread_seconds() - processor);
+        parts.add();
         count += 1;
     }
-    (best, watch.elapsed().as_secs_f64() / count as f64, count)
+    Timing {
+        best,
+        mean: watch.elapsed().as_secs_f64() / count as f64,
+        count,
+        processor: best_processor,
+        parts,
+    }
 }
 
 fn scale(precision: Precision, start: &str, lines: &str, most: &str, seconds: &str) -> Outcome {
@@ -119,7 +141,7 @@ fn scale(precision: Precision, start: &str, lines: &str, most: &str, seconds: &s
     );
     for threads in 1..=most {
         trainer.set_threads(threads);
-        let (best, _, _) = steps(&mut trainer, &batch, seconds);
+        let best = steps(&mut trainer, &batch, seconds).best;
         if threads == 1 {
             alone = best;
         }
@@ -137,18 +159,52 @@ fn bench(precision: Precision, start: &str, lines: &str, threads: &str, seconds:
     let mut trainer = trainer(precision, start, threads)?;
     let seconds: f64 = number(seconds, "seconds")?;
     let batch = batch(&trainer, lines)?;
-    let (best, mean, count) = steps(&mut trainer, &batch, seconds);
+    let Timing {
+        best,
+        mean,
+        count,
+        processor,
+        parts,
+    } = steps(&mut trainer, &batch, seconds);
+    parts.print(best);
     println!(
-        "Rust {} {:?} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s (krokov {count})",
+        "Rust {} {:?} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s (krokov {count}), \
+         vlákno volajúceho na procesore {:.0} ms",
         trainer.network().path().name(),
         trainer.network().precision(),
         trainer.threads(),
         best * 1e3,
         mean * 1e3,
         1.0 / best,
-        batch.len() as f64 / best
+        batch.len() as f64 / best,
+        processor * 1e3
     );
     Ok(())
+}
+
+/// The quickest time of every part over the steps (see the feature `clock`); without it nothing.
+#[derive(Default)]
+struct Parts(Vec<(&'static str, f64)>);
+
+impl Parts {
+    #[cfg(feature = "clock")]
+    fn add(&mut self) {
+        for (name, seconds, _) in iris_learn::clock::take() {
+            match self.0.iter_mut().find(|(n, _)| *n == name) {
+                Some(part) => part.1 = part.1.min(seconds),
+                None => self.0.push((name, seconds)),
+            }
+        }
+    }
+
+    #[cfg(not(feature = "clock"))]
+    fn add(&mut self) {}
+
+    fn print(&self, step: f64) {
+        for (name, seconds) in &self.0 {
+            println!("  {name:<16} {:7.1} ms {:5.1} %", seconds * 1e3, 100.0 * seconds / step);
+        }
+    }
 }
 
 fn cer(precision: Precision, start: &str, learn: &str, test: &str, steps: &str, rate: &str, threads: &str) -> Outcome {

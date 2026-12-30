@@ -31,6 +31,7 @@ use iris_core::team;
 use super::lanes::{dispatch, prefetch, Kernel, Lanes};
 use super::norm::{Back, Moments, Slopes};
 use super::{share, Buffer, ConvParameters, KernelPath, Level, Shared};
+use crate::clock::clocked;
 use crate::gemm::{multiply, multiply_long, Columns, PackedB, Rows};
 use points::*;
 
@@ -59,10 +60,9 @@ pub(super) fn fits(p: &ConvParameters, pad: usize, pool: (usize, usize)) -> bool
 #[derive(Default)]
 pub struct Workspace {
     threads: usize,
-    /// V of a chunk (on the way back dV takes its place), M, U and dU
+    /// V of a chunk (on the way back dV takes its place), M and dU
     v: Buffer,
     m: Buffer,
-    u: Buffer,
     du: Buffer,
     packed: Vec<PackedB>,
     /// the gradients of the neighbourhoods of another convolution
@@ -84,7 +84,7 @@ impl Workspace {
 
     /// Bytes of memory it holds, without the packed filters (as many again as the filters).
     pub fn bytes(&self) -> usize {
-        let buffers = [&self.v, &self.m, &self.u, &self.du, &self.gathered];
+        let buffers = [&self.v, &self.m, &self.du, &self.gathered];
         buffers.iter().map(|b| b.bytes()).sum()
     }
 }
@@ -227,7 +227,9 @@ macro_rules! with_tiles {
     }};
 }
 
-/// z = the convolution of x [pixels, inputs] with the weights; the moments of z are gathered on the way when asked for.
+/// z = the convolution of x [pixels, inputs] with the weights; the moments of z are gathered on the way when asked for. The
+/// turned filters are left in `filters` for the way back.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn convolve(
     path: KernelPath,
     p: &ConvParameters,
@@ -235,14 +237,16 @@ pub(super) fn convolve(
     level: &Level,
     z: &mut [f32],
     learning: bool,
+    filters: &mut Buffer,
     work: &mut Workspace,
 ) -> Option<Moments> {
     assert!(x.len() == level.pixels() * p.inputs && z.len() == level.pixels() * p.outputs);
     let pass = Pass { path, p, x, level };
-    with_tiles!(pass.convolve(z, learning, work))
+    with_tiles!(pass.convolve(z, learning, filters, work))
 }
 
-/// Adds the gradient of the weights to `gw`, and writes the gradient of the input into `dx` when it is given.
+/// Adds the gradient of the weights to `gw`, and writes the gradient of the input into `dx` when it is given; `filters`
+/// are those that [`convolve`] turned, with the same weights.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn backward(
     path: KernelPath,
@@ -252,13 +256,14 @@ pub(super) fn backward(
     slopes: &Slopes,
     gw: &mut [f32],
     dx: Option<&mut [f32]>,
+    filters: &mut Buffer,
     work: &mut Workspace,
 ) {
     let level = back.conv;
     assert!(x.len() == level.pixels() * p.inputs && gw.len() == p.weight.len());
     assert!(dx.as_ref().is_none_or(|dx| dx.len() == x.len()));
     let pass = Pass { path, p, x, level };
-    with_tiles!(pass.backward(back, slopes, gw, dx, work));
+    with_tiles!(pass.backward(back, slopes, gw, dx, filters, work));
 }
 
 impl Pass<'_> {
@@ -267,10 +272,14 @@ impl Pass<'_> {
         points: &Points<f32, K>,
         z: &mut [f32],
         learning: bool,
+        filters: &mut Buffer,
         work: &mut Workspace,
     ) -> Option<Moments> {
         let (inputs, outputs) = (self.p.inputs, self.p.outputs);
-        self.turn_filters::<K, N>(points, work, false);
+        clocked!("wino filters", {
+            let u = self.turn_filters::<K, N>(points, filters);
+            self.pack_filters::<N>(u, work, false);
+        });
         let z = Shared::new(z);
         let zeros = vec![0.0; inputs];
         let mut sums = vec![0f64; 2 * outputs];
@@ -281,36 +290,45 @@ impl Pass<'_> {
             let m = Turned::new(&mut work.m, N, tiles, outputs);
             let packed = &work.packed;
             let values = N * WIDE_POINTS * tiles;
-            share(groups.len(), values * inputs, |i| {
-                self.turn_group::<K, N>(points, &zeros, groups[i], v);
-            });
+            clocked!(
+                "wino input",
+                share(groups.len(), values * inputs, |i| {
+                    self.turn_group::<K, N>(points, &zeros, groups[i], v);
+                })
+            );
             let products = Products::new(N, tiles, work.threads);
-            share(products.count(), values * inputs * outputs, |i| {
-                let (point, rows) = products.piece(i);
-                // SAFETY: V is only read now, and every product writes its own part of M
-                let (v, m) = unsafe { (v.rows(point, rows.clone()), m.rows(point, rows.clone())) };
-                let v = Rows {
-                    data: v,
-                    stride: inputs,
-                };
-                multiply(self.path, &v, &packed[point], rows.len(), m, outputs, false);
-            });
+            clocked!(
+                "wino mul",
+                share(products.count(), values * inputs * outputs, |i| {
+                    let (point, rows) = products.piece(i);
+                    // SAFETY: V is only read now, and every product writes its own part of M
+                    let (v, m) = unsafe { (v.rows(point, rows.clone()), m.rows(point, rows.clone())) };
+                    let v = Rows {
+                        data: v,
+                        stride: inputs,
+                    };
+                    multiply(self.path, &v, &packed[point], rows.len(), m, outputs, false);
+                })
+            );
             parts.clear();
             parts.resize(groups.len() * 2 * outputs, 0.0);
             let places = Shared::new(&mut parts);
-            share(groups.len(), values * outputs, |i| {
-                let output = Output::<K, M, N> {
-                    points,
-                    m,
-                    level: self.level,
-                    group: groups[i],
-                    z,
-                    center: &self.p.mean,
-                    // SAFETY: every group has a place of its own
-                    sums: learning.then(|| unsafe { places.part(i * 2 * outputs..(i + 1) * 2 * outputs) }),
-                };
-                dispatch(self.path, output);
-            });
+            clocked!(
+                "wino output",
+                share(groups.len(), values * outputs, |i| {
+                    let output = Output::<K, M, N> {
+                        points,
+                        m,
+                        level: self.level,
+                        group: groups[i],
+                        z,
+                        center: &self.p.mean,
+                        // SAFETY: every group has a place of its own
+                        sums: learning.then(|| unsafe { places.part(i * 2 * outputs..(i + 1) * 2 * outputs) }),
+                    };
+                    dispatch(self.path, output);
+                })
+            );
             for part in parts.chunks_exact(2 * outputs) {
                 sums.iter_mut().zip(part).for_each(|(sum, &v)| *sum += f64::from(v));
             }
@@ -336,6 +354,7 @@ impl Pass<'_> {
         dispatch(self.path, input);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn backward<const K: usize, const M: usize, const N: usize>(
         &self,
         points: &Points<f32, K>,
@@ -343,11 +362,13 @@ impl Pass<'_> {
         slopes: &Slopes,
         gw: &mut [f32],
         dx: Option<&mut [f32]>,
+        filters: &mut Buffer,
         work: &mut Workspace,
     ) {
         let (inputs, outputs, level) = (self.p.inputs, self.p.outputs, self.level);
         if dx.is_some() {
-            self.turn_filters::<K, N>(points, work, true);
+            let u = Turned::new(filters, N, outputs, inputs);
+            clocked!("wino filters", self.pack_filters::<N>(u, work, true));
         }
         let du = Turned::new(&mut work.du, N, outputs, inputs);
         let dx = dx.map(Shared::new);
@@ -359,22 +380,25 @@ impl Pass<'_> {
             let m = Turned::new(&mut work.m, N, tiles, outputs);
             let packed = &work.packed;
             let values = N * WIDE_POINTS * tiles;
-            share(groups.len(), values * (inputs + outputs), |i| {
-                let group = groups[i];
-                if let Some(dx) = dx {
-                    // SAFETY: groups of a chunk clear pixels of their own, before anything is added to them
-                    unsafe { group.clear::<M>(level, inputs, dx) };
-                }
-                self.turn_group::<K, N>(points, &zeros, group, v);
-                let gradient = Gradient::<K, M, N> {
-                    points,
-                    back,
-                    slopes,
-                    group,
-                    m,
-                };
-                dispatch(self.path, gradient);
-            });
+            clocked!(
+                "wino back turn",
+                share(groups.len(), values * (inputs + outputs), |i| {
+                    let group = groups[i];
+                    if let Some(dx) = dx {
+                        // SAFETY: groups of a chunk clear pixels of their own, before anything is added to them
+                        unsafe { group.clear::<M>(level, inputs, dx) };
+                    }
+                    self.turn_group::<K, N>(points, &zeros, group, v);
+                    let gradient = Gradient::<K, M, N> {
+                        points,
+                        back,
+                        slopes,
+                        group,
+                        m,
+                    };
+                    dispatch(self.path, gradient);
+                })
+            );
             let add_to_filters = |point: usize| {
                 // SAFETY: every point has its own dU; V and M are only read until it is ready
                 let (v, m, du) = unsafe { (v.matrix(point), m.matrix(point), du.matrix(point)) };
@@ -405,70 +429,88 @@ impl Pass<'_> {
             };
             let all = N * WIDE_POINTS;
             let work_of_all = 2 * values * inputs * outputs;
-            if work.threads <= FEW {
-                // both products of a point at once, while its matrices are in the cache
-                share(all, work_of_all, |point| {
-                    add_to_filters(point);
-                    if dx.is_some() {
-                        to_input(point, 0..tiles);
-                    }
-                });
-            } else {
-                // many small pieces, so that nobody waits long for the last one: first all dU, then all dV
-                let products = Products::new(N, tiles, work.threads);
-                let ready: Vec<AtomicBool> = (0..all).map(|_| AtomicBool::new(false)).collect();
-                let more = if dx.is_some() { products.count() } else { 0 };
-                share(all + more, work_of_all, |i| {
-                    if i < all {
-                        let _ready = Ready(&ready[i]);
-                        return add_to_filters(i);
-                    }
-                    let (point, rows) = products.piece(i - all);
-                    // pieces are taken in order, so another thread is at this dU already, if it is not done yet
-                    while !ready[point].load(Acquire) {
-                        std::thread::yield_now();
-                    }
-                    to_input(point, rows);
-                });
-            }
+            clocked!(
+                "wino back mul",
+                if work.threads <= FEW {
+                    // both products of a point at once, while its matrices are in the cache
+                    share(all, work_of_all, |point| {
+                        add_to_filters(point);
+                        if dx.is_some() {
+                            to_input(point, 0..tiles);
+                        }
+                    });
+                } else {
+                    // many small pieces, so that nobody waits long for the last one: first all dU, then all dV
+                    let products = Products::new(N, tiles, work.threads);
+                    let ready: Vec<AtomicBool> = (0..all).map(|_| AtomicBool::new(false)).collect();
+                    let more = if dx.is_some() { products.count() } else { 0 };
+                    share(all + more, work_of_all, |i| {
+                        if i < all {
+                            let _ready = Ready(&ready[i]);
+                            return add_to_filters(i);
+                        }
+                        let (point, rows) = products.piece(i - all);
+                        // pieces are taken in order, so another thread is at this dU already, if it is not done yet
+                        while !ready[point].load(Acquire) {
+                            std::thread::yield_now();
+                        }
+                        to_input(point, rows);
+                    });
+                }
+            );
             first = false;
             let Some(dx) = dx else { return };
             // neighbours in a line add to the same pixels, so every other group waits (see `chunks`)
             for odd in [false, true] {
                 let turn = groups.iter().filter(|g| g.odd() == odd);
                 let turn: Vec<Group> = turn.copied().collect();
-                share(turn.len(), values * inputs, |i| {
-                    let input = InputGradient::<K, M, N> {
-                        points,
-                        v,
-                        level,
-                        group: turn[i],
-                        dx,
-                    };
-                    dispatch(self.path, input);
-                });
+                clocked!(
+                    "wino back dx",
+                    share(turn.len(), values * inputs, |i| {
+                        let input = InputGradient::<K, M, N> {
+                            points,
+                            v,
+                            level,
+                            group: turn[i],
+                            dx,
+                        };
+                        dispatch(self.path, input);
+                    })
+                );
             }
         });
         if first {
             return; // no pixels
         }
         let gw = Shared::new(gw);
-        share(outputs, N * WIDE_POINTS * inputs * outputs, |output| {
-            // SAFETY: every output has weights of its own
-            let gw = unsafe { gw.part(output * 9 * inputs..(output + 1) * 9 * inputs) };
-            dispatch(self.path, FilterGradient::<K, N> { points, du, output, gw });
-        });
+        clocked!(
+            "wino back dw",
+            share(outputs, N * WIDE_POINTS * inputs * outputs, |output| {
+                // SAFETY: every output has weights of its own
+                let gw = unsafe { gw.part(output * 9 * inputs..(output + 1) * 9 * inputs) };
+                dispatch(self.path, FilterGradient::<K, N> { points, du, output, gw });
+            })
+        );
     }
 
-    /// U packed for the products: [inputs, outputs], or for the way back Uᵀ.
-    fn turn_filters<const K: usize, const N: usize>(&self, points: &Points<f32, K>, work: &mut Workspace, back: bool) {
+    /// U of the filters, kept with a row per output, as the weights are.
+    fn turn_filters<'a, const K: usize, const N: usize>(
+        &self,
+        points: &Points<f32, K>,
+        filters: &'a mut Buffer,
+    ) -> Turned<'a> {
         let (inputs, outputs) = (self.p.inputs, self.p.outputs);
-        // U is kept with a row per output, as the weights are
-        let u = Turned::new(&mut work.u, N, outputs, inputs);
+        let u = Turned::new(filters, N, outputs, inputs);
         share(outputs, N * WIDE_POINTS * inputs * outputs, |output| {
             let w = &self.p.weight[output * 9 * inputs..(output + 1) * 9 * inputs];
             dispatch(self.path, Filter::<K, N> { points, w, u, output });
         });
+        u
+    }
+
+    /// U packed for the products: [inputs, outputs], or for the way back Uᵀ.
+    fn pack_filters<const N: usize>(&self, u: Turned, work: &mut Workspace, back: bool) {
+        let (inputs, outputs) = (self.p.inputs, self.p.outputs);
         let all = N * WIDE_POINTS;
         if work.packed.len() < all {
             work.packed.resize_with(all, PackedB::default);
@@ -505,9 +547,9 @@ impl Desk {
     }
 }
 
-/// A matrix `[rows, columns]` for each of the points of a tile (row after row of points). The turns do not write there
-/// and read from there directly: their next value is in another matrix each time, and the processor cannot keep the
-/// addresses of so many pages at hand. They work on a [`Desk`], and whole stretches of a row are moved.
+/// A matrix `[rows, columns]` for each of the points of a tile (row after row of points). The turns write there directly;
+/// but they do not read from there value by value: their next value is in another matrix each time, and loads from so
+/// many pages wait for each other. They read from a [`Desk`], to which whole stretches of a row are moved.
 #[derive(Clone, Copy)]
 struct Turned<'a> {
     values: Shared<'a>,
@@ -546,22 +588,17 @@ impl<'a> Turned<'a> {
             .part(start + rows.start * self.columns..start + rows.end * self.columns)
     }
 
-    /// Moves the channels `from .. from + count` of a row between the desk and the matrices of all points.
-    ///
-    /// # Safety
-    /// The desk has [`STRETCH`] values for each point, and nobody else uses the row (or writes to it, when it is read).
+    /// Where a vector of the channels from `k` of a row lies for the first point, and the distance of the points. The
+    /// turns write their values there straight away: the stores go on while they compute.
     #[inline(always)]
-    unsafe fn put<L: Lanes>(&self, row: usize, from: usize, count: usize, desk: *const f32) {
-        let (first, step) = self.row(row, from, count);
-        for point in 0..self.points {
-            for k in (0..count).step_by(L::N) {
-                L::store(first.add(point * step + k), L::load(desk.add(point * STRETCH + k)));
-            }
-        }
+    fn at<L: Lanes>(&self, row: usize, k: usize) -> (*mut f32, usize) {
+        self.row(row, k, L::N)
     }
 
+    /// Moves the channels `from .. from + count` of a row from the matrices of all points to the desk.
+    ///
     /// # Safety
-    /// As [`Turned::put`].
+    /// The desk has [`STRETCH`] values for each point, and nobody writes to the row.
     #[inline(always)]
     unsafe fn take<L: Lanes>(&self, row: usize, from: usize, count: usize, desk: *mut f32) {
         let (first, step) = self.row(row, from, count);
@@ -625,8 +662,6 @@ impl<const K: usize, const N: usize> Kernel for Input<'_, K, N> {
     unsafe fn run<L: Lanes>(self) {
         let Self { level, group, .. } = self;
         let (high, wide) = (self.points.vectors::<L>(), Points::eight().vectors::<L>());
-        let mut desk = Desk::new();
-        let desk = desk.as_ptr();
         let inputs = self.zeros.len();
         let (height, width) = (level.height(), level.widths()[group.line]);
         let map = self.x.as_ptr().add(level.pixel(group.line, 0, 0) * inputs);
@@ -649,6 +684,7 @@ impl<const K: usize, const N: usize> Kernel for Input<'_, K, N> {
                 }
                 for j in (0..count).step_by(L::N) {
                     let k = from + j;
+                    let (v, step) = self.v.at::<L>(group.place + t, k);
                     // Bᵀ x: column by column
                     let half = array!(WIDE_POINTS, |c| {
                         turn_input::<L, K, N>(&high, array!(N, |r| L::load(pixels[r][c].add(k))))
@@ -657,11 +693,10 @@ impl<const K: usize, const N: usize> Kernel for Input<'_, K, N> {
                     for r in 0..N {
                         let row = turn_input::<L, 4, WIDE_POINTS>(&wide, array!(WIDE_POINTS, |c| half[c][r]));
                         for c in 0..WIDE_POINTS {
-                            L::store(desk.add((r * WIDE_POINTS + c) * STRETCH + j), row[c]);
+                            L::store(v.add((r * WIDE_POINTS + c) * step), row[c]);
                         }
                     }
                 }
-                self.v.put::<L>(group.place + t, from, count, desk);
             }
         }
     }
@@ -752,8 +787,6 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Gradient<'_, K, 
     unsafe fn run<L: Lanes>(self) {
         let Self { back, group, .. } = self;
         let (high, wide) = (self.points.vectors::<L>(), Points::eight().vectors::<L>());
-        let mut desk = Desk::new();
-        let desk = desk.as_ptr();
         let mut dz = Desk::new();
         let dz = dz.as_ptr();
         let outputs = self.m.columns;
@@ -775,6 +808,7 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Gradient<'_, K, 
                     true,
                 );
                 for k in (0..count).step_by(L::N) {
+                    let (m, step) = self.m.at::<L>(group.place + t, from + k);
                     // A dz: column by column
                     let half = array!(WIDE, |c| {
                         let column = array!(M, |r| L::load(dz.add((r * WIDE + c) * STRETCH + k)));
@@ -784,11 +818,10 @@ impl<const K: usize, const M: usize, const N: usize> Kernel for Gradient<'_, K, 
                     for r in 0..N {
                         let row = turn_output_back::<L, 4, WIDE, WIDE_POINTS>(&wide, array!(WIDE, |c| half[c][r]));
                         for c in 0..WIDE_POINTS {
-                            L::store(desk.add((r * WIDE_POINTS + c) * STRETCH + k), row[c]);
+                            L::store(m.add((r * WIDE_POINTS + c) * step), row[c]);
                         }
                     }
                 }
-                self.m.put::<L>(group.place + t, from, count, desk);
             }
         }
     }
@@ -856,14 +889,13 @@ impl<const K: usize, const N: usize> Kernel for Filter<'_, K, N> {
     #[inline(always)]
     unsafe fn run<L: Lanes>(self) {
         let (high, wide) = (self.points.vectors::<L>(), Points::eight().vectors::<L>());
-        let mut desk = Desk::new();
-        let desk = desk.as_ptr();
         let inputs = self.w.len() / 9;
         let w = self.w.as_ptr();
         for from in (0..inputs).step_by(STRETCH) {
             let count = STRETCH.min(inputs - from);
             for j in (0..count).step_by(L::N) {
                 let k = from + j;
+                let (u, step) = self.u.at::<L>(self.output, k);
                 // G w: column by column
                 let half = array!(3, |c| {
                     turn_filter::<L, K, N>(&high, array!(3, |r| L::load(w.add((r * 3 + c) * inputs + k))))
@@ -872,11 +904,10 @@ impl<const K: usize, const N: usize> Kernel for Filter<'_, K, N> {
                 for r in 0..N {
                     let row = turn_filter::<L, 4, WIDE_POINTS>(&wide, array!(3, |c| half[c][r]));
                     for c in 0..WIDE_POINTS {
-                        L::store(desk.add((r * WIDE_POINTS + c) * STRETCH + j), row[c]);
+                        L::store(u.add((r * WIDE_POINTS + c) * step), row[c]);
                     }
                 }
             }
-            self.u.put::<L>(self.output, from, count, desk);
         }
     }
 }

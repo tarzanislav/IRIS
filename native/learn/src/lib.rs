@@ -11,12 +11,14 @@
 //! - [`draw`] – pictures of lines to learn from: own fonts, rasterizer and spoiling, as the C# line artist,
 //! - [`drawn`] – those lines drawn ahead on a thread of their own while the network learns,
 //! - [`files`] – the files of the learning, of the finished reader and of lines,
+//! - [`clock`] – where the time of a step goes, when measured,
 //! - `lanes` – registers of floats and e^x, σ, tanh on them, one source for every processor.
 //!
 //! Every result is the same to the bit for any number of threads: work is cut into pieces by its size, never by the
 //! number of threads, and parts are summed in their order.
 
 pub mod adamw;
+pub mod clock;
 pub mod conv;
 pub mod ctc;
 pub mod draw;
