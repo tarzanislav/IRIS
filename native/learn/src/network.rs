@@ -121,7 +121,7 @@ impl Network {
             shape: w.shape.clone(),
             convs: convs.collect(),
             lstm: w.lstm.iter().map(|_| LstmLayer::new_in(precision)).collect(),
-            work: Workspace::new(threads),
+            work: Workspace::new_in(precision, threads),
             output: Output::new(precision),
             input: Level::default(),
             pictures: Vec::new(),
@@ -153,7 +153,7 @@ impl Network {
         let threads = threads.max(1);
         if threads != self.threads {
             self.threads = threads;
-            self.work = Workspace::new(threads);
+            self.work = Workspace::new_in(self.precision, threads);
         }
     }
 

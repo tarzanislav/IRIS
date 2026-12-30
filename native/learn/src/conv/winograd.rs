@@ -32,7 +32,7 @@ use super::lanes::{dispatch, prefetch, Kernel, Lanes};
 use super::norm::{Back, Moments, Slopes};
 use super::{share, Buffer, ConvParameters, KernelPath, Level, Shared};
 use crate::clock::clocked;
-use crate::gemm::{multiply, multiply_long, Columns, PackedB, Rows};
+use crate::gemm::{multiply, multiply_long_in, Columns, PackedB, Precision, Rows};
 use points::*;
 
 /// Columns of a tile, and the points it is taken to in this direction.
@@ -56,10 +56,13 @@ pub(super) fn fits(p: &ConvParameters, pad: usize, pool: (usize, usize)) -> bool
         && WIDE.is_multiple_of(pool.1)
 }
 
-/// Memory for the convolutions of one network: one layer at a time uses it, so all of them share it.
+/// Memory for the convolutions of one network: one layer at a time uses it, so all of them share it. It also tells the
+/// [`Precision`] of the products of the points (the three products of every point, there and back); the turns, the
+/// filters and their gradients stay in floats.
 #[derive(Default)]
 pub struct Workspace {
     threads: usize,
+    precision: Precision,
     /// V of a chunk (on the way back dV takes its place), M and dU
     v: Buffer,
     m: Buffer,
@@ -72,10 +75,20 @@ pub struct Workspace {
 impl Workspace {
     /// For a team of so many threads: more of them get more work at a time. The results are the same.
     pub fn new(threads: usize) -> Self {
+        Self::new_in(Precision::Float, threads)
+    }
+
+    /// The same with the products of the points in the given precision.
+    pub fn new_in(precision: Precision, threads: usize) -> Self {
         Self {
             threads,
+            precision,
             ..Self::default()
         }
+    }
+
+    pub fn precision(&self) -> Precision {
+        self.precision
     }
 
     pub(super) fn gathered(&mut self) -> &mut Buffer {
@@ -378,7 +391,7 @@ impl Pass<'_> {
             let (tiles, groups) = (chunk.tiles, &chunk.groups);
             let v = Turned::new(&mut work.v, N, tiles, inputs);
             let m = Turned::new(&mut work.m, N, tiles, outputs);
-            let packed = &work.packed;
+            let (packed, precision) = (&work.packed, work.precision);
             let values = N * WIDE_POINTS * tiles;
             clocked!(
                 "wino back turn",
@@ -415,7 +428,7 @@ impl Pass<'_> {
                         stride: inputs,
                     };
                     let size = (outputs, inputs, block.len());
-                    multiply_long(self.path, &gradient, &input, size, du, inputs);
+                    multiply_long_in(precision, self.path, &gradient, &input, size, du, inputs);
                 }
             };
             let to_input = |point: usize, rows: Range<usize>| {
@@ -508,12 +521,13 @@ impl Pass<'_> {
         u
     }
 
-    /// U packed for the products: [inputs, outputs], or for the way back Uᵀ.
+    /// U packed for the products, in their precision: [inputs, outputs], or for the way back Uᵀ.
     fn pack_filters<const N: usize>(&self, u: Turned, work: &mut Workspace, back: bool) {
         let (inputs, outputs) = (self.p.inputs, self.p.outputs);
         let all = N * WIDE_POINTS;
         if work.packed.len() < all {
-            work.packed.resize_with(all, PackedB::default);
+            let precision = work.precision;
+            work.packed.resize_with(all, || PackedB::empty(precision));
         }
         team::each(work.packed[..all].iter_mut(), |point, packed| {
             // SAFETY: U is only read now
