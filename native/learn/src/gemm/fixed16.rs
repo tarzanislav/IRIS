@@ -545,6 +545,40 @@ mod tests {
         }
     }
 
+    /// The worst whole sums: every value of a row and a column as large as it gets and of one sign (or both negative), so
+    /// that every product of a block adds up to the most an int32 has to hold, and a lone largest value among zeros. The
+    /// bound of the lengths keeps every sum below 2³¹ – also each partial sum, which is the product of shorter parts – so
+    /// none wraps around on any unit.
+    #[test]
+    fn largest_sums_do_not_overflow() {
+        let (m, n, k) = (7, 33, 3 * STEP + 5);
+        for (x, y) in [
+            (1.0f32, 1.0f32),
+            (-1.0, -1.0),
+            (-3.5e7, 2.0e-3),
+            (f32::MAX / 1e3, -1e-30),
+        ] {
+            let (a, b) = (vec![x; m * k], vec![y; k * n]);
+            let expected = f64::from(x) * f64::from(y) * k as f64;
+            for unit in Unit16::available() {
+                for c in products(unit, (m, n, k), &a, &b) {
+                    for &v in &inside(&c, n) {
+                        let error = (f64::from(v) - expected).abs() / expected.abs();
+                        // the rounding of one value to some 13 bits, nothing like a sum wrapped around
+                        assert!(error < 1e-3, "{unit:?} {x} {y}: {v} against {expected}");
+                    }
+                }
+            }
+        }
+        // one large value among zeros (its square alone sets the scale) and in the column a block of the same sign
+        let (mut a, b) = (vec![0f32; m * k], vec![1f32; k * n]);
+        a.iter_mut().step_by(k).for_each(|v| *v = 1.0);
+        for unit in Unit16::available() {
+            let c = &products(unit, (m, n, k), &a, &b)[0];
+            assert!(inside(c, n).iter().all(|&v| v == 1.0), "{unit:?}");
+        }
+    }
+
     /// Infinity or NaN in a block make their row or column NaN, as with floats, and nothing else.
     #[test]
     fn not_a_number_stays() {
