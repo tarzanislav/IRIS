@@ -16,6 +16,8 @@ const AWAKE: Duration = Duration::from_micros(300);
 type Task<'a> = &'a (dyn Fn(usize) + Sync);
 
 struct Shared {
+    /// threads of the team, the leader included
+    threads: usize,
     /// the task of the leader; valid only while `open`
     task: UnsafeCell<Task<'static>>,
     pieces: AtomicUsize,
@@ -47,6 +49,7 @@ pub(crate) fn with_team<R>(threads: usize, work: impl FnOnce() -> R) -> R {
         return work();
     }
     let shared = Shared {
+        threads,
         task: UnsafeCell::new(&|_| {}),
         pieces: AtomicUsize::new(0),
         next: AtomicUsize::new(0),
@@ -76,6 +79,11 @@ pub(crate) fn with_team<R>(threads: usize, work: impl FnOnce() -> R) -> R {
         let _leading = Leading(&shared, TEAM.replace(Some(lasting)));
         work()
     })
+}
+
+/// Threads of the team this thread leads now (itself included), 1 without a team.
+pub(crate) fn threads() -> usize {
+    TEAM.get().map_or(1, |team| team.threads)
 }
 
 /// Whether this thread leads a team now.
