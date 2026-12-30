@@ -15,7 +15,8 @@ case $system in
 esac
 get() { # name, sum, folder
   curl -sSfL --retry 3 "$release/$1" -o "$3/$1"
-  if command -v sha256sum > /dev/null; then echo "$2  $3/$1" | sha256sum -c; else echo "$2  $3/$1" | shasum -a 256 -c; fi
+  # shasum is on Linux, macOS and in Git Bash; the sha256sum of macOS does not read the list from a pipe
+  echo "$2  $3/$1" | shasum -a 256 -c -
 }
 mkdir -p "$folder/models"
 get opus-mt-tc-big-zle-zlw-ru-cs-int8.iris 701a41dab5b8d46439375c1e85d0dac2d44b5af2e9f51f0a13c4b4871d34291a "$folder/models"
