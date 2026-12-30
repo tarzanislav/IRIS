@@ -190,11 +190,7 @@ fn turned<L: Lanes>(l: L, sheet: &Sheet, (sx, sy): (&mut L::D, &mut L::D), (cos,
         let (ix, iy, at) = l.cells(fx, fy, stride, base);
         let (ax, ay) = (l.to_f(l.sub_d(fx, ix)), l.to_f(l.sub_d(fy, iy)));
         let below = at.map(|at| at + i32::from(stride));
-        debug_assert!(at.iter().all(|&a| a >= 0));
-        debug_assert!(below.iter().all(|&b| (b as usize) + 1 < sheet.values.len()));
-        // SAFETY: the places are clamped to the stored part, which goes on for at least two rows and columns around the ink
-        // (`Sheet`)
-        let ((a, b), (c, d)) = unsafe { (l.pairs(&sheet.values, &at), l.pairs(&sheet.values, &below)) };
+        let ((a, b), (c, d)) = (l.pairs(&sheet.values, &at), l.pairs(&sheet.values, &below));
         let top = l.add(a, l.mul(l.sub(b, a), ax));
         let bottom = l.add(c, l.mul(l.sub(d, c), ax));
         l.add(top, l.mul(l.sub(bottom, top), ay))

@@ -3,7 +3,7 @@
 //! scaled to the height of the reader. The same recipe as `LineArtist.cs` and, from the same seeds, the same lines to the bit.
 //!
 //! - [`texts`] – what is written, [`random`] – the random numbers of .NET,
-//! - [`font`] (cmap, metrics, glyf), [`kerning`](self), [`cff`](self) – font files, [`outline`] – shapes of glyphs,
+//! - [`font`] with `cff` and `kerning` – font files, [`outline`] – shapes of glyphs,
 //! - [`ink`] – outlines filled and set on paper, [`picture`] – what spoils the picture, [`noise`] – its grain,
 //! - [`cut`] – the line cut out and scaled,
 //! - [`lanes`] – eight values at once on every processor.

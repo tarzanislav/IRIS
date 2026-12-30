@@ -74,6 +74,14 @@ jobs:
             echo "Rust, SSE2  $(IRIS_CORE_KERNELS=b ./draw-rust time --fonts "$fonts")"; } | tee /tmp/times.txt
           echo "::notice title=Drawing of a line (${{ matrix.system }})::$(tr '\t' ' ' < /tmp/times.txt | sed ':a;N;$!ba;s/\n/%0A/g')"
           exit $status
+      - name: The comparison as it runs by a double click
+        if: matrix.system == 'win-x64' && !cancelled()
+        run: |
+          cd out/draw
+          cmd //c MERAJ.cmd < /dev/null
+          cat vysledok-1.txt
+          grep -q 'rovnake na bit' vysledok-1.txt
+          rm vysledok-1.txt
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.system == 'win-x64' && !cancelled()
         with:

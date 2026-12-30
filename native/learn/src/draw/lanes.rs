@@ -54,11 +54,8 @@ pub trait Lanes: Copy {
     fn to_f(self, a: Self::D) -> Self::F;
     /// Whole parts of numbers from 0 to 32 767 as numbers, and `y · stride + x + base` of two such whole parts.
     fn cells(self, x: Self::D, y: Self::D, stride: i16, base: i32) -> (Self::D, Self::D, [i32; 8]);
-    /// The values at eight places and the ones right after them.
-    ///
-    /// # Safety
-    /// `at[i]` and `at[i] + 1` lie inside `values`.
-    unsafe fn pairs(self, values: &[f32], at: &[i32; 8]) -> (Self::F, Self::F);
+    /// The values at eight places and the ones right after them; a place outside of `values` is an error.
+    fn pairs(self, values: &[f32], at: &[i32; 8]) -> (Self::F, Self::F);
 
     fn load_u(self, v: &[u64; 8]) -> Self::U;
     fn store_u(self, v: Self::U, to: &mut [u64; 8]);
@@ -239,7 +236,7 @@ impl Lanes for Plain {
         (x.map(f64::from), y.map(f64::from), at)
     }
     #[inline(always)]
-    unsafe fn pairs(self, values: &[f32], at: &[i32; 8]) -> ([f32; 8], [f32; 8]) {
+    fn pairs(self, values: &[f32], at: &[i32; 8]) -> ([f32; 8], [f32; 8]) {
         (at.map(|i| values[i as usize]), at.map(|i| values[i as usize + 1]))
     }
 
@@ -293,6 +290,14 @@ pub mod x86 {
     #[target_feature(enable = "avx2")]
     pub unsafe fn with_avx2<J: Job>(l: Avx2, job: J) -> J::Out {
         job.run(l)
+    }
+
+    /// Every place and the one after it lie inside `values`.
+    #[inline(always)]
+    fn assert_pairs(values: &[f32], at: &[i32; 8]) {
+        // a negative place is an enormous one here
+        let last = at.iter().fold(0, |last, &at| last.max(at as u32));
+        assert!((last as usize) + 1 < values.len());
     }
 
     /// Eight rows of eight bytes as eight columns of eight bytes, two to a register.
@@ -506,16 +511,19 @@ pub mod x86 {
             }
         }
         #[inline(always)]
-        unsafe fn pairs(self, values: &[f32], at: &[i32; 8]) -> (__m256, __m256) {
-            // two neighbours are read at once, as one number of 64 bits
-            let p = |i: usize| values.as_ptr().add(at[i] as usize).cast::<f64>();
-            let two = |i: usize, j: usize| _mm_castpd_ps(_mm_loadh_pd(_mm_load_sd(p(i)), p(j)));
-            let four = |i: usize| _mm256_set_m128(two(i + 4, i + 5), two(i, i + 1));
-            let (a, b) = (four(0), four(2));
-            (
-                _mm256_shuffle_ps::<0b10_00_10_00>(a, b),
-                _mm256_shuffle_ps::<0b11_01_11_01>(a, b),
-            )
+        fn pairs(self, values: &[f32], at: &[i32; 8]) -> (__m256, __m256) {
+            assert_pairs(values, at);
+            // SAFETY: both neighbours lie inside `values`; they are read at once, as one number of 64 bits
+            unsafe {
+                let p = |i: usize| values.as_ptr().add(at[i] as usize).cast::<f64>();
+                let two = |i: usize, j: usize| _mm_castpd_ps(_mm_loadh_pd(_mm_load_sd(p(i)), p(j)));
+                let four = |i: usize| _mm256_set_m128(two(i + 4, i + 5), two(i, i + 1));
+                let (a, b) = (four(0), four(2));
+                (
+                    _mm256_shuffle_ps::<0b10_00_10_00>(a, b),
+                    _mm256_shuffle_ps::<0b11_01_11_01>(a, b),
+                )
+            }
         }
 
         #[inline(always)]
@@ -762,20 +770,17 @@ pub mod x86 {
             }
         }
         #[inline(always)]
-        unsafe fn pairs(self, values: &[f32], at: &[i32; 8]) -> ([__m128; 2], [__m128; 2]) {
-            let p = |i: usize| values.as_ptr().add(at[i] as usize).cast::<f64>();
-            let two = |i: usize| _mm_castpd_ps(_mm_loadh_pd(_mm_load_sd(p(i)), p(i + 1)));
-            let (a, b, c, d) = (two(0), two(2), two(4), two(6));
-            (
-                [
-                    _mm_shuffle_ps::<0b10_00_10_00>(a, b),
-                    _mm_shuffle_ps::<0b10_00_10_00>(c, d),
-                ],
-                [
-                    _mm_shuffle_ps::<0b11_01_11_01>(a, b),
-                    _mm_shuffle_ps::<0b11_01_11_01>(c, d),
-                ],
-            )
+        fn pairs(self, values: &[f32], at: &[i32; 8]) -> ([__m128; 2], [__m128; 2]) {
+            assert_pairs(values, at);
+            // SAFETY: both neighbours lie inside `values`; they are read at once, as one number of 64 bits
+            unsafe {
+                let p = |i: usize| values.as_ptr().add(at[i] as usize).cast::<f64>();
+                let two = |i: usize| _mm_castpd_ps(_mm_loadh_pd(_mm_load_sd(p(i)), p(i + 1)));
+                let (a, b, c, d) = (two(0), two(2), two(4), two(6));
+                let left = |a, b| _mm_shuffle_ps::<0b10_00_10_00>(a, b);
+                let right = |a, b| _mm_shuffle_ps::<0b11_01_11_01>(a, b);
+                ([left(a, b), left(c, d)], [right(a, b), right(c, d)])
+            }
         }
 
         #[inline(always)]
