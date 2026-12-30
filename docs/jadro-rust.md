@@ -16,7 +16,8 @@ učebňa, učenie a čítanie z obrázkov ostávajú v C#.
 | Žiadne crates, licencie v NOTICE | splnená, stráži ju CI |
 | Rovnaký text ako C# na skutočných balíkoch, aj bez AVX2 | splnená pre RU→CS a RU→SK (úloha **C# and Rust**) |
 | Rovnaké skóre ako C# | splnená na malých modeloch (zlaté súbory), na skutočných príde s rozhraním C |
-| Čas ≤ C#, pamäť ≤ 60 % C# | splnená, stráži ju CI |
+| Čas ≤ C# | splnená na všetkých systémoch (0,24–0,60 ×), stráži ju CI |
+| Pamäť ≤ 60 % C# | splnená na referenčnom stroji (0,31–0,51 ×), **na runneroch CI nie** (0,55–1,08 ×, pozri nižšie) |
 | Pojmy, `--avoid`, adaptér, pamäť prekladov, slovník mien | chýba |
 | Rozhranie C, prepínač v `iris`, vydanie pre všetky systémy | chýba |
 
@@ -30,6 +31,11 @@ Prvé meranie (120 hovorených viet, 2 vlákna, ten istý stroj, IRIS 0.6.3 → 
 | RU→SK | greedy | 53,6 → 16,1 s | 1 106 → 551 MB |
 
 Všetkých 480 riadkov bolo rovnakých. Bez AVX2 (cesta `b`, SSE2) proti `-compat`: 30 viet RU→CS lúčom 39,5 → 20,6 s, text rovnaký.
+
+**Pamäť.** Samotné váhy RU→CS majú 230 MB a pod ne sa nedá ísť. C# potrebuje na rôznych strojoch 341 až 927 MB na ten istý
+preklad (rozhoduje, kedy sa spustí zberač pamäte), takže podiel k nemu na niektorých strojoch splniť nemožno. Jadro v Ruste
+potrebuje všade takmer rovnako: veľkosť balíkov trasy a desiatky MB navyše. CI preto stráži, aby nad veľkosť balíkov neprišlo
+viac než 150 MB; znenie brány určí vlastník.
 
 ## Skúšky
 ```sh

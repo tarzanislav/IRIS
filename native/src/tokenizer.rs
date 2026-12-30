@@ -5,6 +5,7 @@
 //! MarianTokenizer of Hugging Face transformers without the Moses normalization of punctuation).
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use crate::error::Error;
 use crate::json::{self, Value};
@@ -18,9 +19,9 @@ use super::Id;
 pub struct MarianTokenizer {
     source: SpmTokenizer,
     target: SpmTokenizer,
-    vocabulary: HashMap<String, Id>,
+    vocabulary: HashMap<Arc<str>, Id>,
     /// id → piece (of an id with several pieces the last in the order of the vocabulary)
-    pieces: HashMap<Id, String>,
+    pieces: HashMap<Id, Arc<str>>,
     vocab_size: usize,
     /// special tokens (not empty)
     special: Vec<String>,
@@ -63,12 +64,13 @@ impl MarianTokenizer {
         target_token: Option<&str>,
     ) -> Result<Self, Error> {
         // the order of a .NET dictionary: a piece stays at its first place, with its last id
-        let mut order: Vec<(String, Id)> = Vec::with_capacity(vocabulary.len());
-        let mut index: HashMap<String, usize> = HashMap::with_capacity(vocabulary.len());
+        let mut order: Vec<(Arc<str>, Id)> = Vec::with_capacity(vocabulary.len());
+        let mut index: HashMap<Arc<str>, usize> = HashMap::with_capacity(vocabulary.len());
         for (piece, id) in vocabulary {
-            match index.get(&piece) {
+            match index.get(piece.as_str()) {
                 Some(&i) => order[i].1 = id,
                 None => {
+                    let piece: Arc<str> = piece.into();
                     index.insert(piece.clone(), order.len());
                     order.push((piece, id));
                 }
@@ -89,6 +91,7 @@ impl MarianTokenizer {
         for (piece, id) in &order {
             pieces.insert(*id, piece.clone());
         }
+        drop(index);
         let vocabulary = order.into_iter().collect();
         let mut special: Vec<String> = special_tokens.keys().filter(|s| !s.is_empty()).cloned().collect();
         special.sort();
@@ -206,7 +209,7 @@ impl MarianTokenizer {
         self.pieces
             .get(&id)
             .or_else(|| self.pieces.get(&self.unk_id))
-            .map_or("<unk>", String::as_str)
+            .map_or("<unk>", |piece| &**piece)
     }
 
     /// The text split at special tokens (leftmost, longest); empty parts are left out.

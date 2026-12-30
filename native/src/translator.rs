@@ -50,8 +50,9 @@ impl Translator {
 
     pub fn from_file(file: &ModelFile) -> Result<Self, Error> {
         let config = MarianConfig::from_file(file)?;
-        let model = Marian::load(file, &config)?;
+        // the tokenizer first: what reading it needs for a while is free again before the weights come
         let tokenizer = MarianTokenizer::from_file(file, &config)?;
+        let model = Marian::load(file, &config)?;
         Ok(Self { model, tokenizer })
     }
 

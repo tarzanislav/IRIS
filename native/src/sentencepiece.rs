@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::error::Error;
 
@@ -42,7 +43,7 @@ impl PieceKind {
 /// A piece of the vocabulary: text, score (log-probability of a unigram) and kind.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Piece {
-    pub text: String,
+    pub text: Arc<str>,
     pub score: f32,
     pub kind: PieceKind,
 }
@@ -135,13 +136,13 @@ impl SpmModel {
 fn read_piece(data: &[u8]) -> Result<Piece, Error> {
     let mut reader = Protobuf::new(data);
     let mut piece = Piece {
-        text: String::new(),
+        text: Arc::default(),
         score: 0.0,
         kind: PieceKind::Normal,
     };
     while !reader.end() {
         match reader.label()? {
-            (1, 2) => piece.text = reader.text()?,
+            (1, 2) => piece.text = reader.text()?.into(),
             (2, 5) => piece.score = f32::from_le_bytes(reader.take_bytes(4)?.try_into().expect("4 bytes")),
             (3, 0) => piece.kind = PieceKind::from_number(reader.varint()? as i32),
             (_, w) => reader.skip_value(w)?,
@@ -237,9 +238,9 @@ pub struct SpmTokenizer {
     model: SpmModel,
     normalizer: Normalizer,
     /// Pieces to look for (normal, user-defined, unused); of the same text the first one.
-    search: HashMap<Vec<u8>, Id>,
+    search: HashMap<Arc<str>, Id>,
     /// All pieces by text (to decode texts of pieces).
-    all: HashMap<String, Id>,
+    all: HashMap<Arc<str>, Id>,
     bytes: HashMap<u8, Id>,
     max_bytes: usize,
     min_score: f32,
@@ -269,7 +270,7 @@ impl SpmTokenizer {
             all.entry(piece.text.clone()).or_insert(id);
             match piece.kind {
                 PieceKind::Normal | PieceKind::UserDefined | PieceKind::Unused => {
-                    search.entry(piece.text.as_bytes().to_vec()).or_insert(id);
+                    search.entry(piece.text.clone()).or_insert(id);
                     max_bytes = max_bytes.max(piece.text.len());
                 }
                 PieceKind::Byte => {
@@ -320,7 +321,7 @@ impl SpmTokenizer {
                 for b in bytes {
                     let id = self.bytes[b];
                     result.push(TokenPiece {
-                        text: self.model.pieces[id as usize].text.clone(),
+                        text: self.model.pieces[id as usize].text.to_string(),
                         id,
                     });
                 }
@@ -348,7 +349,7 @@ impl SpmTokenizer {
                 .pieces
                 .get(id as usize)
                 .ok_or_else(|| Error::Format(format!("SentencePiece: piece {id} is not in the model")))?;
-            pairs.push((piece.text.as_str(), id));
+            pairs.push((&*piece.text, id));
         }
         Ok(self.decode_pairs(&pairs))
     }
@@ -385,7 +386,7 @@ impl SpmTokenizer {
             }
             let word: Cow<str> = match in_model.kind {
                 PieceKind::Control => continue,
-                PieceKind::Unknown if piece == in_model.text => Cow::Borrowed(&self.model.unknown_surface),
+                PieceKind::Unknown if piece == &*in_model.text => Cow::Borrowed(&self.model.unknown_surface),
                 PieceKind::Unknown => Cow::Borrowed(piece),
                 _ => {
                     let piece = match piece.strip_prefix(SPACE) {
@@ -407,11 +408,8 @@ impl SpmTokenizer {
     }
 
     fn find_piece(&self, bytes: &[u8]) -> Option<Id> {
-        match std::str::from_utf8(bytes) {
-            Ok(_) => self.search.get(bytes).copied(),
-            // invalid UTF-8 is looked up with replacement characters, as the C# code turns it into characters
-            Err(_) => self.search.get(String::from_utf8_lossy(bytes).as_bytes()).copied(),
-        }
+        // invalid UTF-8 is looked up with replacement characters, as the C# code turns it into characters
+        self.search.get(&*String::from_utf8_lossy(bytes)).copied()
     }
 
     /// The best split: for every end position (in bytes) the best piece that ends there.

@@ -3,9 +3,10 @@
 `iris lines` and through the example `lines` of native/ – every line must be the same; time and peak memory are reported.
 
   compare.py --iris "<command>" --native <path of lines> --models <folder> [--to cs sk] [--search beam greedy]
-             [--same 100] [--max-time 1.0] [--max-memory 0.6]
+             [--same 100] [--max-time 1.0] [--max-memory 0.6] [--max-overhead 150]
 
---same is the least share of equal lines in percent; --max-time and --max-memory are the greatest ratios Rust / C#.
+--same is the least share of equal lines in percent; --max-time and --max-memory are the greatest ratios Rust / C#;
+--max-overhead is the most memory in MB the Rust core may take above the size of the packs of the route.
 Standard library only. Memory is measured on Linux and macOS.
 """
 import argparse, json, os, shlex, subprocess, sys, tempfile, time
@@ -52,6 +53,7 @@ def main():
     p.add_argument("--same", type=float, default=100)
     p.add_argument("--max-time", type=float)
     p.add_argument("--max-memory", type=float)
+    p.add_argument("--max-overhead", type=float)
     o = p.parse_args()
     # a command is a path, or a line for the shell ("dotnet …/iris.dll")
     iris = [o.iris] if Path(o.iris).is_file() else shlex.split(o.iris)
@@ -81,6 +83,9 @@ def main():
                     problems.append(f"{where}: {same:.1f} % of the lines are the same, at least {o.same:g} % are needed")
                 if o.max_time and t1 > o.max_time * t0:
                     problems.append(f"{where}: {t1 / t0:.2f} × the time of C#, at most {o.max_time:g}")
+                packs = sum(f.stat().st_size for pair in new["route"] for f in Path(o.models).glob(f"*{pair}*.iris")) / 2**20
+                if o.max_overhead and m1 and m1 > packs + o.max_overhead:
+                    problems.append(f"{where}: {m1:.0f} MB, the packs have {packs:.0f} MB and {o.max_overhead:g} may come on top")
                 if o.max_memory and m0 and m1 > o.max_memory * m0:
                     problems.append(f"{where}: {m1 / m0:.2f} × the memory of C#, at most {o.max_memory:g}")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):

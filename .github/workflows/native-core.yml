@@ -2,7 +2,8 @@ name: Rust core
 
 # The translation core in Rust (native/, docs/jadro-rust.md). Two gates: its tests against the golden files of the C#
 # core on every system and every path of kernels, and the same translations as IRIS 0.6.3 (C#) on the real packs, in no
-# more time and at most 60 % of the memory.
+# more time and with little memory above the size of the packs (the C# core takes 1.1 to 3.4 × the size of the packs,
+# by processor and garbage collector, so a ratio to it says little – docs/jadro-rust.md).
 
 on:
   push:
@@ -84,7 +85,6 @@ jobs:
           - { system: linux-arm64, os: ubuntu-24.04-arm, kernels: a, same: 97 }
           - { system: osx-arm64, os: macos-15, kernels: a, same: 97 }
     env:
-      PYTHONUTF8: '1'
       IRIS_CORE_KERNELS: ${{ matrix.kernels }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -97,5 +97,5 @@ jobs:
         run: |
           exe=; if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           python=$(command -v python3 || command -v python)
-          "$python" -I tools/native/compare.py --iris "out/compare/iris$exe" --native "native/target/release/examples/lines$exe" \
-            --models out/compare/models --same ${{ matrix.same }} --max-time 1 --max-memory 0.6
+          "$python" -X utf8 -I tools/native/compare.py --iris "out/compare/iris$exe" --native "native/target/release/examples/lines$exe" \
+            --models out/compare/models --same ${{ matrix.same }} --max-time 1 --max-overhead 150
