@@ -594,3 +594,32 @@ fn real_models_translate_as_iris() {
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+/// A sentence too long for the model is translated in parts, and the translation can still be stopped while they run;
+/// progress is told meanwhile.
+#[test]
+fn long_sentences_can_be_stopped() {
+    let d = small_packs("dlha");
+    let b = Packs::new(&d.0);
+    let route = RouteTranslator::load(&b, vec![Pair::new("cs", "sk")]).expect("packs");
+    let long = "film noc ".repeat(120);
+    let texts = [long.as_str()];
+    let mut calls = 0;
+    let all = route.translate_all(&texts, None, Some(1), &mut |_, _| {
+        calls += 1;
+        true
+    });
+    assert!(
+        all.is_ok() && calls > 10,
+        "progress is told while the parts run: {calls} calls"
+    );
+    let mut asked = 0;
+    let stopped = route.translate_all(&texts, None, Some(1), &mut |_, _| {
+        asked += 1;
+        false
+    });
+    assert!(
+        matches!(stopped, Err(Error::Cancelled)) && asked == 1,
+        "stopped at the first question: {asked}"
+    );
+}

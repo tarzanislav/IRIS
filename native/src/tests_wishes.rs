@@ -110,7 +110,16 @@ fn the_model_chooses_the_form_and_its_place() {
             script,
             logits: Vec::new(),
         };
-        let found = find(&mut session, &settings, &tokenizer, terms, avoid, 3 * the.len() + 1).expect("search");
+        let found = find(
+            &mut session,
+            &settings,
+            &tokenizer,
+            terms,
+            avoid,
+            3 * the.len() + 1,
+            &|_| Ok(()),
+        )
+        .expect("search");
         found.map(|h| tokenizer.decode(&h.tokens))
     };
 
@@ -156,7 +165,8 @@ fn the_model_chooses_the_form_and_its_place() {
         &tokenizer,
         &[either; 9],
         None,
-        3
+        3,
+        &|_| Ok(())
     )
     .is_err());
 }

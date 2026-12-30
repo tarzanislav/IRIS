@@ -11,7 +11,7 @@ use crate::error::Error;
 
 use super::config::SearchSettings;
 use super::kernels;
-use super::search::{top, Decoder, Hypothesis};
+use super::search::{top, Decoder, GoOn, Hypothesis};
 use super::sentences::to_upper;
 use super::team;
 use super::tokenizer::MarianTokenizer;
@@ -42,6 +42,7 @@ pub fn find(
     terms: &[&TermEntry],
     avoid: Option<&AvoidedWords>,
     expected: usize,
+    go_on: GoOn,
 ) -> Result<Option<Hypothesis>, Error> {
     if terms.len() > MAX_TERMS {
         return Err(Error::Invalid(format!(
@@ -56,6 +57,7 @@ pub fn find(
     let mut last = vec![settings.start_id; rows];
     let max_length = (2 * expected + 10 * (terms.len() + 1)).min(settings.max_length - 1);
     for length in 1..=max_length {
+        go_on(0)?;
         let logits = session.step(&last)?;
         // log-probabilities of the running rows and what the model likes best in each
         let logits = &mut logits[..running.len() * vocab];

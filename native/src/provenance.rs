@@ -1,6 +1,7 @@
 //! What a translation was made with, for programs that keep translations and want to know which of them a newer IRIS could
 //! make better (`Provenance.cs`): the models, the behaviour of the core and every file and setting that can change the
-//! text. Files of the user appear only as SHA-256 – no paths, no names, no content.
+//! text, the arithmetic too: a processor without AVX2 rounds otherwise, which may – rarely – change a word. Files of the
+//! user appear only as SHA-256 – no paths, no names, no content.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::config::MarianConfig;
 use crate::error::Error;
 use crate::json::{Object, Value};
+use crate::kernels::{Arithmetic, KernelPath};
 use crate::model_file::ModelFile;
 use crate::sha256::Sha256;
 use crate::translator::Pair;
@@ -47,7 +49,11 @@ pub fn provenance(
     });
     // everything that can change the text, one value per line; the memory is not among it: it replaces whole sentences and
     // grows with every correction, which says nothing about the rest
-    let mut settings = format!("iris provenance 1\nbehaviour {BEHAVIOUR}\n");
+    let arithmetic = match KernelPath::preferred().arithmetic() {
+        Arithmetic::A => "a",
+        Arithmetic::B => "b",
+    };
+    let mut settings = format!("iris provenance 1\nbehaviour {BEHAVIOUR}\narithmetic {arithmetic}\n");
     let mut steps = Vec::with_capacity(route.len());
     for (step, sha256) in route.iter().zip(models) {
         let sha256 = sha256?;
@@ -83,6 +89,7 @@ pub fn provenance(
     let mut object = Object::new();
     object.push("id", Sha256::hex_of(settings.as_bytes()).to_ascii_uppercase());
     object.push("behaviour", Value::Integer(i64::from(BEHAVIOUR)));
+    object.push("arithmetic", arithmetic.to_string());
     object.push("core", concat!("rust ", env!("CARGO_PKG_VERSION")).to_string());
     object.push("models", Value::Array(steps));
     object.push("avoid", avoid.map_or(Value::Null, Value::String));

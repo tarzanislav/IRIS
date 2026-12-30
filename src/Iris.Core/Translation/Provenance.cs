@@ -19,6 +19,13 @@ public static class Provenance
     /// </summary>
     public const int Behaviour = 1;
 
+    /// <summary>
+    /// The arithmetic as both cores name it: "a" = vectors with fused multiply-add (AVX2 + FMA, ARM64), "b" = without (the
+    /// -compat files). It may – rarely – change a word, so it is part of the identity.
+    /// </summary>
+    public static string Arithmetic { get; } =
+        (System.Runtime.Intrinsics.X86.Avx2.IsSupported && System.Runtime.Intrinsics.X86.Fma.IsSupported) || System.Runtime.Intrinsics.Arm.AdvSimd.Arm64.IsSupported ? "a" : "b";
+
     /// <summary>The version of IRIS without the commit, e.g. "0.6.3".</summary>
     public static string IrisVersion { get; } = typeof(Provenance).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "?";
@@ -28,7 +35,7 @@ public static class Provenance
     {
         // everything that can change the text, one value per line; the memory is not among it: it replaces whole sentences
         // and grows with every correction, which says nothing about the rest
-        var settings = new StringBuilder($"iris provenance 1\nbehaviour {Behaviour}\n");
+        var settings = new StringBuilder($"iris provenance 1\nbehaviour {Behaviour}\narithmetic {Arithmetic}\n");
         var models = new JsonArray();
         foreach (var step in route)
         {
@@ -57,6 +64,7 @@ public static class Provenance
         {
             ["id"] = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(settings.ToString()))),
             ["behaviour"] = Behaviour,
+            ["arithmetic"] = Arithmetic,
             ["iris"] = IrisVersion,
             ["core"] = core,
             ["models"] = models,

@@ -147,7 +147,8 @@ impl Shared {
             }
             self.take_pieces(task);
         }
-        assert!(!self.failed.load(SeqCst), "a thread of the team failed");
+        // taken back, so that the next work of the team does not fail because of this one
+        assert!(!self.failed.swap(false, SeqCst), "a thread of the team failed");
     }
 
     fn take_pieces(&self, task: Task) {

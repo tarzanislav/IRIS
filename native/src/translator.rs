@@ -20,6 +20,9 @@ use super::wishes;
 use super::words::{AvoidedWords, TermEntry, Terms};
 use super::{Id, MarianConfig, MarianTokenizer, ModelFile};
 
+/// Most threads a request may ask for; more would only cost memory and the start of threads.
+pub const MOST_THREADS: usize = 64;
+
 /// Hypotheses computed side by side in one session. More of them share each row of weights read from the main memory, which
 /// is what takes the time; above some thirty the multipliers of the processor are busy and only memory would grow.
 const ROWS: usize = 32;
@@ -197,7 +200,7 @@ impl Translator {
         }
         let mut results = Vec::with_capacity(sentences.len());
         for (((sentence, hidden), seen), own) in sentences.iter().zip(&hidden).zip(seen).zip(own) {
-            let mut result = self.model_text(seen, own, beams, wishes)?;
+            let mut result = self.model_text(seen, own, beams, wishes, go_on)?;
             if let Some(hidden) = hidden {
                 let mut refused = None;
                 if hidden.marks.is_empty() {
@@ -208,7 +211,7 @@ impl Translator {
                 } else {
                     refused =
                         Some("the glossary terms did not survive the translation; translated without the glossary");
-                    result = self.model_text(sentence, None, beams, wishes)?;
+                    result = self.model_text(sentence, None, beams, wishes, go_on)?;
                 }
                 result.note = join_notes(refused.map(str::to_string), result.note);
             }
@@ -228,12 +231,19 @@ impl Translator {
         own: Option<ModelResult>,
         beams: Option<usize>,
         wishes: Wishes,
+        go_on: GoOn,
     ) -> Result<TranslatedSentence, Error> {
         if let Some(own) = own {
-            return self.fulfil(sentence, own, beams, wishes);
+            return self.fulfil(sentence, own, beams, wishes, go_on);
         }
         if self.fits(sentence) {
-            return self.fulfil(sentence, self.run_model(sentence, beams)?, beams, wishes);
+            return self.fulfil(
+                sentence,
+                self.run_model_with(sentence, beams, go_on)?,
+                beams,
+                wishes,
+                go_on,
+            );
         }
         let mut parts = Vec::new();
         self.split(&sentence.encode_utf16().collect::<Vec<_>>(), &mut parts);
@@ -247,7 +257,7 @@ impl Translator {
             )),
         };
         for (i, part) in parts.iter().enumerate() {
-            let part = self.fulfil(part, self.run_model(part, beams)?, beams, wishes)?;
+            let part = self.fulfil(part, self.run_model_with(part, beams, go_on)?, beams, wishes, go_on)?;
             if i > 0 {
                 result.translation.push(' ');
             }
@@ -268,6 +278,7 @@ impl Translator {
         own: ModelResult,
         beams: Option<usize>,
         wishes: Wishes,
+        go_on: GoOn,
     ) -> Result<TranslatedSentence, Error> {
         let result = |translation: String, origin: Origin, note: Option<String>| {
             Ok(TranslatedSentence {
@@ -309,6 +320,7 @@ impl Translator {
                 terms,
                 wishes.avoid,
                 own.output.len(),
+                go_on,
             )?;
             Ok(found.map(|best| self.tokenizer.decode(&best.tokens)))
         };
@@ -332,8 +344,13 @@ impl Translator {
     /// The bare model: translates one sentence as it is (without splitting); `beams` = 1 is greedy, `None` = the beams of the
     /// model. A sentence longer than the positions of the model is refused.
     pub fn run_model(&self, sentence: &str, beams: Option<usize>) -> Result<ModelResult, Error> {
+        self.run_model_with(sentence, beams, &|_| Ok(()))
+    }
+
+    fn run_model_with(&self, sentence: &str, beams: Option<usize>, go_on: GoOn) -> Result<ModelResult, Error> {
         let source = self.tokenizer.encode(sentence);
-        let best = self.generate(&source, beams.unwrap_or_else(|| self.model_beams()))?;
+        let beams = beams.unwrap_or_else(|| self.model_beams());
+        let best = self.generate_all(&[&source], beams, go_on)?.remove(0);
         Ok(self.result(source, best))
     }
 
@@ -764,7 +781,7 @@ impl RouteTranslator {
                     .map_or(1, usize::from)
                     .min(MAX_THREADS)
             })
-            .max(1);
+            .clamp(1, MOST_THREADS);
         let groups = threads.div_ceil(TEAM).min(sources.len().div_ceil(STEP)).max(1);
 
         struct Shared<'a> {
@@ -835,8 +852,9 @@ impl RouteTranslator {
         if let Some(e) = shared.error {
             return Err(e);
         }
-        if total > 0 && !(shared.progress)(total, total) {
-            return Err(Error::Cancelled);
+        if total > 0 {
+            // everything is done: a "stop" now has nothing left to stop
+            (shared.progress)(total, total);
         }
         let mut translated = shared.results.into_iter().flatten();
         Ok(segments

@@ -56,6 +56,11 @@ impl Decoder for DecoderSession<'_> {
     }
 }
 
+/// Most beams for a vocabulary: a beam keeps the best 2 × beams continuations, and more than some dozens only cost memory.
+pub fn most_beams(vocabulary: usize) -> usize {
+    (vocabulary / 2).min(64)
+}
+
 /// Told how many more sentences have ended (also none), some times a second; an error stops the translation.
 pub type GoOn<'a> = &'a dyn Fn(usize) -> Result<(), Error>;
 
@@ -75,10 +80,10 @@ pub fn search(
     let settings = &model.config().search;
     let mut session = model.session();
     let (path, vocabulary) = (session.path(), session.vocab_size());
-    if beams < 1 || beams as u64 * vocabulary as u64 > i32::MAX as u64 {
+    if beams < 1 || beams > most_beams(vocabulary) {
         return Err(Error::Invalid(format!(
             "the number of beams must be 1 to {}",
-            i32::MAX as usize / vocabulary
+            most_beams(vocabulary)
         )));
     }
     let mut running: Vec<(usize, State)> = Vec::new();

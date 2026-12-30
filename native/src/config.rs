@@ -179,6 +179,9 @@ struct RawSearch {
 }
 
 // the same conditions as MarianConfig.Validate in C#
+/// Most positions a model may have (Marian models have 512).
+pub const MOST_POSITIONS: i32 = 16_384;
+
 fn validate(s: Raw, activation: String, special: HashMap<String, i32>, g: RawSearch) -> Result<MarianConfig, Error> {
     let require = |condition: bool, co: &str| if condition { Ok(()) } else { Err(error(co)) };
     require(
@@ -195,6 +198,11 @@ fn validate(s: Raw, activation: String, special: HashMap<String, i32>, g: RawSea
     require(
         s.vocab_size > 0 && s.max_positions > 0,
         "the vocabulary and the positions must not be empty",
+    )?;
+    // a damaged file must not ask for memory that no computer has (the positions are a table of max_positions × d_model)
+    require(
+        s.max_positions <= MOST_POSITIONS,
+        &format!("max_positions must be at most {MOST_POSITIONS}"),
     )?;
     let activation = match activation.as_str() {
         "swish" | "silu" => Activation::Swish,
@@ -229,7 +237,11 @@ fn validate(s: Raw, activation: String, special: HashMap<String, i32>, g: RawSea
     let (Some(bad_tokens), Some(forced_eos)) = (token_list(&g.bad_tokens), token_list(&g.forced_eos)) else {
         return Err(error("the bad and the forced tokens must lie in the vocabulary"));
     };
-    require(g.beams >= 1, "num_beams must be at least 1")?;
+    let most = crate::search::most_beams(s.vocab_size as usize);
+    require(
+        g.beams >= 1 && g.beams as usize <= most,
+        &format!("num_beams must be 1 to {most}"),
+    )?;
     require(
         g.max_length >= 2 && g.max_length - 1 <= s.max_positions,
         &format!("max_length must be 2 to {}", i64::from(s.max_positions) + 1),
