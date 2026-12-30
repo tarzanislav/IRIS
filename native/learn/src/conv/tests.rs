@@ -162,7 +162,11 @@ fn double(values: &[f32]) -> Vec<f64> {
 const WIDTHS: [usize; 7] = [38, 21, 12, 5, 3, 2, 1];
 
 fn cases() -> Vec<(Way, Case)> {
+    // a scale that nearly hides z in the output
+    let mut flat = Case::new(8, 8, (3, 3), 1, (2, 2), 6, &WIDTHS);
+    flat.p.gamma[3] = 1e-4;
     vec![
+        (Way::Winograd, flat),
         (Way::First, Case::new(1, 8, (3, 3), 1, (2, 2), 8, &WIDTHS)),
         (Way::First, Case::new(1, 45, (3, 3), 1, (1, 1), 5, &WIDTHS)),
         (Way::First, Case::new(1, 40, (3, 3), 1, (2, 1), 7, &WIDTHS)),

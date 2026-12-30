@@ -278,9 +278,10 @@ impl ConvLayer {
             conv,
             out: &self.out,
             z: &self.z,
+            output: &self.output,
             gradient,
         };
-        let slopes = normal.slopes(&back.sums(), conv.pixels(), g);
+        let slopes = normal.slopes(&back.sums(&p.beta), conv.pixels(), g);
         let dx = input_gradient.then(|| self.input_gradient.sized(x.len()));
         if self.way == Way::Winograd {
             winograd::backward(path, p, x, &back, &slopes, &mut g.weight, dx, work);

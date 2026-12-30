@@ -50,8 +50,6 @@ impl Moments {
 
     /// Of a whole map (for a convolution that does not gather the sums itself).
     pub fn of(path: KernelPath, z: &[f32], center: &[f32]) -> Self {
-        /// Pixels summed in float.
-        const RUN: usize = 256;
         struct Run<'a>(&'a [f32], &'a [f32], &'a mut [f32]);
         impl Kernel for Run<'_> {
             #[inline(always)]
@@ -72,7 +70,7 @@ impl Moments {
             }
         }
         let channels = center.len();
-        let runs: Vec<&[f32]> = z.chunks(RUN * channels).collect();
+        let runs: Vec<&[f32]> = z.chunks(STRETCH * channels).collect();
         let sums = sum_of_parts(runs.len(), 2 * channels, z.len(), |i, sums| {
             dispatch(path, Run(runs[i], center, sums));
         });
@@ -368,7 +366,39 @@ impl Normal {
     }
 }
 
-/// The maps of a block on the way back: z and the gradient of the output, with their geometry.
+/// Pixels whose sums are gathered in float.
+const STRETCH: usize = 256;
+
+/// Adds Σ gradient · [output > 0] and, after them, Σ gradient · output of every channel.
+struct Products<'a> {
+    output: &'a [f32],
+    gradient: &'a [f32],
+    sums: &'a mut [f32],
+}
+
+impl Kernel for Products<'_> {
+    #[inline(always)]
+    unsafe fn run<L: Lanes>(self) {
+        let channels = self.sums.len() / 2;
+        let (through, products) = (self.sums.as_mut_ptr(), self.sums.as_mut_ptr().add(channels));
+        for (output, gradient) in self
+            .output
+            .chunks_exact(channels)
+            .zip(self.gradient.chunks_exact(channels))
+        {
+            each_vector!(L, channels, |k, n| {
+                let output = L::load_first(output.as_ptr().add(k), n);
+                let gradient = L::load_first(gradient.as_ptr().add(k), n);
+                let v = L::and(gradient, L::above(output, L::zero()));
+                L::store_first(through.add(k), L::add(L::load_first(through.add(k), n), v), n);
+                let product = L::mul_add(gradient, output, L::load_first(products.add(k), n));
+                L::store_first(products.add(k), product, n);
+            });
+        }
+    }
+}
+
+/// The maps of a block on the way back: z, the output and its gradient, with their geometry.
 pub(super) struct Back<'a> {
     pub path: KernelPath,
     pub normal: &'a Normal,
@@ -376,12 +406,43 @@ pub(super) struct Back<'a> {
     pub conv: &'a Level,
     pub out: &'a Level,
     pub z: &'a [f32],
+    pub output: &'a [f32],
     pub gradient: &'a [f32],
 }
 
 impl Back<'_> {
     /// Σ v and Σ v (z − mean) of every channel (see [`Normal::sums`]).
-    pub fn sums(&self) -> Vec<f64> {
+    ///
+    /// The output tells both, and it is smaller than z and needs no search for the winners: the gradient comes through where
+    /// the output a is above zero, and there a = scale · (z − mean) + β. Only where a scale is so small that β would hide
+    /// the rest, z has to be asked.
+    pub fn sums(&self, beta: &[f32]) -> Vec<f64> {
+        let hidden = |(scale, inverse): (&f32, &f32), beta: &f32| scale.abs() < 0.01 * inverse * beta.abs().max(1.0);
+        let scales = self.normal.scale.iter().zip(&self.normal.inverse).zip(beta);
+        if scales.into_iter().any(|(scales, beta)| hidden(scales, beta)) {
+            return self.sums_of_winners();
+        }
+        let channels = self.normal.channels();
+        let maps = |piece: usize| {
+            let part = |map: &'_ [f32]| {
+                let start = piece * STRETCH * channels;
+                start..map.len().min(start + STRETCH * channels)
+            };
+            (&self.output[part(self.output)], &self.gradient[part(self.gradient)])
+        };
+        let pieces = self.out.pixels().div_ceil(STRETCH);
+        let mut sums = sum_of_parts(pieces, 2 * channels, 2 * self.output.len(), |piece, sums| {
+            let (output, gradient) = maps(piece);
+            dispatch(self.path, Products { output, gradient, sums });
+        });
+        let (through, products) = sums.split_at_mut(channels);
+        for (c, product) in products.iter_mut().enumerate() {
+            *product = (*product - f64::from(beta[c]) * through[c]) / f64::from(self.normal.scale[c]);
+        }
+        sums
+    }
+
+    fn sums_of_winners(&self) -> Vec<f64> {
         struct Row<'a>(&'a Back<'a>, usize, usize, &'a mut [f32]);
         impl Kernel for Row<'_> {
             #[inline(always)]
