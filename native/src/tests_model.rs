@@ -9,12 +9,13 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::error::Error;
 use crate::json::{self as own_json, Value};
 
 use super::kernels::{self, exp_a, exp_b, Arithmetic, KernelPath};
 use super::matrix::Matrix;
 use super::search::{self, top};
-use super::translator::{Origin, Packs, Pair, RouteTranslator, Translator, Wishes};
+use super::translator::{Origin, Packs, Pair, RouteTranslator, TranslatedText, Translator, Wishes};
 use super::Id;
 
 fn data(name: &str) -> PathBuf {
@@ -468,13 +469,34 @@ fn threads_keep_translation() {
     for beams in [Some(1), None] {
         let one: Vec<String> = rows
             .iter()
-            .map(|r| translator.translate(r, beams).expect("translation"))
+            .map(|r| translator.translate(r, beams).expect("translation").text)
             .collect();
         assert_eq!(one[1], "   ");
         assert_eq!(one[3], "");
         // all the texts at once: greedy in shared batches
         let texts: Vec<&str> = rows.iter().map(String::as_str).collect();
-        assert_eq!(translator.translate_texts(&texts, beams).expect("texts"), one);
+        let plain = |texts: Vec<TranslatedText>| texts.into_iter().map(|t| t.text).collect::<Vec<_>>();
+        assert_eq!(plain(translator.translate_texts(&texts, beams).expect("texts")), one);
+        for threads in [None, Some(1), Some(3), Some(50)] {
+            let mut calls = Vec::new();
+            let mut progress = |done, total| {
+                calls.push((done, total));
+                true
+            };
+            let all = translator
+                .translate_all(&texts, beams, threads, &mut progress)
+                .expect("texts");
+            assert_eq!(plain(all), one, "{threads:?} threads");
+            assert_eq!(calls.last(), Some(&(texts.len(), texts.len())));
+        }
+        let stopped = translator.translate_all(&texts, None, Some(1), &mut |done, _| done < 3);
+        assert!(matches!(stopped, Err(Error::Cancelled)));
+        assert_eq!(
+            translator
+                .translate_all(&[], beams, None, &mut |_, _| true)
+                .expect("nothing"),
+            []
+        );
         // several threads share one translator
         std::thread::scope(|scope| {
             for thread in 0..4 {
@@ -482,7 +504,7 @@ fn threads_keep_translation() {
                 scope.spawn(move || {
                     for i in (0..rows.len()).map(|i| (i + thread) % rows.len()) {
                         assert_eq!(
-                            translator.translate(&rows[i], beams).expect("translation"),
+                            translator.translate(&rows[i], beams).expect("translation").text,
                             one[i],
                             "thread {thread}"
                         );
@@ -553,7 +575,7 @@ fn real_models_translate_as_iris() {
     for (target, beams, input, translation) in expected {
         let route = b.route("ru", target).expect("route");
         let translator = RouteTranslator::load(&b, route).expect("packs");
-        let result = translator.translate(input, beams).expect("translation");
+        let result = translator.translate(input, beams).expect("translation").text;
         eprintln!("ru → {target} ({}): {result}", KernelPath::preferred().name());
         if result != translation {
             errors.push(format!("ru → {target} '{input}': '{result}', expected '{translation}'"));

@@ -5,6 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use crate::error::Error;
 
@@ -19,6 +21,10 @@ use super::{Id, MarianConfig, MarianTokenizer, ModelFile};
 
 /// At most this many sentences in one greedy batch.
 pub const BATCH: usize = 16;
+
+/// Most threads used when the caller does not say: every thread reads the weights of the whole model, so the memory of the
+/// computer is what limits more of them, and each needs its own working arrays.
+pub const MAX_THREADS: usize = 8;
 
 /// One sentence translated by the bare model: text, the ids the model saw and gave, and the score of the search.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +53,13 @@ pub struct TranslatedSentence {
     pub translation: String,
     pub origin: Origin,
     pub note: Option<String>,
+}
+
+/// A translated text with the layout of the source, and its sentences.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TranslatedText {
+    pub text: String,
+    pub sentences: Vec<TranslatedSentence>,
 }
 
 /// What a translation should contain and do without; by default nothing.
@@ -657,30 +670,39 @@ impl RouteTranslator {
 
     /// Text sentence by sentence along the whole route; the text of one step is the source of the next (sentence by sentence,
     /// as `TranslationService`). `beams` = 1 is greedy, `None` = the beams of each model.
-    pub fn translate(&self, text: &str, beams: Option<usize>) -> Result<String, Error> {
+    pub fn translate(&self, text: &str, beams: Option<usize>) -> Result<TranslatedText, Error> {
         Ok(self.translate_texts(&[text], beams)?.remove(0))
     }
 
     /// Several texts at once (each as [`RouteTranslator::translate`]); greedy translates the sentences of all the texts in
     /// shared batches.
-    pub fn translate_texts(&self, texts: &[&str], beams: Option<usize>) -> Result<Vec<String>, Error> {
+    pub fn translate_texts(&self, texts: &[&str], beams: Option<usize>) -> Result<Vec<TranslatedText>, Error> {
         let segments: Vec<Vec<sentences::Segment>> = texts.iter().map(|t| sentences::split(t)).collect();
-        let sources: Vec<&str> = segments
+        let sources = segments
             .iter()
             .flatten()
             .filter(|s| s.sentence)
-            .map(|s| s.text.as_str())
-            .collect();
-        let mut translations: Vec<Option<String>> = match &self.memory {
-            Some(memory) => sources.iter().map(|s| memory.get(s)).collect::<Result<_, _>>()?,
-            None => vec![None; sources.len()],
-        };
-        let mut sentences: Vec<String> = sources
-            .iter()
-            .zip(&translations)
-            .filter(|(_, t)| t.is_none())
-            .map(|(s, _)| s.to_string())
-            .collect();
+            .map(|s| s.text.as_str());
+        // from the memory, or left for the models
+        let mut done: Vec<TranslatedSentence> = Vec::new();
+        let mut left: Vec<usize> = Vec::new();
+        for source in sources {
+            let remembered = self.memory.as_ref().map_or(Ok(None), |memory| memory.get(source))?;
+            if remembered.is_none() {
+                left.push(done.len());
+            }
+            done.push(TranslatedSentence {
+                source: source.to_string(),
+                origin: if remembered.is_some() {
+                    Origin::Memory
+                } else {
+                    Origin::Model
+                },
+                translation: remembered.unwrap_or_default(),
+                note: None,
+            });
+        }
+        let mut current: Vec<String> = left.iter().map(|&i| done[i].source.clone()).collect();
         for pair in &self.route {
             let translator = self
                 .translators
@@ -691,21 +713,105 @@ impl RouteTranslator {
                 terms: self.terms.get(pair),
                 avoid: self.avoid.as_ref(),
             };
-            let translated = translator.translate_sentences(&sentences, beams, wishes)?;
-            sentences = translated.into_iter().map(|t| t.translation).collect();
+            let translated = translator.translate_sentences(&current, beams, wishes)?;
+            for ((&i, text), step) in left.iter().zip(&mut current).zip(translated) {
+                if step.origin == Origin::Glossary {
+                    done[i].origin = Origin::Glossary;
+                }
+                done[i].note = join_notes(done[i].note.take(), step.note);
+                *text = step.translation;
+            }
         }
-        let missing = translations.iter_mut().filter(|t| t.is_none());
-        missing
-            .zip(sentences)
-            .for_each(|(place, translation)| *place = Some(translation));
-        let mut translations = translations.into_iter().flatten();
+        for (&i, text) in left.iter().zip(current) {
+            done[i].translation = text;
+        }
+        let mut done = done.into_iter();
         Ok(segments
             .iter()
-            .map(|u| {
-                let count = u.iter().filter(|x| x.sentence).count();
-                let text: Vec<String> = translations.by_ref().take(count).collect();
-                sentences::join_segments(u, &text)
+            .map(|segments| {
+                let count = segments.iter().filter(|s| s.sentence).count();
+                let sentences: Vec<TranslatedSentence> = done.by_ref().take(count).collect();
+                let translations: Vec<&str> = sentences.iter().map(|s| s.translation.as_str()).collect();
+                TranslatedText {
+                    text: sentences::join_segments(segments, &translations),
+                    sentences,
+                }
             })
             .collect())
+    }
+
+    /// Many texts in several threads (`None` = as this computer allows, at most [`MAX_THREADS`]); the result does not depend
+    /// on their number. `progress(done, total)` is called after every few texts, one call at a time; when it answers false,
+    /// the rest is not translated and the result is [`Error::Cancelled`].
+    pub fn translate_all(
+        &self,
+        texts: &[&str],
+        beams: Option<usize>,
+        threads: Option<usize>,
+        progress: &mut (dyn FnMut(usize, usize) -> bool + Send),
+    ) -> Result<Vec<TranslatedText>, Error> {
+        let threads = threads
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map_or(1, usize::from)
+                    .min(MAX_THREADS)
+            })
+            .clamp(1, texts.len().max(1));
+        // greedy takes a batch at once; with many threads a smaller one, so that memory does not grow with them
+        let step = match (beams, threads) {
+            (Some(1), ..=4) => BATCH,
+            (Some(1), _) => BATCH / 2,
+            _ => 1,
+        };
+        struct Shared<'a> {
+            results: Vec<Option<TranslatedText>>,
+            done: usize,
+            error: Option<Error>,
+            progress: &'a mut (dyn FnMut(usize, usize) -> bool + Send),
+        }
+        let shared = Mutex::new(Shared {
+            results: vec![None; texts.len()],
+            done: 0,
+            error: None,
+            progress,
+        });
+        let next = AtomicUsize::new(0);
+        let work = || loop {
+            let start = next.fetch_add(step, Ordering::Relaxed);
+            if start >= texts.len() {
+                return;
+            }
+            let end = (start + step).min(texts.len());
+            let translated = self.translate_texts(&texts[start..end], beams);
+            let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
+            match translated {
+                Ok(translated) => {
+                    for (place, text) in shared.results[start..end].iter_mut().zip(translated) {
+                        *place = Some(text);
+                    }
+                    shared.done += end - start;
+                    let done = shared.done;
+                    if shared.error.is_none() && !(shared.progress)(done, texts.len()) {
+                        shared.error = Some(Error::Cancelled);
+                    }
+                }
+                Err(e) => shared.error = shared.error.take().or(Some(e)),
+            }
+            if shared.error.is_some() {
+                next.store(texts.len(), Ordering::Relaxed);
+                return;
+            }
+        };
+        std::thread::scope(|scope| {
+            for _ in 1..threads {
+                scope.spawn(work);
+            }
+            work();
+        });
+        let shared = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
+        match shared.error {
+            Some(e) => Err(e),
+            None => Ok(shared.results.into_iter().flatten().collect()),
+        }
     }
 }

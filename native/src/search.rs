@@ -155,14 +155,13 @@ pub fn beam(d: &mut impl Decoder, n: &SearchSettings) -> Result<Hypothesis, Erro
     let mut is_finished = vec![false; beams];
     let mut improvable = true;
     let mut length = 1usize;
-    let mut all = vec![0f32; beams * vocabulary];
     loop {
-        // log-probabilities of every continuation of every beam plus the score of the beam
-        let logits = d.step(&last_tokens)?;
+        // log-probabilities of every continuation of every beam plus the score of the beam, in the place of the logits
+        let all = d.step(&last_tokens)?;
         for b in 0..beams {
             // with renormalization the reference normalizes again after the restriction – which is one normalization of the
             // restricted logits
-            let row = &mut logits[b * vocabulary..(b + 1) * vocabulary];
+            let row = &mut all[b * vocabulary..(b + 1) * vocabulary];
             if n.renormalize {
                 restrict(row, length, n);
                 kernels::log_softmax(path, row);
@@ -171,13 +170,11 @@ pub fn beam(d: &mut impl Decoder, n: &SearchSettings) -> Result<Hypothesis, Erro
                 restrict(row, length, n);
             }
             let sb = running_scores[b];
-            for (a, &v) in all[b * vocabulary..(b + 1) * vocabulary].iter_mut().zip(row.iter()) {
-                *a = v + sb;
-            }
+            row.iter_mut().for_each(|v| *v += sb);
         }
 
         // the best 2 × beams continuations
-        let best = top(&all, keep);
+        let best = top(all, keep);
         let mut parent = vec![0usize; keep];
         let mut token = vec![0 as Id; keep];
         let mut score = vec![0f32; keep];

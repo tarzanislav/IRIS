@@ -159,6 +159,12 @@ public sealed class TranslationMemory
     /// <summary>The key of a sentence: trimmed, runs of whitespace as one space, Unicode NFC.</summary>
     public static string Key(string sentence)
     {
+        // half of a surrogate pair (a damaged text) cannot be normalized; it becomes the replacement character
+        if (sentence.AsSpan().ContainsAnyInRange('\uD800', '\uDFFF'))
+        {
+            sentence = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(sentence));
+        }
+
         var text = new StringBuilder(sentence.Length);
         var space = false;
         foreach (var c in sentence.Normalize(NormalizationForm.FormC).Trim())

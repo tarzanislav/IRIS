@@ -22,10 +22,11 @@ try
             Options.Parse(rest, ["--greedy", "--ids", "--int8"], ["--beams", "--memory", "--glossary", "--terms", "--avoid", "--adapter"])),
         ["learn", var model, var pairs, var adapter, .. var rest] => Learn(model, pairs, adapter,
             Options.Parse(rest, ["--int8"], ["--epochs", "--batch", "--rate", "--rank", "--smoothing", "--limit", "--layers"])),
+        ["check-core", var model, var texts, .. var rest] => CheckCore(model, texts, Options.Parse(rest, ["--greedy"], ["--limit"])),
         ["check-learning", var model, var adapter, var reference] => CheckLearning(model, adapter, reference),
         // translation for other programs (Kometa) – the lines of a picture are the same word without --models
         ["lines", .. var rest] when rest.Contains("--models") =>
-            LinesCommand.Run(Options.Parse(rest, ["--greedy", "--no-memory", "--no-glossary"], ["--models", "--from", "--to", "--beams", "--adapter", "--avoid"])),
+            LinesCommand.Run(Options.Parse(rest, ["--greedy", "--no-memory", "--no-glossary"], ["--models", "--from", "--to", "--beams", "--adapter", "--avoid", "--core", "--threads"])),
         ["lines", var picture, .. var rest] => Lines(picture, Options.Parse(rest, [], ["--out"])),
         ["ocr", var model, var picture] => Ocr(model, picture),
         ["check-ocr", var model, var folder, .. var rest] => CheckOcr(model, folder, Options.Parse(rest, [], ["--min-text"])),
@@ -184,6 +185,32 @@ static int Learn(string modelPath, string pairsPath, string adapterPath, Options
 }
 
 // F3 against the reference: loss and gradient of an adapter on pairs, as PyTorch computed them (marian_reference.py learning)
+// both cores on the same sentences (one per line): ids and texts always, scores to the bit where C# computes with AVX2 and FMA
+static int CheckCore(string modelPath, string textsPath, Options options)
+{
+    options.NoWords();
+    int? beams = options.Has("--greedy") ? 1 : null;
+    var texts = File.ReadLines(textsPath).Where(l => l.Trim().Length > 0).Take(options.Int("--limit", 1) ?? int.MaxValue).ToList();
+    var translator = Translator.Load(modelPath);
+    using var core = RustCore.Open([new RustStep("xx-yy", modelPath)]);
+    int sameIds = 0, sameScores = 0;
+    foreach (var (text, rust) in texts.Zip(core.RunModel(texts, beams)))
+    {
+        var own = translator.RunModel(text, beams);
+        var isSame = own.SourceIds.AsSpan().SequenceEqual(rust.SourceIds) && own.OutputIds.AsSpan().SequenceEqual(rust.OutputIds) && own.Text == rust.Text;
+        sameIds += isSame ? 1 : 0;
+        sameScores += isSame && BitConverter.SingleToUInt32Bits(own.Score) == BitConverter.SingleToUInt32Bits(rust.Score) ? 1 : 0;
+        if (!isSame)
+        {
+            Console.WriteLine($"{text}\n  C#:   {own.Text} ({own.Score})\n  Rust: {rust.Text} ({rust.Score})");
+        }
+    }
+
+    var toTheBit = Iris.Numerics.VectorPath.Name == "AVX2 + FMA";
+    Console.WriteLine($"{texts.Count} sentences, {(beams == 1 ? "greedy" : "beams")}: same ids and texts {sameIds}, same scores to the bit {sameScores} (C# {Iris.Numerics.VectorPath.Name}, Rust {RustCore.Version})");
+    return texts.Count > 0 && sameIds == texts.Count && (!toTheBit || sameScores == texts.Count) ? 0 : 1;
+}
+
 static int CheckLearning(string modelPath, string adapterPath, string referencePath)
 {
     var translator = Load(modelPath, false, Console.Out);
@@ -832,7 +859,8 @@ static int Version()
         .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "?";
     var plus = version.IndexOf('+');
     Console.WriteLine($"iris {(plus < 0 ? version : version[..plus])}; vectors {Iris.Numerics.VectorPath.Name}; " +
-                      $"{Environment.ProcessorCount} processors; {System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}");
+                      $"{Environment.ProcessorCount} processors; {System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}" +
+                      (RustCore.Version is { } rust ? $"; Rust core {rust}" : ""));
     return 0;
 }
 
@@ -862,12 +890,15 @@ static int Usage()
                                                        translates a test set line by line, chrF against the references
         iris chrf <translations.txt> <references.txt>  chrF (character 6-grams, β = 2, as sacreBLEU)
         iris lines --models <folder> --from <xx> --to <yy> [--beams N | --greedy] [--no-memory] [--no-glossary]
-                   [--adapter <file>]... [--avoid <file>]
+                   [--adapter <file>]... [--avoid <file>] [--core rust [--threads N]]
                                                        for other programs: JSON {"lines": ["…", …]} on stdin → JSON
                                                        {"format":1,"from","to","route":[…],"lines":[…]} on stdout, same order;
                                                        progress {"done","total"} lines on stderr; an error is
                                                        {"format":1,"error":{"code","message"}} (exit 1, usage 2); without a
-                                                       direct model through Czech, then English (ru → cs → sk)
+                                                       direct model through Czech, then English (ru → cs → sk);
+                                                       --core rust: the new core on trial, the same translations faster
+        iris check-core <model.iris> <texts.txt> [--greedy] [--limit N]
+                                                       the core in Rust against the one in C#: ids, texts and scores to the bit
         iris vault create <pairs.tsv> <out.irisvault> --tag <name>
                                                        private licensed pairs into a vault (AES-256-GCM, password; 2 % kept
                                                        only for measuring); the original file is not changed

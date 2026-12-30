@@ -6,8 +6,6 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
 
 use iris_core::json::{self, Value};
 use iris_core::sha256::Sha256;
@@ -36,9 +34,6 @@ fn run() -> Result<(), String> {
         number("--beams").transpose()?
     };
     let threads = number("--threads").transpose()?;
-    let threads = threads
-        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
-        .max(1);
 
     let mut input = Vec::new();
     std::io::stdin().read_to_end(&mut input).map_err(|e| e.to_string())?;
@@ -90,36 +85,10 @@ fn run() -> Result<(), String> {
         }
     }
 
-    // every thread takes the next lines until none is left; greedy takes a batch at once
-    let step = if beams == Some(1) {
-        iris_core::translator::BATCH
-    } else {
-        1
-    };
-    let next = AtomicUsize::new(0);
-    let results = Mutex::new(vec![String::new(); lines.len()]);
-    std::thread::scope(|scope| {
-        let work = || -> Result<(), String> {
-            loop {
-                let start = next.fetch_add(step, Ordering::Relaxed);
-                if start >= lines.len() {
-                    return Ok(());
-                }
-                let end = (start + step).min(lines.len());
-                let done = translator
-                    .translate_texts(&lines[start..end], beams)
-                    .map_err(|e| e.to_string())?;
-                let mut results = results.lock().map_err(|_| "another thread failed")?;
-                for (place, text) in results[start..end].iter_mut().zip(done) {
-                    *place = text;
-                }
-            }
-        };
-        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-        threads
-            .into_iter()
-            .try_for_each(|t| t.join().map_err(|_| "a thread failed".to_string())?)
-    })?;
+    let translated = translator
+        .translate_all(&lines, beams, threads, &mut |_, _| true)
+        .map_err(|e| e.to_string())?;
+    let translated: Vec<String> = translated.into_iter().map(|t| t.text).collect();
 
     let route: Vec<String> = translator.route().iter().map(ToString::to_string).collect();
     println!(
@@ -127,7 +96,7 @@ fn run() -> Result<(), String> {
         Value::from(from.as_str()),
         Value::from(to.as_str()),
         Value::from(route),
-        Value::from(results.into_inner().map_err(|_| "a thread failed")?)
+        Value::from(translated)
     );
     Ok(())
 }

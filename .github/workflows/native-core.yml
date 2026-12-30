@@ -69,6 +69,35 @@ jobs:
             IRIS_CORE_KERNELS=$path cargo test --release --locked
           done
 
+  scores:
+    name: Scores to the bit (real packs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: .NET 10 SDK
+        run: |
+          if ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then sudo apt-get update -q && sudo apt-get install -y -q dotnet-sdk-10.0; fi
+          dotnet --list-sdks
+      - name: Build
+        run: |
+          cargo build --release --locked --manifest-path native/Cargo.toml
+          dotnet build src/Iris.Cli -c Release
+      - name: Packs (SHA-256 checked)
+        run: bash tools/native/packs.sh linux-x64 out/compare
+      - name: The current C# core and the Rust core – ids, texts and scores of the same sentences
+        run: |
+          cut -f2 tools/reference/spoken/ru-cs-sk.tsv | tail -n +2 > /tmp/ru.txt
+          cut -f3 tools/reference/spoken/ru-cs-sk.tsv | tail -n +2 > /tmp/cs.txt
+          iris="dotnet src/Iris.Cli/bin/Release/net10.0/iris.dll"
+          status=0
+          for search in '' --greedy; do
+            $iris check-core out/compare/models/*ru-cs*.iris /tmp/ru.txt $search | tee /tmp/ru.log || status=1
+            $iris check-core out/compare/models/*cs-sk*.iris /tmp/cs.txt $search | tee /tmp/cs.log || status=1
+            echo "::notice title=Scores to the bit::ru→cs $(tail -1 /tmp/ru.log)%0Acs→sk $(tail -1 /tmp/cs.log)"
+          done
+          exit $status
+
   compare:
     name: C# and Rust (${{ matrix.system }})
     runs-on: ${{ matrix.os }}

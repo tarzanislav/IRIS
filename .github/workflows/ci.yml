@@ -32,6 +32,9 @@ jobs:
         run: |
           if ! dotnet --list-sdks 2>/dev/null | grep -q '^10\.'; then sudo apt-get update -q && sudo apt-get install -y -q dotnet-sdk-10.0; fi
           dotnet --list-sdks
+      # the core in Rust, so that the tests compare both cores (native/, docs/jadro-rust.md)
+      - name: Core in Rust
+        run: cargo build --release --locked --manifest-path native/Cargo.toml
       - name: Build
         run: bash tools/ci/dotnet.sh build Iris.slnx -c Release
       - name: Code format (.editorconfig)
@@ -41,12 +44,15 @@ jobs:
       - name: The set of spoken sentences is sound
         run: python3 -I tools/reference/spoken.py check
       - name: Tests
+        env:
+          IRIS_REQUIRE_RUST: '1'
         run: dotnet run --project tests/Iris.Tests -c Release --no-build
       # the same tests on the paths of older processors: AVX without AVX2 and FMA (Sandy and Ivy Bridge), 128-bit
       # vectors only (SSE – Pentium and Celeron, like NEON on ARM), then no vector instructions at all
       - name: Tests without AVX2
         env:
           DOTNET_EnableAVX2: '0'
+          IRIS_CORE_KERNELS: b
         run: dotnet run --project tests/Iris.Tests -c Release --no-build
       - name: Classroom tests as on the server (without the data of cultures)
         env:
@@ -132,6 +138,9 @@ jobs:
           dotnet --list-sdks
       - name: Build and tests
         run: |
+          cargo build --release --locked --manifest-path native/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:IRIS_REQUIRE_RUST = '1'
           dotnet build Iris.slnx -c Release
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           dotnet run --project tests/Iris.Tests -c Release --no-build

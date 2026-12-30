@@ -13,11 +13,13 @@
 //! - [`memory`] – the memory of corrected sentences and the glossary of names,
 //! - [`adapter`] – what IRIS learned from corrections for one model,
 //! - [`translator`] – all of it together, and routes through other languages,
+//! - [`ffi`] – the C interface for other languages (`include/iris_core.h`),
 //! - [`json`], [`sha256`], [`error`] – own small tools.
 
 pub mod adapter;
 pub mod config;
 pub mod error;
+pub mod ffi;
 pub mod json;
 pub mod kernels;
 pub mod marian;
@@ -55,5 +57,5 @@ pub use marian::Marian;
 pub use memory::{Glossary, TranslationMemory};
 pub use model_file::ModelFile;
 pub use tokenizer::MarianTokenizer;
-pub use translator::{Origin, Packs, Pair, RouteTranslator, TranslatedSentence, Translator, Wishes};
+pub use translator::{Origin, Packs, Pair, RouteTranslator, TranslatedSentence, TranslatedText, Translator, Wishes};
 pub use words::{AvoidedWords, Terms};

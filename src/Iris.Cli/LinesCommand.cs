@@ -5,6 +5,7 @@ using Iris.Assistant.Packs;
 using Iris.Learning;
 using Iris.Memory;
 using Iris.Model;
+using Iris.Translation;
 
 namespace Iris.Cli;
 
@@ -39,8 +40,21 @@ internal static class LinesCommand
             var store = new PackStore(models);
             var route = store.Route(from, to)
                 ?? throw new LinesException("route", $"no model or chain of models translates {from} → {to} (installed: {string.Join(", ", store.Installed())})");
+            var rust = UseRust(options.Value("--core"));
             var adapters = Adapters(options.Values("--adapter"), route, store);
             var avoid = Avoided(options.Value("--avoid"));
+            var translations = new JsonArray();
+            var error = Console.Error;
+            if (rust)
+            {
+                foreach (var text in WithRust(lines, from, to, beams, options, store, route, adapters))
+                {
+                    translations.Add((JsonNode?)text);
+                }
+
+                return Answer(from, to, route, translations);
+            }
+
             var service = new TranslationService(
                 store,
                 pair => options.Has("--no-memory") ? TranslationMemory.InMemory() : TranslationMemory.Open(IrisPaths.Memory(pair.ToString())),
@@ -49,23 +63,13 @@ internal static class LinesCommand
                 termsOf: pair => options.Has("--no-glossary") ? null : TranslationService.TermsOfThisComputer(pair),
                 avoid: avoid);
 
-            var translations = new JsonArray();
-            var error = Console.Error;
             for (var i = 0; i < lines.Count; i++)
             {
                 translations.Add((JsonNode?)(lines[i].Trim().Length == 0 ? lines[i] : service.Translate(lines[i], from, to, beams).Text));
                 error.WriteLine(new JsonObject { ["done"] = i + 1, ["total"] = lines.Count }.ToJsonString());
             }
 
-            Write(new JsonObject
-            {
-                ["format"] = Format,
-                ["from"] = from,
-                ["to"] = to,
-                ["route"] = new JsonArray([.. route.Select(p => (JsonNode?)p.ToString())]),
-                ["lines"] = translations,
-            });
-            return 0;
+            return Answer(from, to, route, translations);
         }
         catch (LinesException e)
         {
@@ -75,6 +79,54 @@ internal static class LinesCommand
         {
             return Fail("failed", e.Message, 1);
         }
+    }
+
+    private static int Answer(string from, string to, IReadOnlyList<LanguagePair> route, JsonArray translations)
+    {
+        Write(new JsonObject
+        {
+            ["format"] = Format,
+            ["from"] = from,
+            ["to"] = to,
+            ["route"] = new JsonArray([.. route.Select(p => (JsonNode?)p.ToString())]),
+            ["lines"] = translations,
+        });
+        return 0;
+    }
+
+    // --core rust | csharp: the core in Rust is on trial, so the C# one translates unless the caller wants the other
+    private static bool UseRust(string? core) => core switch
+    {
+        null or "csharp" => false,
+        "rust" when RustCore.Version is not null => true,
+        "rust" => throw new LinesException("usage", "this build of iris does not have the core in Rust"),
+        _ => throw new LinesException("usage", "--core is rust or csharp"),
+    };
+
+    // the same files as the C# core, all lines at once in several threads; an empty line stays as it is
+    private static List<string> WithRust(List<string> lines, string from, string to, int? beams, Options options, PackStore store,
+        IReadOnlyList<LanguagePair> route, Dictionary<LanguagePair, string> adapters)
+    {
+        string? Existing(string path) => !options.Has("--no-glossary") && File.Exists(path) ? path : null;
+        using var core = RustCore.Open(
+            route.Select(p => new RustStep(p.ToString(), store.PathOf(p), adapters.GetValueOrDefault(p), Existing(IrisPaths.Glossary(p.ToString())), Existing(IrisPaths.Terms(p.ToString())))),
+            options.Has("--no-memory") ? null : IrisPaths.Memory($"{from}-{to}"),
+            options.Value("--avoid"));
+        var full = Enumerable.Range(0, lines.Count).Where(i => lines[i].Trim().Length > 0).ToList();
+        void Report(int done) => Console.Error.WriteLine(new JsonObject { ["done"] = done, ["total"] = lines.Count }.ToJsonString());
+        var translated = core.Translate([.. full.Select(i => lines[i])], beams, options.Int("--threads", 1), (done, _) => Report(done == full.Count ? lines.Count : done));
+        if (full.Count == 0 && lines.Count > 0)
+        {
+            Report(lines.Count);
+        }
+
+        var result = lines.ToList();
+        foreach (var (i, text) in full.Zip(translated))
+        {
+            result[i] = text.Text;
+        }
+
+        return result;
     }
 
     // each adapter belongs to the model file it was learned on; one that fits no model of the route is an error, so nobody

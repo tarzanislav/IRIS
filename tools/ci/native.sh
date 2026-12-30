@@ -25,7 +25,14 @@ fail() {
   exit 1
 }
 
-bash tools/ci/dotnet.sh publish src/Iris.Cli -c Release -r "$runtime" -p:PublishAot=true -p:IrisCompat=$compat -o "$publish"
+# the core in Rust as a static library that becomes a part of the file (native/, docs/jadro-rust.md); on Windows with the
+# static C runtime, as NativeAOT has it
+library=native/target/release/libiris_core.a
+case "$rid" in win-*) library=native/target/release/iris_core.lib; export RUSTFLAGS='-C target-feature=+crt-static' ;; esac
+cargo build --release --locked --lib --manifest-path native/Cargo.toml
+[ -f "$library" ] || fail "cargo made no $library"
+bash tools/ci/dotnet.sh publish src/Iris.Cli -c Release -r "$runtime" -p:PublishAot=true -p:IrisCompat=$compat \
+  "-p:IrisRustCore=$(cd "$(dirname "$library")" && { pwd -W 2> /dev/null || pwd; })/$(basename "$library")" -o "$publish"
 iris=$publish/$exe
 [ -f "$iris" ] || fail "the publish made no $exe"
 if command -v file > /dev/null; then file "$iris"; fi
@@ -40,6 +47,18 @@ grep -q 'iris translate' "$work/usage.txt" || fail "iris without arguments did n
 version=$("$iris" version | tr -d '\r')
 echo "$version"
 [[ $version == *"vectors $expected;"* ]] || fail "the file uses other vector instructions than $expected: $version"
+
+# both cores are inside and translate the same: two small random models, en → cs → sk
+[[ $version == *"Rust core "* ]] || fail "the core in Rust is not in the file: $version"
+mkdir -p "$work/models" "$work/home"
+cp native/testdata/mala-f32.iris "$work/models/en-cs.iris"
+cp native/testdata/mala-int8.iris "$work/models/cs-sk.iris"
+for core in csharp rust; do
+  printf '%s' '{"lines":["The film premiere is tonight. IRIS festival!","","night night night"]}' |
+    IRIS_HOME="$work/home" "$iris" lines --models "$work/models" --from en --to sk --core $core > "$work/$core.json" 2> "$work/$core.log" ||
+    fail "iris lines --core $core: $(cat "$work/$core.json" "$work/$core.log")"
+done
+cmp "$work/csharp.json" "$work/rust.json" || fail "the cores translate differently: $(cat "$work/csharp.json" "$work/rust.json")"
 
 # the tokenizer (SentencePiece, NFKC)
 "$iris" tokenize tests/Iris.Tests/testdata/tokenizer/nfkc.model "The premiere is tonight."

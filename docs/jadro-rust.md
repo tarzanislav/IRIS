@@ -1,7 +1,7 @@
 # Prekladové jadro v Ruste (`native/`)
 
-IRIS má mať jedno prekladové jadro, ktoré používa aj Kometa. Toto je jeho základ v Ruste. **Zatiaľ sa do vydaní
-nedostáva** – IRIS prekladá jadrom v C# (`src/Iris.Core`), ktoré je vzorom, kým nové jadro nesplní všetky brány. Aplikácia,
+IRIS má mať jedno prekladové jadro, ktoré používa aj Kometa. Toto je jeho základ v Ruste. **Zatiaľ je na
+skúšku** – IRIS prekladá jadrom v C# (`src/Iris.Core`), ktoré je vzorom, kým nové jadro nesplní všetky brány. Aplikácia,
 učebňa, učenie a čítanie z obrázkov ostávajú v C#.
 
 ## Zásady
@@ -15,11 +15,12 @@ učebňa, učenie a čítanie z obrázkov ostávajú v C#.
 |---|---|
 | Žiadne crates, licencie v NOTICE | splnená, stráži ju CI |
 | Rovnaký text ako C# na skutočných balíkoch, aj bez AVX2 | splnená pre RU→CS a RU→SK (úloha **C# and Rust**) |
-| Rovnaké skóre ako C# | splnená na malých modeloch (zlaté súbory), na skutočných príde s rozhraním C |
+| Rovnaké skóre ako C# na bit | splnená na malých aj skutočných balíkoch RU→CS a CS→SK (`iris check-core`, úloha **Scores to the bit**) |
 | Čas ≤ C# | splnená na všetkých systémoch (0,24–0,60 ×), stráži ju CI |
-| Pamäť ≤ 60 % C# | splnená na referenčnom stroji (0,31–0,51 ×), **na runneroch CI nie** (0,55–1,08 ×, pozri nižšie) |
+| Pamäť najviac „veľkosť modelov trasy + 150 MB“ pri 4 vláknach (vlastník, 30. 12.) | splnená, stráži ju CI |
 | Pojmy, `--avoid`, adaptér, pamäť prekladov a slovník mien ako v C# | splnená, CI ich porovnáva naraz na skutočných balíkoch (`--search wishes`) |
-| Rozhranie C, prepínač v `iris`, vydanie pre všetky systémy | chýba |
+| Rozhranie C a prepínač v `iris` | hotové: `iris lines --core rust`, obe jadrá sú v jednom natívnom súbore |
+| Záznam pôvodu prekladov, prepnutie predvoleného jadra | chýba |
 
 Prvé meranie (120 hovorených viet, 2 vlákna, ten istý stroj, IRIS 0.6.3 → Rust):
 
@@ -35,7 +36,14 @@ Všetkých 480 riadkov bolo rovnakých. Bez AVX2 (cesta `b`, SSE2) proti `-compa
 **Pamäť.** Samotné váhy RU→CS majú 230 MB a pod ne sa nedá ísť. C# potrebuje na rôznych strojoch 341 až 927 MB na ten istý
 preklad (rozhoduje, kedy sa spustí zberač pamäte), takže podiel k nemu na niektorých strojoch splniť nemožno. Jadro v Ruste
 potrebuje všade takmer rovnako: veľkosť balíkov trasy a desiatky MB navyše. CI preto stráži, aby nad veľkosť balíkov neprišlo
-viac než 150 MB; znenie brány určí vlastník.
+viac než 150 MB. Je to len poplach pre vývoj, program sa ním neobmedzuje; viac vlákien pamäť trochu zvyšuje.
+
+## Použitie
+- **`iris lines --core rust`** (`--threads N`): tie isté voľby, súbory a odpoveď ako bez neho; riadky sa prekladajú súbežne.
+  Predvolené je `--core csharp`. `iris version` povie, či program nové jadro má.
+- **C# (`RustCore`):** `RustCore.Open(...)`, `Translate(...)` s priebehom a zrušením; knižnica `iris_core` musí byť pri programe.
+- **Iné jazyky:** rozhranie C v `native/include/iris_core.h` – otvoriť trasu, preložiť zoznam textov, zavrieť; požiadavky a
+  odpovede sú JSON. Kým je verzia 0.x, môže sa meniť. Kometa použije jadro priamo ako balík Rustu.
 
 ## Skúšky
 ```sh

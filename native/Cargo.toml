@@ -8,6 +8,10 @@ license = "Apache-2.0"
 repository = "https://github.com/tarzanislav/IRIS"
 publish = false
 
+[lib]
+# rlib for Rust (Kometa), staticlib for the one native file of iris, cdylib for programs with the .NET runtime
+crate-type = ["rlib", "staticlib", "cdylib"]
+
 # no dependencies, not even for the build or the tests: the owner's rule for the core
 [dependencies]
 

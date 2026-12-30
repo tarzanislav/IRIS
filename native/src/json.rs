@@ -35,6 +35,11 @@ impl Object {
         self.0.iter().rev().find(|(n, _)| n == name).map(|(_, v)| v)
     }
 
+    /// Adds a member at the end.
+    pub fn push(&mut self, name: &str, value: impl Into<Value>) {
+        self.0.push((name.to_string(), value.into()));
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.0.iter().map(|(n, v)| (n.as_str(), v))
     }

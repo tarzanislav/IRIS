@@ -31,6 +31,7 @@ public static class MemoryTests
             Assert.Equal(1, File.ReadAllLines(path).Length, "compacted to what holds");
             Assert.True(TranslationMemory.Open(path).TryGet("The premiere is tonight.", out var kept) && kept == "Premiéra bude dnes večer.", "kept after compacting");
             Assert.Equal("Café dnes", TranslationMemory.Key("Café   dnes "), "Unicode normalization (NFC)");
+            Assert.Equal("film \uFFFD 🎬", TranslationMemory.Key("film \uD83C 🎬"), "half of a surrogate pair does not stop the lookup");
             Assert.Throws<ArgumentException>(() => third.Remember("  ", "x"), "an empty sentence");
         }
         finally

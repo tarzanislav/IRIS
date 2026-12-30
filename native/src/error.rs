@@ -12,12 +12,15 @@ pub enum Error {
     Unsupported(String),
     /// The core was used wrongly, or a part of the task could not be done.
     Invalid(String),
+    /// The caller stopped the translation.
+    Cancelled,
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(e) => write!(f, "{e}"),
+            Self::Cancelled => f.write_str("the translation was cancelled"),
             Self::Format(text) | Self::Unsupported(text) | Self::Invalid(text) => f.write_str(text),
         }
     }

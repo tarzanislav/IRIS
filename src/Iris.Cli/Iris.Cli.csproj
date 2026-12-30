@@ -27,6 +27,20 @@
     <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64')) And '$(IrisCompat)' != 'true'">x86-64-v3</IlcInstructionSet>
     <IlcInstructionSet Condition="$(RuntimeIdentifier.EndsWith('-x64')) And '$(IrisCompat)' == 'true'">x86-64-v2</IlcInstructionSet>
   </PropertyGroup>
+  <!-- The core in Rust (native/, docs/jadro-rust.md). Without it everything works but that core in iris lines.
+       - the native file has it inside: publish with -p:IrisRustCore=<static library> (tools/ci/native.sh)
+       - the build for the .NET runtime takes the library next to it, when a release build of cargo has made one -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true' And '$(IrisRustCore)' != ''">
+    <DirectPInvoke Include="iris_core" />
+    <NativeLibrary Include="$(IrisRustCore)" />
+    <LinkerArg Include="-lgcc_s" Condition="$(RuntimeIdentifier.StartsWith('linux'))" />
+    <LinkerArg Include="ntdll.lib userenv.lib ws2_32.lib dbghelp.lib" Condition="$(RuntimeIdentifier.StartsWith('win'))" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(PublishAot)' != 'true'">
+    <None Include="..\..\native\target\release\libiris_core.so" Condition="Exists('..\..\native\target\release\libiris_core.so')" Link="libiris_core.so" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\native\target\release\libiris_core.dylib" Condition="Exists('..\..\native\target\release\libiris_core.dylib')" Link="libiris_core.dylib" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\native\target\release\iris_core.dll" Condition="Exists('..\..\native\target\release\iris_core.dll')" Link="iris_core.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\Iris.Core\Iris.Core.csproj" />
     <ProjectReference Include="..\Iris.Assistant\Iris.Assistant.csproj" />
