@@ -5,7 +5,7 @@ name: Drawing of lines
 on:
   workflow_dispatch:
   push:
-    branches: ['learn/draw']
+    branches: ['learn/**', 'feat/rust-learn']
     paths: ['native/learn/**', 'tools/native/draw/**', '.github/workflows/draw.yml']
 
 permissions:

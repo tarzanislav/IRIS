@@ -1,0 +1,87 @@
+name: Learning in Rust
+
+# Learning of IRIS in Rust (native/learn, docs in claude/ucenie-v-ruste.md of the project): its tests on every system and
+# every path of kernels, and the step of the line reader in C# and in Rust for Windows, to measure by a double click on
+# other computers (tools/krok-cs/windows).
+
+on:
+  push:
+    branches: ['feat/rust-learn', 'learn/**']
+    paths: ['native/**', 'tools/krok-cs/**', '.github/workflows/learn.yml']
+  pull_request:
+    branches: [main]
+    paths: ['native/learn/**', 'tools/krok-cs/**', '.github/workflows/learn.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: learn-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  # nothing may be downloaded: only the standard library and the core of IRIS
+  CARGO_NET_OFFLINE: 'true'
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.system }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: linux-x64, os: ubuntu-24.04 }
+          - { system: linux-arm64, os: ubuntu-24.04-arm }
+          - { system: win-x64, os: windows-2025 }
+          - { system: osx-arm64, os: macos-15 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Rust of the runner
+        run: rustc --version --verbose && cargo --version
+      - name: Standard library only – the learning and the core, no crates
+        run: |
+          n=$(grep -c '^\[\[package\]\]' native/learn/Cargo.lock)
+          if [ "$n" -ne 2 ]; then echo "::error title=Learning in Rust::$n packages in Cargo.lock – only iris-learn and iris-core may be there"; exit 1; fi
+      - name: Format and lints
+        if: matrix.system == 'linux-x64'
+        working-directory: native/learn
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests of the release build on every path of kernels
+        working-directory: native/learn
+        run: |
+          for path in a b ref; do
+            echo "kernels: $path"
+            IRIS_CORE_KERNELS=$path cargo test --release --locked
+          done
+
+  step:
+    name: Step of the line reader (win-x64)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: '-C target-feature=+crt-static'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build
+        run: |
+          mkdir -p out/krok
+          cargo build --release --locked --manifest-path native/learn/Cargo.toml --example step
+          cp native/learn/target/release/examples/step.exe out/krok/
+          dotnet publish tools/krok-cs/krok-cs.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true \
+            -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out/krok
+          cp tools/krok-cs/windows/* out/krok/
+          ls -la out/krok
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iris-krok-win-x64
+          path: out/krok/

@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The step of the line reader in C#: lines, comparison with Rust, speed (only the public interface of Iris.Vision). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>krok-cs</AssemblyName>
+    <RootNamespace>StepBench</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <NuGetAudit>false</NuGetAudit>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TieredPGO>true</TieredPGO>
+    <IrisSrc Condition="'$(IrisSrc)' == ''">$(MSBuildProjectDirectory)/../../src/</IrisSrc>
+  </PropertyGroup>
+  <!-- in the repository (CI): the projects; here: the libraries built elsewhere (-p:IrisDlls=folder/) -->
+  <ItemGroup Condition="'$(IrisDlls)' == ''">
+    <ProjectReference Include="$(IrisSrc)Iris.Vision/Iris.Vision.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(IrisDlls)' != ''">
+    <Reference Include="Iris.Vision"><HintPath>$(IrisDlls)Iris.Vision.dll</HintPath></Reference>
+    <Reference Include="Iris.Core"><HintPath>$(IrisDlls)Iris.Core.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
