@@ -5,7 +5,7 @@ na štandardnom výstupe v rovnakom poradí. Od verzie 0.6.0.
 
 ```
 iris lines --models <priečinok> --from <xx> --to <yy> [--beams N | --greedy] [--no-memory] [--no-glossary]
-           [--adapter <súbor>]... [--avoid <súbor>]
+           [--adapter <súbor>]... [--avoid <súbor>] [--core rust [--threads N]]
 ```
 
 - `--models` – priečinok s modelmi `.iris`. Smer sa pozná podľa konca názvu: `ru-cs.iris`, `opus-mt-en-sk-int8.iris`,
@@ -21,6 +21,8 @@ iris lines --models <priečinok> --from <xx> --to <yy> [--beams N | --greedy] [-
 - Od 0.6.3 sa z toho istého priečinka použijú aj **pojmy so skloňovaním** (`terms-ru-cs.tsv`, `terms-cs-sk.tsv`);
   `--no-glossary` vypne aj tie.
 - `--avoid <súbor>` (od 0.6.3) – **slová, ktorým sa má preklad vyhnúť**; bez tejto voľby sa nevynecháva nič.
+- `--core rust` (od 0.6.4, na skúšku) – nové jadro v Ruste: rovnaké preklady rýchlejšie a s menšou pamäťou; riadky prekladá
+  súbežne vo viacerých vláknach (`--threads`, inak podľa počítača, najviac 8). Bez voľby prekladá jadro v C#.
 - `--adapter <súbor>` (od 0.6.3) – čo sa IRIS naučil z opráv (`iris learn`). Voľba sa môže opakovať, po jednom adaptéri
   na model trasy; ku ktorému patrí, sa pozná podľa SHA-256 modelu. Adaptér, ktorý nepatrí k žiadnemu modelu trasy, je
   chyba. Zapečatený (súkromný) adaptér tento príkaz neotvorí.
