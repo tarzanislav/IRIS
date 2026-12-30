@@ -9,9 +9,12 @@
 //! - [`config`] – settings of a Marian model and of its search,
 //! - [`sentencepiece`], [`tokenizer`] – text ↔ ids; [`sentences`] – text ↔ sentences,
 //! - [`kernels`] – the arithmetic (AVX2 + FMA, NEON, plain Rust), [`marian`] – the model, [`search`] – the search,
+//! - [`words`], [`wishes`] – terms with inflected forms, words to avoid and the search for them,
+//! - [`adapter`] – what IRIS learned from corrections for one model,
 //! - [`translator`] – all of it together, and routes through other languages,
 //! - [`json`], [`sha256`], [`error`] – own small tools.
 
+pub mod adapter;
 pub mod config;
 pub mod error;
 pub mod json;
@@ -26,6 +29,8 @@ pub mod sentences;
 pub mod sha256;
 pub mod tokenizer;
 pub mod translator;
+pub mod wishes;
+pub mod words;
 
 mod characters;
 
@@ -33,13 +38,17 @@ mod characters;
 mod tests_model;
 #[cfg(test)]
 mod tests_text;
+#[cfg(test)]
+mod tests_wishes;
 
 /// Id of a token (a piece of the vocabulary).
 pub type Id = u32;
 
+pub use adapter::Adapter;
 pub use config::MarianConfig;
 pub use error::Error;
 pub use marian::Marian;
 pub use model_file::ModelFile;
 pub use tokenizer::MarianTokenizer;
-pub use translator::{Packs, Pair, RouteTranslator, Translator};
+pub use translator::{Origin, Packs, Pair, RouteTranslator, TranslatedSentence, Translator, Wishes};
+pub use words::{AvoidedWords, Terms};

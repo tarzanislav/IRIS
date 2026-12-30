@@ -251,7 +251,7 @@ fn upper_set<'a>(cell: &'a OnceLock<HashSet<String>>, list: &[&str]) -> &'a Hash
 
 /// Capital letter as with `OrdinalIgnoreCase` of .NET: a simple mapping of one character to one; "ı" and "ſ" stay (in .NET
 /// they do not equal "i" and "s"), and so do characters whose capital form has several characters.
-fn to_upper(c: char) -> char {
+pub(crate) fn to_upper(c: char) -> char {
     if c == '\u{131}' || c == '\u{17F}' {
         return c;
     }
@@ -284,6 +284,11 @@ fn letter(c: char) -> bool {
 /// `char.IsDigit` – category Nd.
 fn digit(c: char) -> bool {
     in_table(DIGITS, c)
+}
+
+/// `Words.IsWordCharacter` of the C# code: a letter, a digit (`char.IsLetterOrDigit`) or an underscore.
+pub(crate) fn is_word_character(c: char) -> bool {
+    c == '_' || letter(c) || digit(c)
 }
 
 fn in_table(table: &[(u16, u16)], c: char) -> bool {

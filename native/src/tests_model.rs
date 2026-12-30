@@ -14,7 +14,7 @@ use crate::json::{self as own_json, Value};
 use super::kernels::{self, exp_a, exp_b, Arithmetic, KernelPath};
 use super::matrix::Matrix;
 use super::search::{self, top};
-use super::translator::{Packs, Pair, RouteTranslator, Translator};
+use super::translator::{Origin, Packs, Pair, RouteTranslator, Translator, Wishes};
 use super::Id;
 
 fn data(name: &str) -> PathBuf {
@@ -308,7 +308,7 @@ fn translations_of_small_models_as_in_iris() {
             }
             // a sentence that is too long is translated in parts
             let (output, sentences) = p
-                .translate_text(iris["text"]["vstup"].as_str().expect("input"), None)
+                .translate_text(iris["text"]["vstup"].as_str().expect("input"), None, Wishes::default())
                 .expect("text");
             if path.arithmetic() == Arithmetic::A {
                 assert_eq!(output, iris["text"]["vystup"].as_str().expect("output"), "{name}");
@@ -491,15 +491,15 @@ fn threads_keep_translation() {
             }
         });
         // step by step along the route: en-cs, then cs-sk, sentence by sentence
-        let en_cs = translator.translator(&Pair::new("en", "cs")).expect("en-cs");
-        let cs_sk = translator.translator(&Pair::new("cs", "sk")).expect("cs-sk");
-        let sentence = cs_sk
-            .translate_sentence(
-                &en_cs.translate_sentence("night night night", beams).expect("en-cs").0,
-                beams,
-            )
-            .expect("cs-sk")
-            .0;
+        let mut sentence = "night night night".to_string();
+        for pair in [Pair::new("en", "cs"), Pair::new("cs", "sk")] {
+            let step = translator.translator(&pair).expect("model");
+            let translated = step
+                .translate_sentence(&sentence, beams, Wishes::default())
+                .expect("translation");
+            assert_eq!((translated.origin, translated.note), (Origin::Model, None));
+            sentence = translated.translation;
+        }
         assert_eq!(one[2], sentence);
     }
 }

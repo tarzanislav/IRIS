@@ -14,6 +14,7 @@ use super::config::MarianConfig;
 use super::model_file::ModelFile;
 use super::normalizer::SPACE;
 use super::sentencepiece::{SpmModel, SpmTokenizer};
+use super::sentences::is_word_character;
 use super::Id;
 
 pub struct MarianTokenizer {
@@ -188,6 +189,19 @@ impl MarianTokenizer {
             .replace(SPACE, " ")
             .trim()
             .to_string()
+    }
+
+    /// The text a token adds to a translation, a space where a word begins; nothing for a special token.
+    pub(crate) fn text_of(&self, id: Id) -> String {
+        if self.special_ids.contains(&id) {
+            return String::new();
+        }
+        self.piece(id).replace(SPACE, " ")
+    }
+
+    /// Whether a token ends the word before it: it begins with a space or with a character that is in no word.
+    pub(crate) fn starts_word(&self, id: Id) -> bool {
+        !self.special_ids.contains(&id) && self.piece(id).chars().next().is_some_and(|c| !is_word_character(c))
     }
 
     /// Length of a label ">>xxx<<" of the vocabulary at the start of the text, 0 when there is none.

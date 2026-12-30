@@ -1,7 +1,7 @@
 //! The translator – tokenizer, model and search together (`Translator.cs`): sentence by sentence, a sentence that is too
 //! long in parts – and routes through other languages (`PackStore.Route`, `TranslationService`): a direct model, else
-//! through Czech, then through English (RU→SK = ru-cs + cs-sk). Translation memory, glossary, terms and words to avoid
-//! are not here yet – the translation is that of `iris lines --no-memory --no-glossary` without terms.
+//! through Czech, then through English (RU→SK = ru-cs + cs-sk). The translation memory and the glossary of names are not
+//! here yet.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -9,9 +9,12 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Error;
 
+use super::adapter::Adapter;
 use super::marian::Marian;
 use super::search::{self, Hypothesis};
 use super::sentences;
+use super::wishes;
+use super::words::{AvoidedWords, TermEntry, Terms};
 use super::{Id, MarianConfig, MarianTokenizer, ModelFile};
 
 /// At most this many sentences in one greedy batch.
@@ -26,12 +29,29 @@ pub struct ModelResult {
     pub score: f32,
 }
 
-/// A translated sentence and a note when it had to be split.
+/// Where the translation of a sentence came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The model.
+    Model,
+    /// The model with a wanted form of a term.
+    Glossary,
+}
+
+/// A translated sentence, where its translation came from, and a note that says what could not be done.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranslatedSentence {
     pub source: String,
     pub translation: String,
+    pub origin: Origin,
     pub note: Option<String>,
+}
+
+/// What a translation should contain and do without; by default nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Wishes<'a> {
+    pub terms: Option<&'a Terms>,
+    pub avoid: Option<&'a AvoidedWords>,
 }
 
 /// Translator of one Marian model. It does not change after loading, so it can translate in several threads at once (each
@@ -74,77 +94,176 @@ impl Translator {
         self.model.config().search.beams
     }
 
+    /// Adds what IRIS learned for this model. An adapter fits only the very model file it was learned on, so its SHA-256 is
+    /// compared with that of the file the translator was loaded from.
+    pub fn set_adapter(&mut self, adapter: Adapter, model_sha256: &str) -> Result<(), Error> {
+        if !adapter.base_sha256().eq_ignore_ascii_case(model_sha256) {
+            return Err(Error::Format("the adapter was learned on another model file".into()));
+        }
+        self.model.set_adapter(adapter)
+    }
+
     /// Text sentence by sentence; lines, paragraphs and spaces between sentences stay. A sentence too long for the model is
     /// translated in parts. `beams` = 1 is greedy, `None` = the beams of the model.
-    pub fn translate_text(&self, text: &str, beams: Option<usize>) -> Result<(String, Vec<TranslatedSentence>), Error> {
+    pub fn translate_text(
+        &self,
+        text: &str,
+        beams: Option<usize>,
+        wishes: Wishes,
+    ) -> Result<(String, Vec<TranslatedSentence>), Error> {
         let segments = sentences::split(text);
-        let mut translated = Vec::new();
-        for segment in segments.iter().filter(|u| u.sentence) {
-            let (translation, note) = self.translate_sentence(&segment.text, beams)?;
-            translated.push(TranslatedSentence {
-                source: segment.text.clone(),
-                translation,
-                note,
-            });
-        }
-        let texts: Vec<&str> = translated.iter().map(|v| v.translation.as_str()).collect();
+        let translated = segments
+            .iter()
+            .filter(|s| s.sentence)
+            .map(|s| self.translate_sentence(&s.text, beams, wishes))
+            .collect::<Result<Vec<_>, _>>()?;
+        let texts: Vec<&str> = translated.iter().map(|t| t.translation.as_str()).collect();
         Ok((sentences::join_segments(&segments, &texts), translated))
     }
 
     /// Translation of a sentence by the model; a sentence too long for the model is split into parts that fit – at ", ; :" or
-    /// between words, as near the middle as possible – and their translations are joined with a space.
-    pub fn translate_sentence(&self, sentence: &str, beams: Option<usize>) -> Result<(String, Option<String>), Error> {
+    /// between words, as near the middle as possible – and their translations are joined with a space. A term of the wishes
+    /// is translated with one of its forms and the words to avoid are avoided where the model can do it.
+    pub fn translate_sentence(
+        &self,
+        sentence: &str,
+        beams: Option<usize>,
+        wishes: Wishes,
+    ) -> Result<TranslatedSentence, Error> {
         if self.fits(sentence) {
-            return Ok((self.run_model(sentence, beams)?.text, None));
+            return self.fulfil(sentence, self.run_model(sentence, beams)?, beams, wishes);
         }
         let mut parts = Vec::new();
         self.split(&sentence.encode_utf16().collect::<Vec<_>>(), &mut parts);
-        let translations = parts
-            .iter()
-            .map(|c| self.run_model(c, beams).map(|v| v.text))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((
-            translations.join(" "),
-            Some(format!(
+        let mut result = TranslatedSentence {
+            source: sentence.to_string(),
+            translation: String::new(),
+            origin: Origin::Model,
+            note: Some(format!(
                 "the sentence was too long for the model and was translated in {} parts",
                 parts.len()
             )),
-        ))
+        };
+        for (i, part) in parts.iter().enumerate() {
+            let part = self.fulfil(part, self.run_model(part, beams)?, beams, wishes)?;
+            if i > 0 {
+                result.translation.push(' ');
+            }
+            result.translation.push_str(&part.translation);
+            if part.origin == Origin::Glossary {
+                result.origin = Origin::Glossary;
+            }
+            result.note = join_notes(result.note, part.note);
+        }
+        Ok(result)
     }
 
     /// Translations of sentences (each as [`Translator::translate_sentence`]). Greedy translates the sentences that fit in
     /// batches of [`BATCH`] (one decoder session, each sentence its own source) – so the weights of the model are read once for
     /// the whole batch; the result is the same to the bit as one by one.
-    pub fn translate_sentences(&self, sentences: &[String], beams: Option<usize>) -> Result<Vec<String>, Error> {
-        let mut translations: Vec<Option<String>> = vec![None; sentences.len()];
+    pub fn translate_sentences(
+        &self,
+        sentences: &[String],
+        beams: Option<usize>,
+        wishes: Wishes,
+    ) -> Result<Vec<TranslatedSentence>, Error> {
+        let mut own: Vec<Option<ModelResult>> = vec![None; sentences.len()];
         if beams.unwrap_or_else(|| self.model_beams()) == 1 {
             let max = self.model.config().max_positions;
-            let fitting: Vec<(usize, Vec<Id>)> = sentences
+            let mut fitting: Vec<(usize, Vec<Id>)> = sentences
                 .iter()
                 .enumerate()
-                .map(|(i, v)| (i, self.tokenizer.encode(v)))
+                .map(|(i, s)| (i, self.tokenizer.encode(s)))
                 .filter(|(_, ids)| ids.len() <= max)
                 .collect();
-            for chunk in fitting.chunks(BATCH) {
+            for chunk in fitting.chunks_mut(BATCH) {
                 let sources = chunk
                     .iter()
                     .map(|(_, ids)| self.model.encode(ids))
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut session = self.model.session(sources.iter().collect());
                 let hypotheses = search::greedy_batch(&mut session, &self.model.config().search)?;
-                for ((i, _), h) in chunk.iter().zip(hypotheses) {
-                    translations[*i] = Some(self.tokenizer.decode(&h.tokens));
+                for ((i, source), best) in chunk.iter_mut().zip(hypotheses) {
+                    own[*i] = Some(self.result(std::mem::take(source), best));
                 }
             }
         }
         sentences
             .iter()
-            .zip(translations)
-            .map(|(sentence, translation)| match translation {
-                Some(p) => Ok(p),
-                None => self.translate_sentence(sentence, beams).map(|(p, _)| p),
+            .zip(own)
+            .map(|(sentence, own)| match own {
+                Some(own) => self.fulfil(sentence, own, beams, wishes),
+                None => self.translate_sentence(sentence, beams, wishes),
             })
             .collect()
+    }
+
+    /// The translation of a sentence that fits: the model's own when it already has a wanted form of every term and no word to
+    /// avoid, else the best one that fulfils it.
+    fn fulfil(
+        &self,
+        sentence: &str,
+        own: ModelResult,
+        beams: Option<usize>,
+        wishes: Wishes,
+    ) -> Result<TranslatedSentence, Error> {
+        let result = |translation: String, origin: Origin, note: Option<String>| {
+            Ok(TranslatedSentence {
+                source: sentence.to_string(),
+                translation,
+                origin,
+                note,
+            })
+        };
+        let mut wanted = wishes.terms.map_or(Vec::new(), |terms| terms.find(sentence));
+        let mut note = None;
+        if wanted.len() > wishes::MAX_TERMS {
+            note = Some(format!(
+                "the sentence has more than {} terms; translated without them",
+                wishes::MAX_TERMS
+            ));
+            wanted.clear();
+        }
+        let origin = if wanted.is_empty() {
+            Origin::Model
+        } else {
+            Origin::Glossary
+        };
+        let is_clean = !wishes.avoid.is_some_and(|words| words.stand_in(&own.text));
+        if is_clean && wishes::contains_all(&own.text, &wanted) {
+            return result(own.text, origin, note);
+        }
+
+        let search = |terms: &[&TermEntry]| -> Result<Option<String>, Error> {
+            let encoded = self.model.encode(&own.source)?;
+            let rows = wishes::rows(beams.unwrap_or_else(|| self.model_beams()), terms.len());
+            let mut session = self.model.sentence_session(&encoded, rows);
+            let settings = &self.model.config().search;
+            let found = wishes::find(
+                &mut session,
+                settings,
+                &self.tokenizer,
+                terms,
+                wishes.avoid,
+                own.output.len(),
+            )?;
+            Ok(found.map(|best| self.tokenizer.decode(&best.tokens)))
+        };
+        if let Some(text) = search(&wanted)? {
+            return result(text, origin, note);
+        }
+        let not_avoided = || Some("a word to avoid is in the translation".to_string());
+        if wanted.is_empty() {
+            return result(own.text, Origin::Model, join_notes(note, not_avoided()));
+        }
+        note = Some("no translation with the terms was found; translated without them".into());
+        if is_clean {
+            return result(own.text, Origin::Model, note);
+        }
+        match search(&[])? {
+            Some(text) => result(text, Origin::Model, note),
+            None => result(own.text, Origin::Model, join_notes(note, not_avoided())),
+        }
     }
 
     /// The bare model: translates one sentence as it is (without splitting); `beams` = 1 is greedy, `None` = the beams of the
@@ -152,12 +271,16 @@ impl Translator {
     pub fn run_model(&self, sentence: &str, beams: Option<usize>) -> Result<ModelResult, Error> {
         let source = self.tokenizer.encode(sentence);
         let best = self.generate(&source, beams.unwrap_or_else(|| self.model_beams()))?;
-        Ok(ModelResult {
+        Ok(self.result(source, best))
+    }
+
+    fn result(&self, source: Vec<Id>, best: Hypothesis) -> ModelResult {
+        ModelResult {
             text: self.tokenizer.decode(&best.tokens),
             source,
             output: best.tokens,
             score: best.score,
-        })
+        }
     }
 
     /// Searches for the translation of source ids with the given number of beams (1 = greedy).
@@ -194,6 +317,13 @@ impl Translator {
         let place = place.unwrap_or(middle);
         self.split(&trim_units(&text[..place]), parts);
         self.split(&trim_units(&text[place..]), parts);
+    }
+}
+
+fn join_notes(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first}; {second}")),
+        (first, second) => first.or(second),
     }
 }
 
@@ -373,9 +503,20 @@ pub fn route_from(pairs: &HashSet<Pair>, source: &str, target: &str) -> Option<V
 pub struct RouteTranslator {
     route: Vec<Pair>,
     translators: HashMap<Pair, Translator>,
+    terms: HashMap<Pair, Terms>,
+    avoid: Option<AvoidedWords>,
 }
 
 impl RouteTranslator {
+    fn new(route: Vec<Pair>, translators: HashMap<Pair, Translator>) -> Self {
+        Self {
+            route,
+            translators,
+            terms: HashMap::new(),
+            avoid: None,
+        }
+    }
+
     /// Loads the models of a route (side by side, each in its own thread).
     pub fn load(packs: &Packs, route: Vec<Pair>) -> Result<Self, Error> {
         let mut distinct: Vec<Pair> = Vec::new();
@@ -405,7 +546,7 @@ impl RouteTranslator {
             let translator = translator.map_err(|e| Error::Invalid(format!("model {pair}: {e}")))?;
             translators.insert(pair, translator);
         }
-        Ok(Self { route, translators })
+        Ok(Self::new(route, translators))
     }
 
     /// Loads the models of a route from the given files.
@@ -421,7 +562,7 @@ impl RouteTranslator {
             let p = Translator::load(path).map_err(|e| Error::Invalid(format!("model {pair}: {e}")))?;
             translators.insert(pair.clone(), p);
         }
-        Ok(Self { route, translators })
+        Ok(Self::new(route, translators))
     }
 
     pub fn route(&self) -> &[Pair] {
@@ -433,9 +574,23 @@ impl RouteTranslator {
         self.translators.get(pair)
     }
 
+    pub fn translator_mut(&mut self, pair: &Pair) -> Option<&mut Translator> {
+        self.translators.get_mut(pair)
+    }
+
     /// The translators of the route, to change them (tests: kernels).
     pub fn translators_mut(&mut self) -> impl Iterator<Item = &mut Translator> {
         self.translators.values_mut()
+    }
+
+    /// Terms with inflected forms of one step of the route (e.g. of ru-cs and of cs-sk for ru → sk).
+    pub fn set_terms(&mut self, pair: Pair, terms: Terms) {
+        self.terms.insert(pair, terms);
+    }
+
+    /// Words to avoid at every step of the route.
+    pub fn set_avoid(&mut self, words: AvoidedWords) {
+        self.avoid = Some(words);
     }
 
     /// Text sentence by sentence along the whole route; the text of one step is the source of the next (sentence by sentence,
@@ -459,7 +614,12 @@ impl RouteTranslator {
                 .translators
                 .get(pair)
                 .ok_or_else(|| Error::Invalid(format!("model {pair} is missing")))?;
-            sentences = translator.translate_sentences(&sentences, beams)?;
+            let wishes = Wishes {
+                terms: self.terms.get(pair),
+                avoid: self.avoid.as_ref(),
+            };
+            let translated = translator.translate_sentences(&sentences, beams, wishes)?;
+            sentences = translated.into_iter().map(|t| t.translation).collect();
         }
         let mut translations = sentences.into_iter();
         Ok(segments

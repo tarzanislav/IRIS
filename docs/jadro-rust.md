@@ -18,7 +18,8 @@ učebňa, učenie a čítanie z obrázkov ostávajú v C#.
 | Rovnaké skóre ako C# | splnená na malých modeloch (zlaté súbory), na skutočných príde s rozhraním C |
 | Čas ≤ C# | splnená na všetkých systémoch (0,24–0,60 ×), stráži ju CI |
 | Pamäť ≤ 60 % C# | splnená na referenčnom stroji (0,31–0,51 ×), **na runneroch CI nie** (0,55–1,08 ×, pozri nižšie) |
-| Pojmy, `--avoid`, adaptér, pamäť prekladov, slovník mien | chýba |
+| Pojmy, `--avoid` a adaptér ako v C# | splnená, CI ich porovnáva naraz na skutočných balíkoch (`--search wishes`) |
+| Pamäť prekladov, slovník mien | chýba |
 | Rozhranie C, prepínač v `iris`, vydanie pre všetky systémy | chýba |
 
 Prvé meranie (120 hovorených viet, 2 vlákna, ten istý stroj, IRIS 0.6.3 → Rust):

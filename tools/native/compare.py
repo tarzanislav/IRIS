@@ -2,14 +2,16 @@
 """The Rust core against the C# core on real packs: the same invented Russian sentences (tools/reference/spoken) through
 `iris lines` and through the example `lines` of native/ – every line must be the same; time and peak memory are reported.
 
-  compare.py --iris "<command>" --native <path of lines> --models <folder> [--to cs sk] [--search beam greedy]
+  compare.py --iris "<command>" --native <path of lines> --models <folder> [--to cs sk] [--search beam greedy wishes]
              [--same 100] [--max-time 1.0] [--max-memory 0.6] [--max-overhead 150]
 
+The search "wishes" is a beam search with the terms of tools/reference/spoken, a few words to avoid and an adapter of
+small random numbers for the pack of ru→cs, so that every part of a translation is compared.
 --same is the least share of equal lines in percent; --max-time and --max-memory are the greatest ratios Rust / C#;
 --max-overhead is the most memory in MB the Rust core may take above the size of the packs of the route.
 Standard library only. Memory is measured on Linux and macOS.
 """
-import argparse, json, os, shlex, subprocess, sys, tempfile, time
+import argparse, array, hashlib, json, os, random, shlex, shutil, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
 SPOKEN = Path(__file__).resolve().parent.parent / "reference" / "spoken" / "ru-cs-sk.tsv"
@@ -19,6 +21,32 @@ def sentences():
     rows = [l.split("\t") for l in SPOKEN.read_text(encoding="utf-8").splitlines() if l and not l.startswith("#")]
     column = rows[0].index("ru")
     return [r[column] for r in rows[1:]]
+
+
+# words that the packs use in the translations of these sentences, so that they have to look for others
+AVOID = "# words to avoid, only for the comparison\nmotor*\ndobře\ndobre\nještě\nešte\nteď\nteraz\nvod*\n"
+
+
+def write_adapter(model, path):
+    """An adapter of rank 4 for the queries and values of a pack: random numbers, only to compare the arithmetic."""
+    with open(model, "rb") as f:
+        sha256 = hashlib.file_digest(f, "sha256").hexdigest()
+        f.seek(8)
+        size = struct.unpack("<Q", f.read(8))[0]
+        header = json.loads(f.read(size))
+    numbers, rank, tensors, data = random.Random(1), 4, [], bytearray()
+    layers = [t for t in header["tensors"] if t["name"].endswith((".q.w", ".v.w"))]
+    for t in layers:
+        outputs, inputs = t["shape"]
+        for part, shape in (("lora_a", [rank, inputs]), ("lora_b", [outputs, rank])):
+            data += bytes(-len(data) % 64)
+            values = array.array("f", (numbers.uniform(-0.03, 0.03) for _ in range(shape[0] * shape[1])))
+            tensors.append({"name": f"{t['name'][:-2]}.{part}", "dtype": "f32", "shape": shape, "offset": len(data), "length": 4 * len(values)})
+            data += values.tobytes()
+    config = {"rank": rank, "alpha": 8.0, "base_sha256": sha256, "layers": [t["name"][:-2] for t in layers]}
+    text = json.dumps({"format": 1, "kind": "iris-adapter", "config": config, "provenance": {}, "tensors": tensors, "blobs": []}).encode()
+    start = b"IRISMDL1" + struct.pack("<Q", len(text)) + text
+    Path(path).write_bytes(start + bytes(-len(start) % 64) + data)
 
 
 def run(command, data, env):
@@ -49,7 +77,7 @@ def main():
     p.add_argument("--native", required=True)
     p.add_argument("--models", required=True)
     p.add_argument("--to", nargs="+", default=["cs", "sk"])
-    p.add_argument("--search", nargs="+", default=["beam", "greedy"], choices=["beam", "greedy"])
+    p.add_argument("--search", nargs="+", default=["beam", "greedy"], choices=["beam", "greedy", "wishes"])
     p.add_argument("--same", type=float, default=100)
     p.add_argument("--max-time", type=float)
     p.add_argument("--max-memory", type=float)
@@ -62,11 +90,19 @@ def main():
     problems, table = [], ["| direction | search | same lines | time C# → Rust | memory C# → Rust |", "|---|---|---|---|---|"]
     with tempfile.TemporaryDirectory() as home:
         env = {**os.environ, "IRIS_HOME": home}
+        adapter, avoid = Path(home, "test-adapter.iris"), Path(home, "avoid.txt")
+        if "wishes" in o.search:
+            avoid.write_text(AVOID, encoding="utf-8")
+            for terms in SPOKEN.parent.glob("terms-*.tsv"):
+                shutil.copy(terms, home)
+            write_adapter(next(Path(o.models).glob("*ru-cs*.iris")), adapter)
+        wishes = ["--avoid", str(avoid), "--adapter", str(adapter)]
         for to in o.to:
             for search in o.search:
                 options = ["--models", o.models, "--from", "ru", "--to", to] + (["--greedy"] if search == "greedy" else [])
-                old, t0, m0 = run(iris + ["lines", "--no-memory", "--no-glossary"] + options, data, env)
-                new, t1, m1 = run([o.native] + options, data, env)
+                plain = search != "wishes"
+                old, t0, m0 = run(iris + ["lines", "--no-memory"] + options + (["--no-glossary"] if plain else wishes), data, env)
+                new, t1, m1 = run([o.native] + options + ([] if plain else ["--terms", home] + wishes), data, env)
                 where = f"ru→{to} {search}"
                 if old["route"] != new["route"] or not len(old["lines"]) == len(new["lines"]) == len(lines):
                     sys.exit(f"{where}: another route or number of lines")

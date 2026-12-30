@@ -1,14 +1,17 @@
 //! Translates lines like `iris lines --no-memory --no-glossary`, to compare the two cores (`tools/native/compare.py`):
-//! `lines --models <folder> --from ru --to sk [--greedy | --beams N] [--threads N]`, `{"lines": […]}` or `[…]` on the
+//! `lines --models <folder> --from ru --to sk [--greedy | --beams N] [--threads N] [--terms <folder of terms-*.tsv>]
+//! [--avoid <file>] [--adapter <file>]`, `{"lines": […]}` or `[…]` on the
 //! standard input, `{"format":1,"from":…,"to":…,"route":[…],"lines":[…]}` on the standard output.
 
 use std::io::Read;
+use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use iris_core::json::{self, Value};
-use iris_core::{Packs, RouteTranslator};
+use iris_core::sha256::Sha256;
+use iris_core::{Adapter, AvoidedWords, Packs, RouteTranslator, Terms};
 
 fn main() -> ExitCode {
     match run() {
@@ -54,7 +57,31 @@ fn run() -> Result<(), String> {
     let route = packs
         .route(from, to)
         .ok_or_else(|| format!("no models for {from}-{to}"))?;
-    let translator = RouteTranslator::load(&packs, route).map_err(|e| e.to_string())?;
+    let mut translator = RouteTranslator::load(&packs, route.clone()).map_err(|e| e.to_string())?;
+    if let Some(folder) = option("--terms") {
+        for pair in &route {
+            let path = Path::new(folder).join(format!("terms-{pair}.tsv"));
+            if path.is_file() {
+                translator.set_terms(pair.clone(), Terms::load(&path).map_err(|e| e.to_string())?);
+            }
+        }
+    }
+    if let Some(path) = option("--avoid") {
+        translator.set_avoid(AvoidedWords::load(Path::new(path)).map_err(|e| e.to_string())?);
+    }
+    if let Some(path) = option("--adapter") {
+        let adapter = Adapter::load(Path::new(path)).map_err(|e| e.to_string())?;
+        for pair in &route {
+            let mut hash = Sha256::new();
+            let mut file = std::fs::File::open(packs.path_of(pair)).map_err(|e| e.to_string())?;
+            std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+            let sha256 = hash.hex();
+            if sha256 == adapter.base_sha256() {
+                let step = translator.translator_mut(pair).ok_or("no translator")?;
+                step.set_adapter(adapter.clone(), &sha256).map_err(|e| e.to_string())?;
+            }
+        }
+    }
 
     // every thread takes the next lines until none is left; greedy takes a batch at once
     let step = if beams == Some(1) {

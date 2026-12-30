@@ -9,22 +9,32 @@
 
 use crate::error::Error;
 
+use super::adapter::{Adapter, LowRank};
 use super::config::{Activation, MarianConfig};
 use super::kernels::{self, KernelPath};
 use super::matrix::Matrix;
 use super::model_file::ModelFile;
 use super::Id;
 
-/// A dense layer y = x · Wᵀ + b (W `[outputs, inputs]`, float32 or int8).
+/// A dense layer y = x · Wᵀ + b (W `[outputs, inputs]`, float32 or int8); with a learned low-rank part also
+/// + scale · (x · Aᵀ) · Bᵀ.
 struct Dense {
     weights: Matrix,
     bias: Vec<f32>,
+    learned: Option<(LowRank, f32)>,
 }
 
 impl Dense {
     fn apply(&self, path: KernelPath, x: &[f32], rows: usize, y: &mut Vec<f32>) {
         y.resize(rows * self.weights.rows(), 0.0);
         self.weights.linear(path, x, rows, Some(&self.bias), y);
+        if let Some((low, scale)) = &self.learned {
+            let mut h = vec![0f32; rows * low.a.rows()];
+            low.a.linear(path, x, rows, None, &mut h);
+            let mut delta = vec![0f32; y.len()];
+            low.b.linear(path, &h, rows, None, &mut delta);
+            kernels::add_scaled(y, &delta, *scale);
+        }
     }
 }
 
@@ -94,6 +104,7 @@ impl Marian {
             Ok(Dense {
                 weights: file.matrix(&format!("{name}.w"), outputs, inputs)?,
                 bias: file.f32(&format!("{name}.b"), &[outputs])?,
+                learned: None,
             })
         };
         let norm = |name: &str| -> Result<Norm, Error> {
@@ -163,6 +174,50 @@ impl Marian {
     /// The same model with other kernels (tests, comparison of the arithmetics).
     pub fn set_path(&mut self, path: KernelPath) {
         self.path = path;
+    }
+
+    /// Adds what was learned for this model, in the place of an earlier adapter (the caller checks that the adapter belongs
+    /// to the file of the model). An adapter that does not fit changes nothing.
+    pub fn set_adapter(&mut self, adapter: Adapter) -> Result<(), Error> {
+        let mut layers = adapter.layers;
+        let mut used = 0;
+        for (name, dense) in self.dense_layers() {
+            if let Some(low) = layers.get(&name) {
+                if low.a.columns() != dense.weights.columns() || low.b.rows() != dense.weights.rows() {
+                    return Err(Error::Format(format!("the adapter does not fit the model: {name}")));
+                }
+                used += 1;
+            }
+        }
+        if used != layers.len() {
+            return Err(Error::Format("the adapter has layers the model does not have".into()));
+        }
+        for (name, dense) in self.dense_layers() {
+            dense.learned = layers.remove(&name).map(|low| (low, adapter.scale));
+        }
+        Ok(())
+    }
+
+    /// Every dense layer with its name in the model file.
+    fn dense_layers(&mut self) -> Vec<(String, &mut Dense)> {
+        let mut all = Vec::new();
+        fn attention(name: String, a: &mut Attention) -> [(String, &mut Dense); 4] {
+            [("q", &mut a.q), ("k", &mut a.k), ("v", &mut a.v), ("o", &mut a.o)]
+                .map(|(part, d)| (format!("{name}.{part}"), d))
+        }
+        fn ffn(name: String, f: &mut Ffn) -> [(String, &mut Dense); 2] {
+            [(format!("{name}.1"), &mut f.up), (format!("{name}.2"), &mut f.down)]
+        }
+        for (i, layer) in self.encoder.iter_mut().enumerate() {
+            all.extend(attention(format!("enc.{i}.attn"), &mut layer.attention));
+            all.extend(ffn(format!("enc.{i}.ffn"), &mut layer.ffn));
+        }
+        for (i, layer) in self.decoder.iter_mut().enumerate() {
+            all.extend(attention(format!("dec.{i}.self"), &mut layer.own));
+            all.extend(attention(format!("dec.{i}.cross"), &mut layer.cross));
+            all.extend(ffn(format!("dec.{i}.ffn"), &mut layer.ffn));
+        }
+        all
     }
 
     /// The encoder over the ids of a source sentence (as the tokenizer gives them, with the end of sentence).
