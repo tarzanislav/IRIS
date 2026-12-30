@@ -5,7 +5,7 @@ use std::arch::aarch64::*;
 use super::Register;
 
 #[derive(Clone, Copy)]
-pub(crate) struct Neon(float32x4_t);
+pub(crate) struct Neon(pub(crate) float32x4_t);
 
 impl Register for Neon {
     const LANES: usize = 4;
