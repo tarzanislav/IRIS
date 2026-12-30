@@ -54,20 +54,7 @@ public sealed unsafe partial class RustCore : IDisposable
             throw new InvalidOperationException("this build of IRIS does not have the core in Rust");
         }
 
-        var request = new JsonObject
-        {
-            ["route"] = new JsonArray([.. route.Select(s => (JsonNode)new JsonObject
-            {
-                ["pair"] = s.Pair,
-                ["model"] = s.Model,
-                ["adapter"] = s.Adapter,
-                ["glossary"] = s.Glossary,
-                ["terms"] = s.Terms,
-            })]),
-            ["memory"] = memory,
-            ["avoid"] = avoid,
-        };
-        var bytes = Bytes(request);
+        var bytes = Bytes(Request(route, memory, avoid));
         RouteHandle handle;
         int code;
         Answer answer;
@@ -80,9 +67,40 @@ public sealed unsafe partial class RustCore : IDisposable
         return new RustCore(handle);
     }
 
+    /// <summary>The provenance as this core tells it to programs without .NET; the same as <see cref="Provenance.Of"/>.</summary>
+    internal static JsonObject ProvenanceOf(IEnumerable<RustStep> route, int? beams = null, string? memory = null, string? avoid = null)
+    {
+        var request = Request(route, memory, avoid);
+        request["beams"] = beams;
+        var bytes = Bytes(request);
+        int code;
+        Answer answer;
+        fixed (byte* p = bytes)
+        {
+            code = CoreProvenance(p, (nuint)bytes.Length, out answer);
+        }
+
+        return Read(code, answer)!.AsObject();
+    }
+
+    private static JsonObject Request(IEnumerable<RustStep> route, string? memory, string? avoid) =>
+        new()
+        {
+            ["route"] = new JsonArray([.. route.Select(s => (JsonNode)new JsonObject
+            {
+                ["pair"] = s.Pair,
+                ["model"] = s.Model,
+                ["adapter"] = s.Adapter,
+                ["glossary"] = s.Glossary,
+                ["terms"] = s.Terms,
+            })]),
+            ["memory"] = memory,
+            ["avoid"] = avoid,
+        };
+
     /// <summary>
     /// Translates texts with the layout they have; beams = 1 is greedy, null = the beams of each model; threads null = as the
-    /// core likes. Progress counts texts and comes from any thread, one call at a time.
+    /// core likes. Progress is how much of the work is done, counted in texts, and comes from any thread, one call at a time.
     /// </summary>
     public IReadOnlyList<RustTranslation> Translate(IReadOnlyList<string> texts, int? beams = null, int? threads = null,
         Action<int, int>? progress = null, CancellationToken cancellation = default)
@@ -181,7 +199,7 @@ public sealed unsafe partial class RustCore : IDisposable
 
         public System.Runtime.ExceptionServices.ExceptionDispatchInfo? Error { get; private set; }
 
-        /// <summary>The core asks after every sentence, so also when no more texts are finished.</summary>
+        /// <summary>The core asks some times a second, so also when no more texts are finished.</summary>
         public bool GoOn(int done, int total)
         {
             try
@@ -224,6 +242,10 @@ public sealed unsafe partial class RustCore : IDisposable
             return true;
         }
     }
+
+    [LibraryImport(Library, EntryPoint = "iris_core_provenance")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
+    private static partial int CoreProvenance(byte* request, nuint length, out Answer answer);
 
     [LibraryImport(Library, EntryPoint = "iris_core_behaviour")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

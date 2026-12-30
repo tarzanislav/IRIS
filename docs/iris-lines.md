@@ -78,7 +78,8 @@ mieste). Prázdny text sa vráti prázdny.
 - Súbory používateľa sú tu len ako SHA-256, bez ciest, názvov a obsahu; `null` = súbor sa nepoužil.
 
 ## Priebeh (stderr)
-Po každej položke jeden riadok JSON: `{"done": 1, "total": 2}`.
+Po každej položke jeden riadok JSON: `{"done": 1, "total": 2}`. Jadro v Ruste prekladá veľa viet naraz, preto je pri ňom `done`
+podiel hotovej práce prepočítaný na položky (môže preskočiť číslo); `total` dosiahne až na konci.
 
 ## Chyby (stdout)
 ```json

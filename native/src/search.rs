@@ -56,17 +56,21 @@ impl Decoder for DecoderSession<'_> {
     }
 }
 
+/// Told how many more sentences have ended (also none), some times a second; an error stops the translation.
+pub type GoOn<'a> = &'a dyn Fn(usize) -> Result<(), Error>;
+
 /// Searches for the translations of many sentences, `at_once` of them side by side in one session: every row of weights
 /// read from memory then serves all their hypotheses. When a sentence has ended, the next one takes its place, so sentences
 /// of different lengths do not wait for each other. `sources` gives the encoded sentences one after another; `done` gets
-/// each translation as soon as it is known, with the number of its sentence, and can stop the search by an error. Each sentence gets the same to the bit as if
+/// each translation as soon as it is known, with the number of its sentence; `go_on` is asked after every token. Each sentence gets the same to the bit as if
 /// it were translated alone. `beams` = 1 is greedy.
 pub fn search(
     model: &Marian,
     beams: usize,
     at_once: usize,
     sources: &mut dyn FnMut() -> Result<Option<EncodedSource>, Error>,
-    done: &mut dyn FnMut(usize, Hypothesis) -> Result<(), Error>,
+    done: &mut dyn FnMut(usize, Hypothesis),
+    go_on: GoOn,
 ) -> Result<(), Error> {
     let settings = &model.config().search;
     let mut session = model.session();
@@ -108,11 +112,14 @@ pub fn search(
         );
         let mut parents = Vec::with_capacity(running.len() * beams);
         let mut still_running = Vec::with_capacity(running.len());
-        let mut first = 0;
+        let (mut first, mut ended) = (0, 0);
         for (sentence, mut state) in running {
             let count = state.last_tokens().len();
             match state.advance(&found[first..first + count], settings) {
-                Step::Ended(best) => done(sentence, best)?,
+                Step::Ended(best) => {
+                    done(sentence, best);
+                    ended += 1;
+                }
                 Step::GoesOn(from) => {
                     parents.extend(from.into_iter().map(|b| first + b));
                     still_running.push((sentence, state));
@@ -122,6 +129,7 @@ pub fn search(
         }
         running = still_running;
         session.reorder(&parents);
+        go_on(ended)?;
     }
 }
 

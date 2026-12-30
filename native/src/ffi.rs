@@ -23,6 +23,7 @@ use crate::sha256::Sha256;
 
 use super::adapter::Adapter;
 use super::memory::{Glossary, TranslationMemory};
+use super::provenance::{provenance, StepFiles};
 use super::translator::{Origin, Pair, RouteTranslator};
 use super::words::{AvoidedWords, Terms};
 
@@ -45,8 +46,8 @@ pub struct IrisBytes {
     length: usize,
 }
 
-/// Called after every few texts with (done, total, the pointer of the caller), one call at a time but from any thread;
-/// 0 stops the translation.
+/// Called some times a second with (done, total, the pointer of the caller), one call at a time but from any thread: how much
+/// of the work is done, counted in texts; 0 stops the translation.
 pub type IrisProgress = Option<unsafe extern "C" fn(usize, usize, *mut c_void) -> c_int>;
 
 /// "0.1.0" – a static text ending with a zero byte.
@@ -88,6 +89,25 @@ pub unsafe extern "C" fn iris_core_open(
             OK
         }
         // SAFETY: as above
+        Err(e) => unsafe { fail(answer, &e) },
+    }
+}
+
+/// What the translations of a route are made with ([`provenance`]). It opens nothing, so it can run next to a translation.
+///
+/// # Safety
+/// `request` has `length` bytes; `answer` can be written.
+#[no_mangle]
+pub unsafe extern "C" fn iris_core_provenance(request: *const u8, length: usize, answer: *mut IrisBytes) -> c_int {
+    if answer.is_null() {
+        return FAILED;
+    }
+    // SAFETY: as the documentation of the function says
+    match guard(|| provenance_of(&unsafe { read(request, length) }?)) {
+        Ok(value) => {
+            unsafe { give(answer, value.to_string()) };
+            OK
+        }
         Err(e) => unsafe { fail(answer, &e) },
     }
 }
@@ -248,6 +268,25 @@ fn number(value: &Value, name: &str) -> Result<Option<usize>, Error> {
             .map(Some)
             .ok_or_else(|| Error::Format(format!("{name} is not a whole number from 1"))),
     }
+}
+
+fn provenance_of(request: &Value) -> Result<Value, Error> {
+    let path = |value: &Value, name: &str| Ok::<_, Error>(text(value, name)?.map(PathBuf::from));
+    let steps = request["route"].as_array().unwrap_or_default();
+    let route = steps.iter().map(|step| {
+        Ok(StepFiles {
+            pair: text(step, "pair")?
+                .and_then(Pair::parse)
+                .ok_or_else(|| Error::Format("a step without a pair".into()))?,
+            model: path(step, "model")?.ok_or_else(|| Error::Format("a step without a model".into()))?,
+            adapter: path(step, "adapter")?,
+            glossary: path(step, "glossary")?,
+            terms: path(step, "terms")?,
+        })
+    });
+    let route = route.collect::<Result<Vec<_>, Error>>()?;
+    let (memory, avoid) = (path(request, "memory")?, path(request, "avoid")?);
+    provenance(&route, number(request, "beams")?, memory.as_deref(), avoid.as_deref())
 }
 
 fn open(request: &Value) -> Result<RouteTranslator, Error> {

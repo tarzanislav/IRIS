@@ -365,9 +365,8 @@ fn side_by_side_equals_one_by_one() {
                     let mut next = || Ok(left.next().map(encode));
                     let mut done = |i: usize, h: search::Hypothesis| {
                         found[i] = Some((h.tokens, h.score.to_bits()));
-                        Ok(())
                     };
-                    search::search(m, beams, at_once, &mut next, &mut done).expect("search");
+                    search::search(m, beams, at_once, &mut next, &mut done, &|_| Ok(())).expect("search");
                     found
                 };
                 let alone: Vec<_> = (0..sentences.len()).flat_map(|i| search(i..i + 1, 1)).collect();

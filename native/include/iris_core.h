@@ -25,8 +25,8 @@ enum {
     IRIS_CORE_CANCELLED = 2 /* the progress function returned 0 */
 };
 
-/* Called with every finished text, and after every sentence (then with the same numbers again); one call at a time but from
-   any thread; returns 0 to stop. */
+/* Called some times a second, one call at a time but from any thread: how much of the work is done, counted in texts (total
+   only at the end); returns 0 to stop. */
 typedef int (*iris_progress)(size_t done, size_t total, void *context);
 
 /* "0.1.0" */
@@ -37,6 +37,9 @@ uint32_t iris_core_behaviour(void);
 
 /* {"route":[{"pair":"ru-cs","model":"path","adapter":null,"glossary":null,"terms":null}],"memory":null,"avoid":null} */
 int iris_core_open(const uint8_t *request, size_t length, iris_route **route, iris_bytes *answer);
+
+/* what the translations are made with; the request of iris_core_open, and "beams"; it can run next to a translation */
+int iris_core_provenance(const uint8_t *request, size_t length, iris_bytes *answer);
 
 /* {"texts":["..."],"beams":4,"threads":4} -> {"texts":[{"text":"...","sentences":[...]}]}; progress may be NULL */
 int iris_core_translate(const iris_route *route, const uint8_t *request, size_t length, iris_progress progress,

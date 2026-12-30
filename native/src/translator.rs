@@ -13,15 +13,12 @@ use crate::error::Error;
 use super::adapter::Adapter;
 use super::marian::Marian;
 use super::memory::{Glossary, Hidden, TranslationMemory};
-use super::search::{self, Hypothesis};
+use super::search::{self, GoOn, Hypothesis};
 use super::sentences;
 use super::team;
 use super::wishes;
 use super::words::{AvoidedWords, TermEntry, Terms};
 use super::{Id, MarianConfig, MarianTokenizer, ModelFile};
-
-/// Asked after every sentence: an error stops the translation.
-pub type GoOn<'a> = &'a dyn Fn() -> Result<(), Error>;
 
 /// Hypotheses computed side by side in one session. More of them share each row of weights read from the main memory, which
 /// is what takes the time; above some thirty the multipliers of the processor are busy and only memory would grow.
@@ -159,7 +156,7 @@ impl Translator {
         wishes: Wishes,
     ) -> Result<TranslatedSentence, Error> {
         Ok(self
-            .translate_sentences(&[sentence.to_string()], beams, wishes, &|| Ok(()))?
+            .translate_sentences(&[sentence.to_string()], beams, wishes, &|_| Ok(()))?
             .remove(0))
     }
 
@@ -192,6 +189,8 @@ impl Translator {
         fitting.sort_by_key(|(_, ids)| std::cmp::Reverse(ids.len()));
         let ids: Vec<&[Id]> = fitting.iter().map(|(_, ids)| ids.as_slice()).collect();
         let hypotheses = self.generate_all(&ids, beams.unwrap_or_else(|| self.model_beams()), go_on)?;
+        // those too long for the model are translated below, one by one
+        go_on(sentences.len() - fitting.len())?;
         let mut own: Vec<Option<ModelResult>> = vec![None; seen.len()];
         for ((i, source), best) in fitting.into_iter().zip(hypotheses) {
             own[i] = Some(self.result(source, best));
@@ -215,7 +214,7 @@ impl Translator {
             }
             result.source.clone_from(sentence);
             results.push(result);
-            go_on()?;
+            go_on(0)?;
         }
         Ok(results)
     }
@@ -349,7 +348,7 @@ impl Translator {
 
     /// Searches for the translation of source ids with the given number of beams (1 = greedy).
     pub fn generate(&self, source: &[Id], beams: usize) -> Result<Hypothesis, Error> {
-        Ok(self.generate_all(&[source], beams, &|| Ok(()))?.remove(0))
+        Ok(self.generate_all(&[source], beams, &|_| Ok(()))?.remove(0))
     }
 
     /// The same for many sentences, several of them side by side; each gets the same to the bit as alone.
@@ -357,16 +356,9 @@ impl Translator {
         let mut results: Vec<Option<Hypothesis>> = vec![None; sources.len()];
         let mut left = sources.iter();
         let mut next = || left.next().map(|ids| self.model.encode(ids)).transpose();
-        search::search(
-            &self.model,
-            beams,
-            ROWS.div_ceil(beams.max(1)),
-            &mut next,
-            &mut |i, best| {
-                results[i] = Some(best);
-                go_on()
-            },
-        )?;
+        let mut done = |i: usize, best| results[i] = Some(best);
+        let at_once = ROWS.div_ceil(beams.max(1));
+        search::search(&self.model, beams, at_once, &mut next, &mut done, go_on)?;
         Ok(results.into_iter().flatten().collect())
     }
 
@@ -716,6 +708,7 @@ impl RouteTranslator {
                 note: None,
             });
         }
+        go_on((sources.len() - left.len()) * self.route.len())?;
         let mut current: Vec<String> = left.iter().map(|&i| done[i].source.clone()).collect();
         for pair in &self.route {
             let translator = self
@@ -744,8 +737,8 @@ impl RouteTranslator {
 
     /// Many texts in several threads (`None` = as this computer allows, at most [`MAX_THREADS`]); the result does not depend
     /// on their number. The threads share the computation of many sentences side by side (more than [`TEAM`] of them in
-    /// several teams). `progress(done, total)` is called with every finished text and after every sentence – so also again
-    /// with the same numbers –, one call at a time; when it answers false, the rest is not translated and the result is [`Error::Cancelled`].
+    /// several teams). `progress(done, total)` is called some times a second, so also again with the same numbers, one
+    /// call at a time: how much of the work is done, counted in texts, `total` only at the end; when it answers false, the rest is not translated and the result is [`Error::Cancelled`].
     pub fn translate_all(
         &self,
         texts: &[&str],
@@ -765,10 +758,6 @@ impl RouteTranslator {
                     .map(move |s| (i, s.text.as_str()))
             })
             .collect();
-        // sentences each text still waits for
-        let mut waiting = vec![0usize; total];
-        sources.iter().for_each(|&(text, _)| waiting[text] += 1);
-
         let threads = threads
             .unwrap_or_else(|| {
                 std::thread::available_parallelism()
@@ -780,35 +769,37 @@ impl RouteTranslator {
 
         struct Shared<'a> {
             results: Vec<Option<TranslatedSentence>>,
-            waiting: Vec<usize>,
+            /// steps of sentences through a model that are done, of all of them
+            steps: usize,
+            all: usize,
+            texts: usize,
+            /// texts reported as finished
             done: usize,
             error: Option<Error>,
             progress: &'a mut (dyn FnMut(usize, usize) -> bool + Send),
         }
         impl Shared<'_> {
-            /// One more text is finished.
-            fn report(&mut self) {
-                self.done += 1;
-                self.ask();
-            }
-            fn ask(&mut self) {
-                if self.error.is_none() && !(self.progress)(self.done, self.waiting.len()) {
+            fn report(&mut self, steps: usize) -> Result<(), Error> {
+                self.steps += steps;
+                // the last text is finished only when everything is
+                let share = (self.steps * self.texts).checked_div(self.all).unwrap_or(0);
+                self.done = share.min(self.texts.saturating_sub(1)).max(self.done);
+                if self.error.is_none() && !(self.progress)(self.done, self.texts) {
                     self.error = Some(Error::Cancelled);
                 }
+                self.error.as_ref().map_or(Ok(()), |_| Err(Error::Cancelled))
             }
         }
-        let empty = waiting.iter().filter(|&&n| n == 0).count();
-        let mut shared = Shared {
+        let shared = Shared {
             results: vec![None; sources.len()],
-            waiting,
+            steps: 0,
+            all: sources.len() * self.route.len(),
+            texts: total,
             done: 0,
             error: None,
             progress,
         };
-        for _ in 0..empty {
-            shared.report();
-        }
-        let next = AtomicUsize::new(if shared.error.is_some() { sources.len() } else { 0 });
+        let next = AtomicUsize::new(0);
         let shared = Mutex::new(shared);
         let work = || loop {
             let start = next.fetch_add(STEP, Ordering::Relaxed);
@@ -817,22 +808,13 @@ impl RouteTranslator {
             }
             let part = start..(start + STEP).min(sources.len());
             let given: Vec<&str> = sources[part.clone()].iter().map(|&(_, sentence)| sentence).collect();
-            let go_on = || {
-                let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                shared.ask();
-                shared.error.as_ref().map_or(Ok(()), |_| Err(Error::Cancelled))
-            };
+            let go_on = |ended| shared.lock().unwrap_or_else(PoisonError::into_inner).report(ended);
             let translated = self.translate_sentences(&given, beams, &go_on);
             let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
             match translated {
                 Ok(translated) => {
                     for (i, sentence) in part.zip(translated) {
                         shared.results[i] = Some(sentence);
-                        let text = sources[i].0;
-                        shared.waiting[text] -= 1;
-                        if shared.waiting[text] == 0 {
-                            shared.report();
-                        }
                     }
                 }
                 Err(e) => shared.error = shared.error.take().or(Some(e)),
@@ -852,6 +834,9 @@ impl RouteTranslator {
         let shared = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
         if let Some(e) = shared.error {
             return Err(e);
+        }
+        if total > 0 && !(shared.progress)(total, total) {
+            return Err(Error::Cancelled);
         }
         let mut translated = shared.results.into_iter().flatten();
         Ok(segments

@@ -13,6 +13,7 @@
 //! - [`memory`] – the memory of corrected sentences and the glossary of names,
 //! - [`adapter`] – what IRIS learned from corrections for one model,
 //! - [`translator`] – all of it together, and routes through other languages,
+//! - [`provenance`] – what a translation was made with,
 //! - [`ffi`] – the C interface for other languages (`include/iris_core.h`),
 //! - [`json`], [`sha256`], [`error`] – own small tools.
 
@@ -29,6 +30,7 @@ pub mod model_file;
 mod nfc;
 mod nfc_data;
 mod normalizer;
+pub mod provenance;
 pub mod search;
 pub mod sentencepiece;
 pub mod sentences;

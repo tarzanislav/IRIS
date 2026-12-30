@@ -196,7 +196,7 @@ fn translator_wants_the_terms() {
             ..Wishes::default()
         };
         let batch = translator
-            .translate_sentences(&texts, beams, wishes, &|| Ok(()))
+            .translate_sentences(&texts, beams, wishes, &|_| Ok(()))
             .expect("batch");
         assert_eq!((&batch[0], &batch[2]), (&wanted, &wanted));
         assert_eq!(

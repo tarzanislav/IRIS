@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Iris.Learning;
 using Iris.Memory;
 using Iris.Model;
@@ -93,8 +94,17 @@ public static class RustCoreTests
                 Assert.Sequence(expected.Sentences, translation.Sentences, "the same sentences, origins and notes");
             }
 
-            Assert.Sequence([1, 2, 3], calls, "progress");
+            Assert.True(calls[^1] == 3 && calls.Zip(calls.Skip(1)).All(c => c.First < c.Second), $"progress: {string.Join(' ', calls)}");
             Assert.True(expected.Sentences.Any(s => s.Origin == TranslationOrigin.Memory), "the memory was used");
+
+            // both cores tell alike what the translations were made with
+            RustStep[] route = [new("en-cs", tiny.Path, Glossary: glossary, Terms: terms), new("cs-sk", tiny.Path, Glossary: Path.Combine(folder, "none.tsv"))];
+            foreach (var beams in new int?[] { null, 1 })
+            {
+                JsonObject mine = Provenance.Of($"rust {RustCore.Version}", route, beams, memory, avoid), others = RustCore.ProvenanceOf(route, beams, memory, avoid);
+                mine.Remove("iris");
+                Assert.True(JsonNode.DeepEquals(mine, others), $"{mine.ToJsonString()} | {others.ToJsonString()}");
+            }
         }
         finally
         {
@@ -118,7 +128,7 @@ public static class RustCoreTests
         var done = 0;
         Assert.Throws<OperationCanceledException>(
             () => core.Translate(Sentences, threads: 1, progress: (n, _) => { done = n; cancel.Cancel(); }, cancellation: cancel.Token), "cancelled in the middle");
-        Assert.Equal(1, done, "it stopped at once");
+        Assert.True(done < Sentences.Length, "it stopped before the end");
         Assert.Throws<FormatException>(() => core.Translate(Sentences, progress: (_, _) => throw new FormatException("mine")), "an exception of the caller comes back to it");
         Assert.Equal(Sentences.Length, core.Translate(Sentences).Count, "and the route still works");
     }
