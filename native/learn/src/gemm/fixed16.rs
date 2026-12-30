@@ -104,6 +104,12 @@ fn sizes(depth: usize) -> (usize, usize) {
     (NR * depth.div_ceil(2), NR * depth.div_ceil(STEP))
 }
 
+/// Where a panel of B begins and how deep it is: (k0, n0, depth).
+type Place = (usize, usize, usize);
+
+/// The words of pairs and the scales of a panel of B.
+type Panel<'a> = (&'a mut [u32], &'a mut [f32]);
+
 /// The panel of the `NR` columns from `n0` on of the rows `k0 … k0 + depth` of B (`n` columns) as words of pairs and scales.
 #[allow(clippy::too_many_arguments)]
 fn pack_panel(
@@ -168,9 +174,7 @@ impl Packed {
             let panels = words.chunks_mut(count).zip(scales.chunks_mut(scale_count)).enumerate();
             panels.map(move |(j, panel)| ((block * KC, j * NR, depth), panel))
         });
-        let pack = |(at, (words, scales)): ((usize, usize, usize), (&mut [u32], &mut [f32]))| {
-            pack_panel(unit, b, at, n, words, scales);
-        };
+        let pack = |(at, (words, scales)): (Place, Panel)| pack_panel(unit, b, at, n, words, scales);
         if width * k < SMALL {
             panels.for_each(pack);
         } else {
@@ -262,8 +266,42 @@ fn block(
                 data: words.as_ptr(),
                 scales: scales.as_ptr(),
                 panel: MR,
-                panel_scales: MR,
                 next: apart,
+                row: 1,
+                panel_scales: MR,
+                next_scale: apart,
+                row_scale: 1,
+            })
+        });
+    }
+    // straight from a matrix whose rows lie as they are, row by row
+    if let Some((values, apart_rows)) = a.in_place(m0, k0) {
+        assert!(values.len() >= (rows - 1) * apart_rows + depth);
+        let apart = pairs.next_multiple_of(MOST);
+        return with_scratch(3, room(rows * apart, rows * blocks), |memory| {
+            let (words, scales) = split(memory, rows * apart);
+            // SAFETY: the unit is one of this processor; the source has the rows (checked), words and scales their room
+            unsafe {
+                kernel::quantize_rows(
+                    unit,
+                    values.as_ptr(),
+                    apart_rows,
+                    rows,
+                    depth,
+                    words.as_mut_ptr(),
+                    apart,
+                    scales.as_mut_ptr(),
+                )
+            };
+            run(kernel::Left {
+                data: words.as_ptr(),
+                scales: scales.as_ptr(),
+                panel: MR * apart,
+                next: 1,
+                row: apart,
+                panel_scales: MR * blocks,
+                next_scale: 1,
+                row_scale: blocks,
             })
         });
     }
@@ -300,8 +338,11 @@ fn block(
                 data: words.as_ptr(),
                 scales: scales.as_ptr(),
                 panel: count,
-                panel_scales: scale_count,
                 next: MOST,
+                row: 1,
+                panel_scales: scale_count,
+                next_scale: MOST,
+                row_scale: 1,
             })
         })
     })

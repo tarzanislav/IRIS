@@ -3,20 +3,23 @@
 //! the scales of their row and column (powers of two: exactly) and added to the float sums of the tile; those go to C at
 //! the end. So each value of C is summed in the same order on every unit and in every tile it may fall into.
 
-use super::pairs::Pairs;
+use super::pairs::{Pairs, Whole};
 use super::{Unit16, BITS, LENGTH, STEP};
 use crate::gemm::{MR, NR};
-use crate::lanes::Register;
+use crate::lanes::{Plain, Register, MOST};
 
-/// Packed A: the pair q (a word of two int16, k = 2q and 2q + 1) of row i of panel p is `data[p · panel + q · next + i]`,
-/// the scale of its block s `scales[p · panel_scales + s · next + i]`.
+/// Packed A: the pair q (a word of two int16, k = 2q and 2q + 1) of row i of panel p is
+/// `data[p · panel + q · next + i · row]`, the scale of its block s `scales[p · panel_scales + s · next_scale + i · row_scale]`.
 #[derive(Clone, Copy)]
 pub(super) struct Left {
     pub data: *const u32,
     pub scales: *const f32,
     pub panel: usize,
-    pub panel_scales: usize,
     pub next: usize,
+    pub row: usize,
+    pub panel_scales: usize,
+    pub next_scale: usize,
+    pub row_scale: usize,
 }
 
 /// Packed panels of B: the pair q of column j of panel p is `data[p · panel + q · NR + j]`, the scale of its block s
@@ -91,11 +94,23 @@ macro_rules! units {
         }
     };
 }
+/// Sums of squares go in eight chains – the steps of k by their remainder of eight – added at the end as
+/// ((0 + 1) + (2 + 3)) + ((4 + 5) + (6 + 7)): the same order whichever way a block is read.
+const CHAINS: usize = 8;
+
+#[inline(always)]
+fn join_chains<T: Copy>(c: [T; CHAINS], add: impl Fn(T, T) -> T) -> T {
+    add(
+        add(add(c[0], c[1]), add(c[2], c[3])),
+        add(add(c[4], c[5]), add(c[6], c[7])),
+    )
+}
+
 units! {
-    /// `lanes` values from each of `depth` rows `stride` apart (lane l of row x at `source[x · stride + l]`) as words of
-    /// pairs, the pair q of lane l at `words[q · apart + l]`, with a scale for each lane and block of [`STEP`], that of the
-    /// block s at `scales[s · apart + l]`. Lanes are read and written by whole registers: `apart` has them all, `source`
-    /// is read up to `lanes` rounded up to 8 in each row.
+    /// `lanes` values from each of `depth` rows `stride` apart (lane l of row x at `source[x · stride + l]`: A along k or
+    /// B by rows) as words of pairs, the pair q of lane l at `words[q · apart + l]`, with a scale for each lane and block
+    /// of [`STEP`], that of the block s at `scales[s · apart + l]`. Lanes are read and written by whole registers: `apart`
+    /// has them all, `source` is read up to `lanes` rounded up to 8 in each row.
     ///
     /// # Safety
     /// The unit is one of this processor; the source, words and scales have those values.
@@ -114,46 +129,122 @@ unsafe fn quantize_on<P: Pairs>(
 ) {
     let zero = P::Float::splat(0.0);
     for (s, k0) in (0..depth).step_by(STEP).enumerate() {
-        let (rows, scales, words) = ((depth - k0).min(STEP), scales.add(s * apart), words.add(k0 / 2 * apart));
-        // two registers of lanes at once (the second as the first where there is one only), two sums for each: none
-        // waits for the one before; the same order on every unit
-        for l0 in (0..lanes).step_by(2 * P::LANES) {
-            let lanes = [l0, if l0 + P::LANES < lanes { l0 + P::LANES } else { l0 }];
-            let row = |x: usize, g: usize| P::Float::load(source.add((k0 + x) * stride + lanes[g]));
-            let mut largest = [[zero; 2]; 2];
-            for x in (0..rows).step_by(2) {
-                for (g, largest) in largest.iter_mut().enumerate() {
-                    largest[0] = P::larger(largest[0], row(x, g));
-                    if x + 1 < rows {
-                        largest[1] = P::larger(largest[1], row(x + 1, g));
-                    }
+        let rows = (depth - k0).min(STEP);
+        let whole = rows / CHAINS * CHAINS;
+        for l0 in (0..lanes).step_by(P::LANES) {
+            let row = |x: usize| P::Float::load(source.add((k0 + x) * stride + l0));
+            let mut largest = [zero; CHAINS];
+            for x in (0..whole).step_by(CHAINS) {
+                for (c, largest) in largest.iter_mut().enumerate() {
+                    *largest = P::larger(*largest, row(x + c));
                 }
             }
-            let factors = largest.map(|[a, b]| first_power::<P>(P::larger(a, b)));
-            let square = |x: usize, g: usize| {
-                let v = row(x, g).mul(factors[g]);
+            for x in whole..rows {
+                largest[x % CHAINS] = P::larger(largest[x % CHAINS], row(x));
+            }
+            let factor = first_power::<P>(join_chains(largest, |a, b| P::larger(a, b)));
+            let square = |x: usize| {
+                let v = row(x).mul(factor);
                 v.mul(v)
             };
-            let mut squares = [[zero; 2]; 2];
-            for x in (0..rows).step_by(2) {
-                for (g, squares) in squares.iter_mut().enumerate() {
-                    squares[0] = squares[0].add(square(x, g));
-                    if x + 1 < rows {
-                        squares[1] = squares[1].add(square(x + 1, g));
-                    }
+            let mut squares = [zero; CHAINS];
+            for x in (0..whole).step_by(CHAINS) {
+                for (c, squares) in squares.iter_mut().enumerate() {
+                    *squares = squares.add(square(x + c));
                 }
             }
-            for g in 0..2 {
-                let [a, b] = squares[g];
-                let (factor, back) = powers::<P>(factors[g], a.add(b));
-                back.store(scales.add(lanes[g]));
-                for q in 0..rows.div_ceil(2) {
-                    let high = if 2 * q + 1 < rows {
-                        row(2 * q + 1, g).mul(factor)
-                    } else {
-                        zero
-                    };
-                    P::store_words(row(2 * q, g).mul(factor), high, words.add(q * apart + lanes[g]));
+            for x in whole..rows {
+                squares[x % CHAINS] = squares[x % CHAINS].add(square(x));
+            }
+            let (factor, back) = powers::<P>(factor, join_chains(squares, |a, b| a.add(b)));
+            back.store(scales.add(s * apart + l0));
+            let words = words.add(k0 / 2 * apart + l0);
+            for q in 0..rows.div_ceil(2) {
+                let high = if 2 * q + 1 < rows {
+                    row(2 * q + 1).mul(factor)
+                } else {
+                    zero
+                };
+                P::store_words(row(2 * q).mul(factor), high, words.add(q * apart));
+            }
+        }
+    }
+}
+
+units! {
+    /// `rows` rows of `depth` values each, `stride` apart (value x of row i at `source[i · stride + x]`: A in rows) as
+    /// words of pairs, the pair q of row i at `words[i · apart + q]`, with a scale for each row and block of [`STEP`],
+    /// that of the block s at `scales[i · blocks + s]`. The words of a row are written by whole registers: `apart` has
+    /// the pairs rounded up to 8.
+    ///
+    /// # Safety
+    /// The unit is one of this processor; the source, words and scales have those values.
+    quantize_rows = quantize_rows_on(source: *const f32, stride: usize, rows: usize, depth: usize, words: *mut u32, apart: usize, scales: *mut f32)
+}
+
+#[inline(always)]
+unsafe fn quantize_rows_on<P: Pairs>(
+    source: *const f32,
+    stride: usize,
+    rows: usize,
+    depth: usize,
+    words: *mut u32,
+    apart: usize,
+    scales: *mut f32,
+) {
+    let blocks = depth.div_ceil(STEP);
+    // eight values at x of row i, zeros past the end: one register of eight lanes or two of four, each lane a chain
+    let eight = |i: usize, x: usize| -> [P::Float; 2] {
+        let at = source.add(i * stride + x);
+        let count = depth - x;
+        let first = P::Float::load_part(at, count);
+        let second = if P::LANES < CHAINS {
+            P::Float::load_part(at.add(P::LANES), count.saturating_sub(P::LANES))
+        } else {
+            first
+        };
+        [first, second]
+    };
+    let lanes = |v: [P::Float; 2]| -> [f32; CHAINS] {
+        let mut lanes = [0f32; 2 * MOST];
+        v[0].store(lanes.as_mut_ptr());
+        v[1].store(lanes.as_mut_ptr().add(P::LANES));
+        std::array::from_fn(|c| lanes[c])
+    };
+    for (s, k0) in (0..depth).step_by(STEP).enumerate() {
+        let end = depth.min(k0 + STEP);
+        // the scales of four rows at a time, as the lanes of the plain unit: the same arithmetic as above
+        for i0 in (0..rows).step_by(4) {
+            let group = 4.min(rows - i0);
+            let mut largest = [0f32; 4];
+            for (i, largest) in largest.iter_mut().enumerate().take(group) {
+                let mut most = [P::Float::splat(0.0); 2];
+                for x in (k0..end).step_by(CHAINS) {
+                    let v = eight(i0 + i, x);
+                    most = [P::larger(most[0], v[0]), P::larger(most[1], v[1])];
+                }
+                *largest = lanes(most).into_iter().fold(0.0, |m, v| if v > m { v } else { m });
+            }
+            let factors = first_power::<Whole>(Plain(largest)).0;
+            let mut squares = [0f32; 4];
+            for (i, squares) in squares.iter_mut().enumerate().take(group) {
+                let factor = P::Float::splat(factors[i]);
+                let mut sums = [P::Float::splat(0.0); 2];
+                for x in (k0..end).step_by(CHAINS) {
+                    let v = eight(i0 + i, x).map(|v| v.mul(factor));
+                    sums = [sums[0].add(v[0].mul(v[0])), sums[1].add(v[1].mul(v[1]))];
+                }
+                *squares = join_chains(lanes(sums), |a, b| a + b);
+            }
+            let (factors, back) = powers::<Whole>(Plain(factors), Plain(squares));
+            for i in 0..group {
+                *scales.add((i0 + i) * blocks + s) = back.0[i];
+                let (factor, words) = (P::Float::splat(factors.0[i]), words.add((i0 + i) * apart + k0 / 2));
+                for x in (k0..end).step_by(2 * P::LANES) {
+                    let at = source.add((i0 + i) * stride + x);
+                    let low = P::Float::load_part(at, depth - x).mul(factor);
+                    let high = P::Float::load_part(at.add(P::LANES), (depth - x).saturating_sub(P::LANES)).mul(factor);
+                    P::store_adjacent_words(low, high, words.add((x - k0) / 2));
                 }
             }
         }
@@ -228,9 +319,11 @@ unsafe fn block_on<P: Pairs>(
             _ => {}
         }
     }
+    // a unit without fused products needs a register for them: three rows take one panel at a time
     let last = c.at(full * MR, 0);
     match rest {
-        3 => narrow::<P, 3, 4>(depth, a, full, b, last),
+        3 if P::FUSED => narrow::<P, 3, 4>(depth, a, full, b, last),
+        3 => narrow::<P, 3, 2>(depth, a, full, b, last),
         2 => narrow::<P, 2, 4>(depth, a, full, b, last),
         1 => narrow::<P, 1, 8>(depth, a, full, b, last),
         _ => {}
@@ -261,9 +354,9 @@ unsafe fn narrow<P: Pairs, const ROWS: usize, const WIDTH: usize>(
     b: Right,
     c: Target,
 ) {
-    let (panels, group) = (c.columns.div_ceil(NR), (WIDTH * P::LANES / NR).max(1));
+    let (panels, group) = (c.columns.div_ceil(NR), WIDTH * P::LANES / NR);
     let mut j = 0;
-    while j + group <= panels {
+    while group > 0 && j + group <= panels {
         tile::<P, ROWS, WIDTH>(depth, a, p, b.panels_from(j), 0, c.at(0, j * NR));
         j += group;
     }
@@ -291,6 +384,9 @@ unsafe fn tile<P: Pairs, const ROWS: usize, const WIDTH: usize>(
         }
         P::Float::prefetch(row.wrapping_add(WIDTH * P::LANES - 1));
     }
+    // the pairs of B of a step stay in registers while those of the rows pass, where there is room; else those of the rows
+    // stay
+    let b_first = ROWS * WIDTH + WIDTH + 1 + usize::from(!P::FUSED) <= P::COUNT;
     // register w: its panel and its first column there
     let place = |w: usize| ((first + w * P::LANES) / NR, (first + w * P::LANES) % NR);
     let pairs_at = |w: usize| place(w).0 * b.panel + place(w).1;
@@ -302,11 +398,24 @@ unsafe fn tile<P: Pairs, const ROWS: usize, const WIDTH: usize>(
         let mut b_k = b.data.add(k0 / 2 * NR);
         let mut whole = [[P::zero(); WIDTH]; ROWS];
         for _ in 0..(depth - k0).min(STEP).div_ceil(2) {
-            let columns: [P::Columns; WIDTH] = std::array::from_fn(|w| P::columns(b_k.add(pairs_at(w))));
-            for (i, whole) in whole.iter_mut().enumerate() {
-                let x = P::pair(a_k.add(i));
-                for (sum, columns) in whole.iter_mut().zip(&columns) {
-                    *sum = sum.madd(x, *columns);
+            for panel in 0..(WIDTH * P::LANES).div_ceil(NR) {
+                P::Float::prefetch(b_k.add(panel * b.panel + 8 * NR).cast());
+            }
+            if b_first {
+                let columns: [P::Columns; WIDTH] = std::array::from_fn(|w| P::columns(b_k.add(pairs_at(w))));
+                for (i, whole) in whole.iter_mut().enumerate() {
+                    let x = P::pair(a_k.add(i * a.row));
+                    for (sum, columns) in whole.iter_mut().zip(&columns) {
+                        *sum = sum.madd(x, *columns);
+                    }
+                }
+            } else {
+                let x: [P::Pair; ROWS] = std::array::from_fn(|i| P::pair(a_k.add(i * a.row)));
+                for w in 0..WIDTH {
+                    let columns = P::columns(b_k.add(pairs_at(w)));
+                    for (whole, x) in whole.iter_mut().zip(&x) {
+                        whole[w] = whole[w].madd(*x, columns);
+                    }
                 }
             }
             a_k = a_k.add(a.next);
@@ -315,7 +424,7 @@ unsafe fn tile<P: Pairs, const ROWS: usize, const WIDTH: usize>(
         // powers of two: the products are exact (unless they fall below the normal floats), and every unit does the same
         // two multiplications and one addition, never fused
         for (i, (sums, whole)) in sums.iter_mut().zip(&whole).enumerate() {
-            let x = P::Float::splat(*a_scales.add(s * a.next + i));
+            let x = P::Float::splat(*a_scales.add(s * a.next_scale + i * a.row_scale));
             for (w, (sum, whole)) in sums.iter_mut().zip(whole).enumerate() {
                 let scale = x.mul(P::Float::load(b.scales.add(s * NR + scales_at(w))));
                 *sum = sum.add(whole.float().mul(scale));

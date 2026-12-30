@@ -13,6 +13,8 @@ pub(crate) trait Pairs: Copy {
     const LANES: usize;
     /// Registers of the processor.
     const COUNT: usize = 16;
+    /// Whether [`Self::madd`] is one instruction, without a register for the products.
+    const FUSED: bool = false;
     /// The floats the sums are turned into, as many lanes.
     type Float: Register;
     /// One pair of A (k, k + 1) ready for all the columns.
@@ -35,6 +37,9 @@ pub(crate) trait Pairs: Copy {
     /// `low` (k) and `high` (k + 1), within int16, rounded to the nearest whole numbers (even of two), as words of pairs at
     /// `p`.
     unsafe fn store_words(low: Self::Float, high: Self::Float, p: *mut u32);
+    /// The values of `first` and then `second`, within int16, rounded so, as words of pairs of neighbours at `p`: (0, 1),
+    /// (2, 3) …
+    unsafe fn store_adjacent_words(first: Self::Float, second: Self::Float, p: *mut u32);
     /// Only the exponent of each lane: the power of two at or below it, zero for the smallest numbers, infinity for
     /// infinity.
     unsafe fn power_below(v: Self::Float) -> Self::Float;
@@ -51,6 +56,7 @@ pub(crate) struct Whole([i32; 4]);
 
 impl Pairs for Whole {
     const LANES: usize = 4;
+    const FUSED: bool = true;
     type Float = Plain<false>;
     type Pair = u32;
     type Columns = [u32; 4];
@@ -97,6 +103,12 @@ impl Pairs for Whole {
         let nearest = |x: f32| (x + SHIFT).to_bits().wrapping_sub(SHIFT.to_bits());
         let words: [u32; 4] = std::array::from_fn(|j| (nearest(high.0[j]) << 16) | (nearest(low.0[j]) & 0xffff));
         p.cast::<[u32; 4]>().write(words)
+    }
+    #[inline(always)]
+    unsafe fn store_adjacent_words(first: Plain<false>, second: Plain<false>, p: *mut u32) {
+        let [a, b, c, d] = first.0;
+        let [e, f, g, h] = second.0;
+        Self::store_words(Plain([a, c, e, g]), Plain([b, d, f, h]), p);
     }
     #[inline(always)]
     unsafe fn power_below(v: Plain<false>) -> Plain<false> {
@@ -174,6 +186,12 @@ mod x86 {
             let high = _mm_slli_epi32::<16>(_mm_cvtps_epi32(high.0));
             _mm_storeu_si128(p.cast(), _mm_or_si128(low, high));
         }
+        // packing with saturation leaves values within int16 as they are
+        #[inline(always)]
+        unsafe fn store_adjacent_words(first: Sse2, second: Sse2, p: *mut u32) {
+            let words = _mm_packs_epi32(_mm_cvtps_epi32(first.0), _mm_cvtps_epi32(second.0));
+            _mm_storeu_si128(p.cast(), words);
+        }
         #[inline(always)]
         unsafe fn power_below(v: Sse2) -> Sse2 {
             Sse2(_mm_and_ps(v.0, _mm_castsi128_ps(_mm_set1_epi32(EXPONENT as i32))))
@@ -220,6 +238,12 @@ mod x86 {
                 let words = _mm256_blend_epi16::<0b1010_1010>(_mm256_cvtps_epi32(low.0), high);
                 _mm256_storeu_si256(p.cast(), words);
             }
+            // packed in each half of the register, then the quarters put in order
+            #[inline(always)]
+            unsafe fn store_adjacent_words(first: Avx2, second: Avx2, p: *mut u32) {
+                let words = _mm256_packs_epi32(_mm256_cvtps_epi32(first.0), _mm256_cvtps_epi32(second.0));
+                _mm256_storeu_si256(p.cast(), _mm256_permute4x64_epi64::<0b11_01_10_00>(words));
+            }
             #[inline(always)]
             unsafe fn power_below(v: Avx2) -> Avx2 {
                 Avx2(_mm256_and_ps(
@@ -249,6 +273,7 @@ mod x86 {
 
     impl Pairs for VnniPairs {
         eight_lanes!();
+        const FUSED: bool = true;
 
         #[inline(always)]
         unsafe fn madd(self, a: __m256i, b: __m256i) -> Self {
@@ -274,6 +299,7 @@ mod arm {
     impl Pairs for NeonPairs {
         const LANES: usize = 4;
         const COUNT: usize = 32;
+        const FUSED: bool = true;
         type Float = Neon;
         type Pair = int16x4_t;
         type Columns = int16x4x2_t;
@@ -307,6 +333,14 @@ mod arm {
         unsafe fn store_words(low: Neon, high: Neon, p: *mut u32) {
             let words = vsliq_n_s32::<16>(vcvtnq_s32_f32(low.0), vcvtnq_s32_f32(high.0));
             vst1q_s32(p.cast(), words);
+        }
+        #[inline(always)]
+        unsafe fn store_adjacent_words(first: Neon, second: Neon, p: *mut u32) {
+            let words = vcombine_s16(
+                vqmovn_s32(vcvtnq_s32_f32(first.0)),
+                vqmovn_s32(vcvtnq_s32_f32(second.0)),
+            );
+            vst1q_s16(p.cast(), words);
         }
         #[inline(always)]
         unsafe fn power_below(v: Neon) -> Neon {
