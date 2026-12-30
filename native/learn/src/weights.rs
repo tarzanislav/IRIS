@@ -1,6 +1,7 @@
 //! The parameters of the line reader for learning, with the names, the shapes and the order of the learning files (those
 //! of PyTorch). The same object holds the gradients, one for every learned tensor.
 
+pub use crate::lstm::LstmParameters;
 use crate::shape::OcrShape;
 
 /// A convolution with batch normalization: its weights, the scale and the shift of the normalization, and the running
@@ -45,33 +46,6 @@ impl ConvParameters {
         Order::Neighbourhoods {
             taps: self.kernel.0 * self.kernel.1,
             inputs: self.inputs,
-        }
-    }
-}
-
-/// One direction of an LSTM layer: gates i, f, g, o as in PyTorch, with its two biases.
-#[derive(Debug, Clone, PartialEq)]
-pub struct LstmParameters {
-    pub inputs: usize,
-    pub hidden: usize,
-    /// `[4 · hidden, inputs]`
-    pub input_weight: Vec<f32>,
-    /// `[4 · hidden, hidden]`
-    pub hidden_weight: Vec<f32>,
-    pub input_bias: Vec<f32>,
-    pub hidden_bias: Vec<f32>,
-}
-
-impl LstmParameters {
-    /// Zeros.
-    pub fn new(inputs: usize, hidden: usize) -> Self {
-        Self {
-            inputs,
-            hidden,
-            input_weight: vec![0.0; 4 * hidden * inputs],
-            hidden_weight: vec![0.0; 4 * hidden * hidden],
-            input_bias: vec![0.0; 4 * hidden],
-            hidden_bias: vec![0.0; 4 * hidden],
         }
     }
 }
