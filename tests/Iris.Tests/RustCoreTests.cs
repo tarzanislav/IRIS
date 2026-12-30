@@ -103,7 +103,19 @@ public static class RustCoreTests
             {
                 JsonObject mine = Provenance.Of($"rust {RustCore.Version}", route, beams, memory, avoid), others = RustCore.ProvenanceOf(route, beams, memory, avoid);
                 mine.Remove("iris");
-                Assert.True(JsonNode.DeepEquals(mine, others), $"{mine.ToJsonString()} | {others.ToJsonString()}");
+                var shown = $"{mine.ToJsonString()} | {others.ToJsonString()}";
+                if (mine["arithmetic"]!.GetValue<string>() != others["arithmetic"]!.GetValue<string>())
+                {
+                    // the C# core without AVX2 (as CI runs it) rounds otherwise than the core in Rust: other ids, the rest alike
+                    Assert.True(mine["id"]!.GetValue<string>() != others["id"]!.GetValue<string>(), shown);
+                    foreach (var o in new[] { mine, others })
+                    {
+                        o.Remove("id");
+                        o.Remove("arithmetic");
+                    }
+                }
+
+                Assert.True(JsonNode.DeepEquals(mine, others), shown);
             }
         }
         finally
