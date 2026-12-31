@@ -17,7 +17,7 @@ en-sk-015	rod	The waitress said: "I forgot your order."	Čašníčka povedala: �
 en-sk-016	rod	My grandfather told me: "I was born in a small village."	Starý otec mi povedal: „Narodil som sa v malej dedine.“	Starý otec mi povedal: „Narodila som sa v malej dedine.“	Hovorí starý otec – mužský rod.
 en-sk-017	rod	Anna, were you at home yesterday?	Anna, bola si včera doma?	Anna, bol si včera doma?	Oslovená Anna – ženský rod.
 en-sk-018	rod	Peter, did you call me?	Peter, volal si mi?	Peter, volala si mi?	Oslovený Peter – mužský rod.
-en-sk-019	rod	The girls came late.	Dievčatá prišli neskoro.	Dievčatá prišla neskoro.	Množné číslo minulého času: -li.
+en-sk-019	rod	The girls came late.	Dievčatá prišli neskoro.	Dievčatá prišly neskoro.	SK minulý čas v množnom čísle vždy -li; -ly je český pravopis.
 en-sk-020	rod	I met the new teacher. She was very kind.	Spoznal som novú učiteľku. Bola veľmi milá.	Spoznal som nového učiteľa. Bol veľmi milý.	„She“ v 2. vete určuje rod slova teacher.
 en-sk-021	rod	"We were happy," said the two women.	„Boli sme šťastné,“ povedali tie dve ženy.	„Boli sme šťastní,“ povedali tie dve ženy.	Ženy – ženský tvar prídavného mena v množnom čísle.
 en-sk-022	oslovenie	Good morning, Professor. Did you read my essay? I sent it to you on Monday.	Dobré ráno, pán profesor. Čítali ste moju esej? Poslal som vám ju v pondelok.	Dobré ráno, pán profesor. Čítal si moju esej? Poslal som ti ju v pondelok. | Dobré ráno, pán profesor. Čítali ste moju esej? Poslal som ti ju v pondelok.	Profesorovi sa vyká, vo všetkých vetách.
@@ -25,7 +25,7 @@ en-sk-023	oslovenie	Mom, can you help me? You promised.	Mami, môžeš mi pomôc
 en-sk-024	oslovenie	Excuse me, could you tell me where the station is?	Prepáčte, mohli by ste mi povedať, kde je stanica?	Prepáč, mohol by si mi povedať, kde je stanica?	Cudziemu človeku sa vyká.
 en-sk-025	oslovenie	Hey, buddy, are you coming tonight? You owe me a beer.	Čau, kamoš, prídeš dnes večer? Dlžíš mi pivo.	Čau, kamoš, prídete dnes večer? Dlžíte mi pivo. | Čau, kamoš, prídeš dnes večer? Dlžíte mi pivo.	Kamarátovi sa tyká.
 en-sk-026	oslovenie	Doctor, do you think I need surgery? Please tell me honestly.	Pán doktor, myslíte si, že potrebujem operáciu? Povedzte mi to, prosím, úprimne.	Pán doktor, myslíš si, že potrebujem operáciu? Povedz mi to, prosím, úprimne. | Pán doktor, myslíte si, že potrebujem operáciu? Povedz mi to, prosím, úprimne.	Lekárovi sa vyká v oboch vetách.
-en-sk-027	oslovenie	Grandpa, are you tired? You can sit here.	Dedko, si unavený? Môžeš si sadnúť sem.	Dedko, ste unavený? Môžete si sadnúť sem.	V rodine sa dnes zvyčajne tyká.
+en-sk-027	oslovenie	Grandpa, are you tired? You can sit here.	Dedko, si unavený? Môžeš si sadnúť sem.	Dedko, si unavený? Môžete si sadnúť sem.	Tykanie alebo vykanie dôsledne, nie miešanie v jednom prehovore.
 en-sk-028	slovosled	A strange man entered the room.	Do izby vošiel neznámy muž.	Neznámy muž vošiel do izby.	Neurčitý člen = nová informácia → v SK na koniec.
 en-sk-029	slovosled	The keys are on the table.	Kľúče sú na stole.	Na stole sú kľúče.	Určitý člen = známe; réma je miesto.
 en-sk-030	slovosled	There is a cat in the garden.	V záhrade je mačka.	Mačka je v záhrade.	„There is“ uvádza novú informáciu – na koniec.
@@ -42,7 +42,7 @@ en-sk-040	konzistencia	Save the file. Then send the file to me.	Ulož súbor. Po
 en-sk-041	konzistencia	The engine is overheating. Turn off the engine.	Motor sa prehrieva. Vypni motor.	Motor sa prehrieva. Vypni stroj.	engine → motor v oboch vetách.
 en-sk-042	konzistencia	Read the contract carefully. The contract has a hidden fee.	Pozorne si prečítaj zmluvu. V zmluve je skrytý poplatok.	Pozorne si prečítaj zmluvu. V kontrakte je skrytý poplatok.	contract → zmluva v oboch vetách.
 en-sk-043	konzistencia	The witness lied. Later, the witness admitted it.	Svedok klamal. Neskôr to svedok priznal.	Svedok klamal. Neskôr to očitý pozorovateľ priznal.	witness → svedok v oboch vetách.
-en-sk-044	cisla-zapor-mena	The flight leaves at 6:15 from gate 12.	Let odlieta o 6:15 z brány 12.	Let odlieta o 6:50 z brány 12. | Let odlieta o 6:15 z brány 21.	Čas a číslo brány presne.
+en-sk-044	cisla-zapor-mena	The flight leaves at 6:15 from gate 12.	Let odlieta o 6:15 z východu 12.	Let odlieta o 6:50 z východu 12. | Let odlieta o 6:15 z východu 21.	Čas a číslo východu presne.
 en-sk-045	cisla-zapor-mena	I don't have any money.	Nemám žiadne peniaze.	Mám nejaké peniaze.	Zápor zachovať.
 en-sk-046	cisla-zapor-mena	Nobody saw anything.	Nikto nič nevidel.	Niekto niečo videl. | Nikto nič videl.	EN jednoduchý zápor → SK dvojitý zápor.
 en-sk-047	cisla-zapor-mena	Lucy will arrive on 3 May.	Lucy príde 3. mája.	Lucy príde 3. marca. | Lucy príde 30. mája.	Dátum presne.

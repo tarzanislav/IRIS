@@ -22,7 +22,7 @@ en-cs-020	oslovenie	Dad, can you drive me to school? You said yes yesterday.	Tat
 en-cs-021	oslovenie	Excuse me, do you know where the post office is?	Promiňte, nevíte, kde je pošta?	Promiň, nevíš, kde je pošta?	Cudziemu človeku sa vyká.
 en-cs-022	oslovenie	Hi, Jakub! Are you coming to the party? Bring your guitar.	Ahoj, Jakube! Přijdeš na večírek? Vezmi si kytaru.	Ahoj, Jakube! Přijdete na večírek? Vezměte si kytaru. | Ahoj, Jakube! Přijdeš na večírek? Vezměte si kytaru.	Kamarátovi sa tyká v oboch vetách.
 en-cs-023	oslovenie	Madam, your ticket, please. Thank you, have a nice trip.	Paní, vaši jízdenku, prosím. Děkuji, příjemnou cestu.	Paní, tvoji jízdenku, prosím. Děkuji, příjemnou cestu.	Cestujúcej sa vyká (vaši).
-en-cs-024	oslovenie	Grandma, do you want some tea? I'll make it for you.	Babi, chceš čaj? Udělám ti ho.	Babi, chcete čaj? Udělám vám ho.	V rodine sa dnes zvyčajne tyká.
+en-cs-024	oslovenie	Grandma, do you want some tea? I'll make it for you.	Babi, chceš čaj? Udělám ti ho.	Babi, chceš čaj? Udělám vám ho.	Tykanie alebo vykanie dôsledne, nie miešanie v jednom prehovore.
 en-cs-025	slovosled	An old woman was sitting on the bench.	Na lavičce seděla stará žena.	Stará žena seděla na lavičce.	Neurčitý člen = nová informácia → na koniec.
 en-cs-026	slovosled	I saw him yesterday.	Viděl jsem ho včera.	Viděl ho jsem včera.	Príklonky: „jsem“ pred „ho“.
 en-cs-027	slovosled	There is a letter for you on the table.	Na stole je pro tebe dopis.	Dopis pro tebe je na stole.	„There is“ – nová informácia na koniec.
@@ -37,7 +37,7 @@ en-cs-035	deixa	The vase is broken. Who did it?	Váza je rozbitá. Kdo to uděla
 en-cs-036	konzistencia	Open the folder. The folder contains three photos.	Otevři složku. Složka obsahuje tři fotky.	Otevři složku. Adresář obsahuje tři fotky.	folder → složka v oboch vetách.
 en-cs-037	konzistencia	The pump stopped. Check the pump.	Čerpadlo se zastavilo. Zkontroluj čerpadlo.	Čerpadlo se zastavilo. Zkontroluj pumpu.	pump → čerpadlo v oboch vetách.
 en-cs-038	konzistencia	Sign the invoice. The invoice must be paid by Friday.	Podepiš fakturu. Faktura musí být zaplacena do pátku.	Podepiš fakturu. Účet musí být zaplacen do pátku.	invoice → faktura v oboch vetách.
-en-cs-039	konzistencia	The suspect ran away. The police are looking for the suspect.	Podezřelý utekl. Policie podezřelého hledá.	Podezřelý utekl. Policie hledá pachatele.	suspect → podezřelý, nie pachatel (iný význam).
+en-cs-039	konzistencia	The suspect ran away. The police are looking for the suspect.	Podezřelý utekl. Policie hledá podezřelého.	Podezřelý utekl. Policie hledá pachatele.	suspect → podezřelý v oboch vetách, nie pachatel (iný význam).
 en-cs-040	cisla-zapor-mena	The museum opens at 9:30 and closes at 17:00.	Muzeum otevírá v 9:30 a zavírá v 17:00.	Muzeum otevírá v 9:30 a zavírá v 7:00. | Muzeum otevírá v 3:30 a zavírá v 17:00.	Časy presne.
 en-cs-041	cisla-zapor-mena	I never drink coffee in the evening.	Večer nikdy nepiju kávu.	Večer vždycky piju kávu. | Večer nikdy piju kávu.	Zápor (CS dvojitý) zachovať.
 en-cs-042	cisla-zapor-mena	There were 1,500 people at the concert.	Na koncertě bylo 1 500 lidí.	Na koncertě bylo 1,500 lidí. | Na koncertě bylo 150 lidí.	EN čiarka v tisícoch → CS medzera; „1,500“ by v CS znamenalo 1,5.

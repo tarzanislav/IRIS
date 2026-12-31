@@ -3,7 +3,7 @@ cs-sk-001	valencia	Večer se dívá na televizi.	Večer pozerá televíziu.	Več
 cs-sk-002	valencia	Jdi pro chleba.	Choď po chlieb.	Choď pre chlieb.	CS jít pro, SK ísť po niečo.
 cs-sk-003	valencia	Pošli pro doktora.	Pošli po lekára.	Pošli pre lekára.	CS poslat pro, SK poslať po niekoho.
 cs-sk-004	valencia	Sejdeme se v pět.	Stretneme sa o piatej.	Stretneme sa v päť.	Čas: CS v + číslovka, SK o + radová číslovka v lokáli.
-cs-sk-005	valencia	Přijdu za hodinu.	Prídem o hodinu.	Prídem za hodinu.	Po uplynutí času: CS za, SK o (SK „za hodinu“ = v priebehu hodiny).
+cs-sk-005	valencia	Hraje na kytaru.	Hrá na gitare.	Hrá na gitaru.	SK hrať na gitare (lokál); hrať na gitaru je bohemizmus.
 cs-sk-006	rod	Sestry přijely v sobotu.	Sestry prišli v sobotu.	Sestry prišly v sobotu.	SK minulý čas v množnom čísle má vždy -li; -ly je bohemizmus.
 cs-sk-007	rod	Ty knihy ležely na zemi.	Tie knihy ležali na zemi.	Tie knihy ležaly na zemi.	SK -li pre všetky rody v množnom čísle.
 cs-sk-008	oslovenie	Paní doktorko, můžete se na to podívat? Přinesla jsem vám výsledky.	Pani doktorka, môžete sa na to pozrieť? Priniesla som vám výsledky.	Pani doktorka, môžeš sa na to pozrieť? Priniesla som ti výsledky. | Pani doktorka, môžete sa na to pozrieť? Priniesla som ti výsledky.	Vykanie v oboch vetách; SK oslovenie v nominatíve.
@@ -27,10 +27,9 @@ cs-sk-025	glosar	Technik odešel od startovací rampy.	Technik odišiel od štar
 cs-sk-026	konzistencia	Klikni na odkaz. Odkaz najdeš v e-mailu.	Klikni na odkaz. Odkaz nájdeš v e-maile.	Klikni na odkaz. Link nájdeš v e-maile.	Rovnaký termín v oboch vetách.
 cs-sk-027	konzistencia	Heslo musí mít osm znaků. Heslo si zapiš.	Heslo musí mať osem znakov. Heslo si zapíš.	Heslo musí mať osem znakov. Prístupový kód si zapíš.	heslo → heslo v oboch vetách.
 cs-sk-028	konzistencia	Objednávka byla odeslána. Objednávku můžete sledovat online.	Objednávka bola odoslaná. Objednávku môžete sledovať online.	Objednávka bola odoslaná. Zásielku môžete sledovať online.	objednávka v oboch vetách.
-cs-sk-029	konzistencia	Nádraží je blízko. Od nádraží půjdeme pěšky.	Stanica je blízko. Od stanice pôjdeme pešo.	Stanica je blízko. Od nádražia pôjdeme pešo.	Raz zvolený výraz (stanica) sa drží.
+cs-sk-029	konzistencia	Obchod je blízko. Od obchodu půjdeme pěšky.	Obchod je blízko. Od obchodu pôjdeme pešo.	Obchod je blízko. Od predajne pôjdeme pešo.	Raz zvolený výraz (obchod) sa drží, bez synonyma.
 cs-sk-030	konzistencia	Starosta otevřel novou školu. Starosta pak promluvil k rodičům.	Starosta otvoril novú školu. Starosta potom prehovoril k rodičom.	Starosta otvoril novú školu. Primátor potom prehovoril k rodičom.	starosta ≠ primátor; ten istý človek, to isté slovo.
-cs-sk-031	falosni-priatelia	V pokoji je zima.	V izbe je zima.	V pokoji je zima.	CS pokoj = izba; SK pokoj = kľud.
-cs-sk-032	falosni-priatelia	Ta ryba páchne.	Tá ryba smrdí.	Tá ryba pácha.	CS páchnout = smrdieť; SK páchať = dopúšťať sa (trestného činu).
+cs-sk-031	falosni-priatelia	V pokoji je zima.	V izbe je zima.	V pokoji je zima.	CS pokoj = izba; SK pokoj = ticho, nerušenosť.
 cs-sk-033	falosni-priatelia	Řidiči autobusů vyhlásili stávku.	Vodiči autobusov vyhlásili štrajk.	Vodiči autobusov vyhlásili stávku.	CS stávka = štrajk; SK stávka = CS sázka.
 cs-sk-034	falosni-priatelia	Vyhrál jsem sázku.	Vyhral som stávku.	Vyhral som sázku. | Vyhral som štrajk.	CS sázka = SK stávka.
 cs-sk-035	falosni-priatelia	Bratr bydlí na koleji.	Brat býva na internáte.	Brat býva na koľaji.	CS kolej = internát (aj koľaj); SK koľaj = len železničná.

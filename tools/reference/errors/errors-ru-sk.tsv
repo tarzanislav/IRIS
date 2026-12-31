@@ -1,14 +1,14 @@
 id	type	source	correct	wrong	note
 ru-sk-001	valencia	Благодарю тебя за подарок.	Ďakujem ti za darček.	Ďakujem ťa za darček.	RU благодарить + akuzatív, SK ďakovať + datív.
-ru-sk-002	valencia	Мы ждём поезд.	Čakáme na vlak.	Čakáme vlak.	SK čakať na + akuzatív (spisovne), nie holý akuzatív ako v RU.
+ru-sk-002	valencia	Он интересуется музыкой.	Zaujíma sa o hudbu.	Zaujíma sa hudbou.	SK zaujímať sa o + akuzatív; zaujímať sa + inštrumentál je rusizmus.
 ru-sk-003	valencia	Он женился на соседке.	Oženil sa so susedou.	Oženil sa na susede.	RU жениться на + lokál, SK oženiť sa s + inštrumentál.
-ru-sk-004	valencia	Мы смеялись над его шуткой.	Smiali sme sa na jeho vtipe.	Smiali sme sa nad jeho vtipom.	RU смеяться над, SK smiať sa na niečom.
+ru-sk-004	valencia	Поздравляю тебя с днём рождения.	Blahoželám ti k narodeninám.	Blahoželám ťa k narodeninám. | Blahoželám ti s narodeninami.	SK blahoželať komu (datív) k čomu.
 ru-sk-005	valencia	Спроси у учителя.	Opýtaj sa učiteľa.	Opýtaj sa u učiteľa.	RU спросить у, SK opýtať sa + genitív bez predložky.
 ru-sk-006	valencia	Он заботится о больной матери.	Stará sa o chorú matku.	Stará sa o chorej matke.	RU о + lokál, SK starať sa o + akuzatív.
 ru-sk-007	vid	Не закрывай дверь, сейчас придёт папа.	Nezatváraj dvere, hneď príde otec.	Nezatvor dvere, hneď príde otec.	Zápor v rozkaze (zákaz) – nedokonavý vid.
 ru-sk-008	vid	Я уже написал отчёт.	Už som napísal správu.	Už som písal správu.	„Už“ + výsledok – dokonavý vid.
 ru-sk-009	vid	Завтра мы купим билеты.	Zajtra kúpime lístky.	Zajtra budeme kúpiť lístky.	Dokonavé sloveso nemá budúci čas s „budem“.
-ru-sk-010	vid	Пока я готовил ужин, дети смотрели телевизор.	Kým som varil večeru, deti pozerali televízor.	Kým som uvaril večeru, deti pozreli televízor.	Súbežné deje v priebehu – nedokonavý vid.
+ru-sk-010	vid	Пока я готовил ужин, дети смотрели телевизор.	Kým som varil večeru, deti pozerali televíziu.	Kým som uvaril večeru, deti pozreli televíziu.	Súbežné deje v priebehu – nedokonavý vid; spisovne pozerať televíziu.
 ru-sk-011	vid	Не забудь выключить свет.	Nezabudni vypnúť svetlo.	Nezabudni vypínať svetlo.	Jednorazový úkon – dokonavý infinitív.
 ru-sk-012	rod	Я вчера весь день работала.	Včera som celý deň pracovala.	Včera som celý deň pracoval.	Ženský rod minulého času sa musí zachovať.
 ru-sk-013	rod	Ты где была?	Kde si bola?	Kde si bol?	Oslovená je žena.

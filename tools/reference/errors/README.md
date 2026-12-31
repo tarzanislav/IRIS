@@ -64,12 +64,24 @@ Postup merania kontrastnými pármi zaviedol Sennrich (2017, LingEval97); táto 
 | glosar | 7 | 5 | 7 | 3 | 3 | – | 25 |
 | deixa | 4 | 3 | – | 6 | 5 | 4 | 22 |
 | konzistencia | 5 | 4 | 5 | 4 | 4 | 3 | 25 |
-| falosni-priatelia | 7 | 5 | 13 | – | – | 5 | 30 |
+| falosni-priatelia | 7 | 5 | 12 | – | – | 5 | 29 |
 | cisla-zapor-mena | 5 | 5 | 5 | 5 | 4 | 5 | 29 |
-| spolu | 53 | 44 | 48 | 48 | 43 | 21 | 257 |
+| spolu | 53 | 44 | 47 | 48 | 43 | 21 | 256 |
 
 „–“ = typ sa v páre neprejavuje (CS a SK majú rovnaký vid aj rody zámen; angličtina nemá tykanie, rod ani pády).
 Jedna položka je pri malom type 4–5 %: výsledky berte ako smer, nie ako bránu.
+
+### Čo ktorý typ naozaj meria (po jazykovej kontrole)
+
+- `glosar`: holý model bez glosára. Varianty s chybným **pádom** pojmu merajú tvaroslovie; varianty so **synonymom**
+  (šéf, konzola, klapka…) merajú len zvyk modelu – zmysel majú až pri meraní so zapnutým glosárom.
+- `konzistencia`: skóre je súčet bez normalizácie dĺžkou, takže dlhšie alebo zriedkavejšie synonymum prehrá aj bez
+  ohľadu na konzistenciu. Nové položky preto písať s rovnako častými synonymami a zrkadlovo (A…A × A…B aj B…B × B…A).
+- `slovosled`: zlé varianty sú gramaticky správne vety; typ meria, či model drží poradie zo zdroja – je to mäkký test.
+- `rod`: položky so slovenským -li v množnom čísle minulého času (nikdy -ly) merajú pravopis, nie rod.
+
+**Jazyková kontrola 31. 12. 2026** (nezávislý posudok): 240 položiek bez výhrad, 16 opravených (zlý variant bol prijateľný
+preklad, nebol to minimálny pár alebo testoval iný jav), 1 vyradená (nepravý falošný priateľ).
 
 ## Vyhodnotenie: `iris contrast`
 
