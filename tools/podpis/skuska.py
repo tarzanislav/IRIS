@@ -75,7 +75,8 @@ def patterns():
         forms(v["kontext"], message, signature, keys)
 
 
-def forms(context, message, signature, keys):
+def bad_signatures(signature):
+    """Other spellings of a good signature, and changed bits in all its parts."""
     lines = signature.split(b"\n")
     bad = [b"", signature[:-1], signature + b"\n", signature.replace(b"\n", b"\r\n"), b"\xef\xbb\xbf" + signature,
            b"\n".join((lines[0], lines[2], lines[1], b"")), b"\n".join((lines[0], lines[1].upper(), lines[2], b"")),
@@ -95,30 +96,40 @@ def forms(context, message, signature, keys):
     last = signature[-3:-2]
     alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     bad.append(signature[:-3] + alphabet[alphabet.index(last) ^ 1:][:1] + signature[-2:])
-    for i, text in enumerate(bad):
+    return bad
+
+
+def forms(context, message, signature, keys):
+    for i, text in enumerate(bad_signatures(signature)):
         check(text != signature and not podpis.verify(context, message, text, *keys), f"a wrong form {i} of the signature holds")
 
 
-def manifests():
-    now = datetime.datetime(2027, 1, 2, tzinfo=datetime.timezone.utc)
-    check(podpis.parse_manifest(manifest(), now)["version"] == "0.7.0", "a good manifest is refused")
+def bad_manifests():
     file = {"name": "a", "size": 1, "sha256": "0" * 64}
     for name, data in {
             "a BOM": b"\xef\xbb\xbf" + manifest(), "no JSON": b"{", "a list": b"[]", "format 1": manifest(format=1), "format 2.0": manifest(format=2.0),
             "true": manifest(format=True), "another product": manifest(product="iris"), "one more item": manifest(extra=1),
             "version": manifest("0.7"), "version 00": manifest("0.07.0"), "version with a line": manifest("0.7.0\n"),
-            "version as a number": manifest(7), "commit": manifest(commit="abc"), "the future": manifest(created="2027-01-02T01:00:00Z"),
+            "version as a number": manifest(7), "commit": manifest(commit="abc"), "the future": manifest(created="2999-01-02T01:00:00Z"),
             "no such day": manifest(created="2026-02-30T00:00:00Z"), "a zone": manifest(created="2026-02-20T00:00:00+01:00"),
             "no files": manifest(files={"a": b""}, **{}).replace(b'"files": [', b'"files": [], "x": ['),
             "twice": manifest().replace(b'"format": 2', b'"format": 2, "format": 2'), "not ASCII": manifest(product="íris").decode("unicode_escape").encode()}.items():
-        check(refused(podpis.parse_manifest, data, now), f"a manifest with {name} is taken")
+        yield name, data
     for name, files in {"a path": [{**file, "name": "../a"}], "a slash": [{**file, "name": "a/b"}], "a dot": [{**file, "name": ".a"}],
                         "order": [{**file, "name": "b"}, file], "the same twice": [file, file], "case": [{**file, "name": "A"}, file],
                         "itself": [{**file, "name": podpis.MANIFEST}], "a negative size": [{**file, "size": -1}], "a size as text": [{**file, "size": "1"}],
                         "big letters": [{**file, "sha256": "A" * 64}], "more": [{**file, "x": 1}], "text": ["a"], "none": []}.items():
         value = json.loads(manifest())
         value["files"] = files
-        check(refused(podpis.parse_manifest, json.dumps(value).encode(), now), f"a manifest with {name} in its files is taken")
+        yield f"{name} in its files", json.dumps(value).encode()
+
+
+def manifests():
+    now = datetime.datetime(2027, 1, 2, tzinfo=datetime.timezone.utc)
+    check(podpis.parse_manifest(manifest(), now)["version"] == "0.7.0", "a good manifest is refused")
+    check(refused(podpis.parse_manifest, manifest(created="2027-01-02T01:00:00Z"), now), "a manifest from the next hour is taken")
+    for name, data in bad_manifests():
+        check(refused(podpis.parse_manifest, data, now), f"a manifest with {name} is taken")
 
 
 def signatures_der():
