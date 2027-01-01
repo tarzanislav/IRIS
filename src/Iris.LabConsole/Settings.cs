@@ -32,7 +32,7 @@ public sealed class SettingsPage : ConsolePage
         _key.Text = settings.KeyFile;
         _keyFolder.Text = settings.KeyFolder;
         var form = new StackPanel();
-        form.Children.Add(Ui.Heading("Pripojenie", "server učebne a kľúč konzoly"));
+        form.Children.Add(Ui.Heading("Pripojenie", "server výpočtovej siete a kľúč konzoly"));
         form.Children.Add(Ui.Caption("Server (adresa alebo názov)"));
         form.Children.Add(_hub);
         form.Children.Add(new Border { Height = 12 });
@@ -73,7 +73,7 @@ public sealed class SettingsPage : ConsolePage
             settings.Save();
             Saved?.Invoke();
         }, primary: true));
-        form.Children.Add(Ui.Text("Kľúč konzoly patrí len na tento počítač a nechajte ho v priečinku natrvalo (konzola ho číta pri každom pripojení). Komu ho dáte, ten môže počítače v učebni pozastaviť, reštartovať, vypnúť a meniť ich nastavenia. Každý počítač so svojou konzolou môže mať vlastný kľúč, ktorý sa na serveri dá zrušiť sám (iris-hub console-key).", 12, brush: "TextMuted"));
+        form.Children.Add(Ui.Text("Kľúč konzoly patrí len na tento počítač a nechajte ho v priečinku natrvalo (konzola ho číta pri každom pripojení). Komu ho dáte, ten môže počítače siete pozastaviť, reštartovať, vypnúť a meniť ich nastavenia. Každý počítač so svojou konzolou môže mať vlastný kľúč, ktorý sa na serveri dá zrušiť sám (iris-hub console-key).", 12, brush: "TextMuted"));
         _connection = Ui.Card(form);
         Content = Scroll(_root);
     }

@@ -22,7 +22,7 @@ public readonly record struct ScheduleWindow(int Day, TimeOnly From, TimeOnly Un
 }
 
 /// <summary>
-/// A named schedule of a week: its windows of learning. Two are built in and cannot be changed: "Školský týždeň" (the
+/// A named schedule of a week: its windows of learning. Two are built in and cannot be changed: "Pracovný týždeň" (the
 /// hub's own times – working days in the afternoon and at night, weekends all day) and "Nonstop".
 /// </summary>
 public sealed class WeeklySchedule(string id, string name, bool builtIn, IReadOnlyList<ScheduleWindow> windows)
@@ -42,7 +42,7 @@ public sealed class WeeklySchedule(string id, string name, bool builtIn, IReadOn
     public static int DayOf(DateTime time) => ((int)time.DayOfWeek + 6) % 7;
 
     /// <summary>
-    /// "Školský týždeň" from the hub's times: exactly what <see cref="LabSchedule.IsOpen"/> says (on working days from
+    /// "Pracovný týždeň" from the hub's times: exactly what <see cref="LabSchedule.IsOpen"/> says (on working days from
     /// – until, crossing midnight; with weekends Saturday and Sunday all day and the early Monday morning too).
     /// </summary>
     public static WeeklySchedule SchoolWeek(LabSchedule times)
@@ -66,7 +66,7 @@ public sealed class WeeklySchedule(string id, string name, bool builtIn, IReadOn
             }
         }
 
-        return new WeeklySchedule(School, "Školský týždeň", true, windows);
+        return new WeeklySchedule(School, "Pracovný týždeň", true, windows);
     }
 
     public static WeeklySchedule NonstopWeek() =>

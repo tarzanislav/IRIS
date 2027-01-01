@@ -46,7 +46,7 @@ public sealed class OverviewPage : ConsolePage
         numbers.Children.Add(Number(Ui.Icons.Learning, "Mint", "MintDeep", "Učia sa", learning.Count.ToString(CultureInfo.InvariantCulture),
             snapshot?["schedules"]?["all"] is JsonObject allPlan ? ScheduleText.State(allPlan, ScheduleText.HubNow(data))
                 : open ? $"čas učenia do {schedule?["until"]}" : $"učenie od {schedule?["from"]}"));
-        numbers.Children.Add(Number(Ui.Icons.Speed, "Peach", "PeachDeep", "Riadky/s", speed.ToString("0.0", CultureInfo.InvariantCulture), "celá učebňa"));
+        numbers.Children.Add(Number(Ui.Icons.Speed, "Peach", "PeachDeep", "Riadky/s", speed.ToString("0.0", CultureInfo.InvariantCulture), "celá sieť"));
         numbers.Children.Add(Number(Ui.Icons.Model, "Lavender", "LavenderDeep", "Model", $"v{snapshot?["version"] ?? 0}",
             tests.LastOrDefault() is { } test ? $"chybovosť {Ui.Number(test["cer"], "0.00", " %")}" : "chybovosť zatiaľ nezmeraná",
             Sparkline([.. tests.Select(t => Ui.Value(t["cer"]))])));
@@ -95,7 +95,7 @@ public sealed class OverviewPage : ConsolePage
 
         if (agents.Count == 0)
         {
-            groups.Children.Add(Ui.Card(Ui.Text("Zatiaľ sa nepripojil žiadny počítač. Na počítačoch v učebni nainštalujte službu (iris-agent install).", 14, brush: "TextMuted")));
+            groups.Children.Add(Ui.Card(Ui.Text("Zatiaľ sa nepripojil žiadny počítač. Na počítačoch spustite INSTALUJ.cmd z balíka počítača, každý s jeho prvotným kľúčom.", 14, brush: "TextMuted")));
         }
 
         body.Children.Add(groups);

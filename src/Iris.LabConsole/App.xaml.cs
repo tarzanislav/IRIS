@@ -95,9 +95,9 @@ public partial class App : Application
                 {
                     ["address"] = $"10.0.0.{(i <= 18 ? 100 + i : 200 + i)}",
                     ["mac"] = $"00-11-22-33-44-{i:X2}",
-                    ["dns"] = i <= 18 ? $"pc-{i:00}.ucebna.local" : null,
+                    ["dns"] = i <= 18 ? $"pc-{i:00}.siet.example" : null,
                     ["netbios"] = i <= 18 ? $"PC-{i:00}" : null,
-                    ["workgroup"] = i <= 18 ? "UCEBNA" : null,
+                    ["workgroup"] = i <= 18 ? "SIET" : null,
                     ["ping"] = i % 5 == 0 ? null : 0.4 + i * 0.03,
                     ["local_mac"] = false,
                     ["computer"] = i <= 18 ? $"PC-{i:00}" : null,
@@ -356,7 +356,7 @@ public partial class App : Application
                 ["duty"] = 1.0,
                 ["cores"] = 1.0,
                 ["eco"] = false,
-                ["console"] = "notebook-skola",
+                ["console"] = "notebook-a",
             },
             ["auto_wake"] = true,
             ["schedule"] = new JsonObject { ["from"] = "15:00", ["until"] = "06:00", ["weekends"] = true },
@@ -387,7 +387,7 @@ public partial class App : Application
                 },
             },
             ["hub_version"] = Iris.Lab.LabUpdates.Version,
-            ["consoles"] = new JsonArray("notebook-skola", "notebook-praca"),
+            ["consoles"] = new JsonArray("notebook-a", "notebook-b"),
             ["nodes"] = new JsonObject
             {
                 ["missing"] = new JsonArray(
@@ -446,7 +446,7 @@ public partial class App : Application
             ["scope"] = scope,
             ["group"] = group,
             ["computers"] = computers is null ? null : new JsonArray([.. computers.Select(c => (JsonNode?)c)]),
-            ["console"] = "notebook-skola",
+            ["console"] = "notebook-a",
             ["state"] = state,
         };
         var (holidays, _) = FakePlans(now);
@@ -457,7 +457,7 @@ public partial class App : Application
                 new JsonObject
                 {
                     ["id"] = "school",
-                    ["name"] = "Školský týždeň",
+                    ["name"] = "Pracovný týždeň",
                     ["builtin"] = true,
                     ["days"] = Days([W("00:00", "06:00"), W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("00:00", "24:00")], [W("00:00", "24:00")]),
                 },
@@ -477,7 +477,7 @@ public partial class App : Application
                 ["computers"] = new JsonObject { ["PC-07"] = "s4" },
             },
             ["periods"] = new JsonArray(
-                Period("p5", "Skúška siete", "school", "Školský týždeň", now.AddDays(-5), now.AddDays(-4), "group", "Example Desk 3000", null, "past"),
+                Period("p5", "Skúška siete", "school", "Pracovný týždeň", now.AddDays(-5), now.AddDays(-4), "group", "Example Desk 3000", null, "past"),
                 Period("p6", "Vianoce", "nonstop", "Nonstop", now.AddDays(-2), holidaysEnd, "all", null, null, "now"),
                 Period("p8", "Učiť hneď", "nonstop", "Nonstop", now.AddMinutes(-30), now.AddHours(2), "computers", null, ["PC-02", "PC-05"], "now"),
                 Period("p7", "Údržba po sviatkoch", "s4", "Údržba", holidaysEnd.Date.AddDays(1).AddHours(12), holidaysEnd.Date.AddDays(1).AddHours(16), "group", "Example Desk 5000", null, "future")),
@@ -501,7 +501,7 @@ public partial class App : Application
             ["period_until"] = Iso(holidaysEnd),
             ["open"] = true,
             ["next"] = Iso(holidaysEnd),
-            ["after"] = new JsonObject { ["schedule"] = "school", ["name"] = "Školský týždeň", ["open"] = false, ["next"] = Iso(holidaysEnd.Date.AddHours(15)) },
+            ["after"] = new JsonObject { ["schedule"] = "school", ["name"] = "Pracovný týždeň", ["open"] = false, ["next"] = Iso(holidaysEnd.Date.AddHours(15)) },
         };
         var learnNow = new JsonObject
         {

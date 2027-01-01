@@ -36,7 +36,7 @@ internal static class ScheduleText
         _ => $"{Date(time, now)} {Clock(time)}",
     };
 
-    /// <summary>"Vianoce (Nonstop) do 7. 1. 6:00, potom Školský týždeň – najbližšie od 15:00", or "Školský týždeň – učí sa do 6:00".</summary>
+    /// <summary>"Vianoce (Nonstop) do 7. 1. 6:00, potom Pracovný týždeň – najbližšie od 15:00", or "Pracovný týždeň – učí sa do 6:00".</summary>
     public static string Plan(JsonObject? plan, DateTime now)
     {
         if (plan is null)
@@ -80,7 +80,7 @@ internal static class ScheduleText
     public static string Next(JsonObject? plan, DateTime now) =>
         Time(plan?["next"]) is { } next ? (Ui.Bool(plan?["open"]) == true ? "končí " : "začne ") + When(next, now) : "–";
 
-    /// <summary>The name of a plan, with its period: "Vianoce (Nonstop)" or "Školský týždeň".</summary>
+    /// <summary>The name of a plan, with its period: "Vianoce (Nonstop)" or "Pracovný týždeň".</summary>
     public static string Name(JsonObject? plan) =>
         Ui.String(plan?["period_name"]) is { } period ? $"{period} ({Ui.String(plan?["name"])})" : Ui.String(plan?["name"]) ?? "–";
 
@@ -482,7 +482,7 @@ public sealed class SchedulesPage : ConsolePage
         }
 
         if (MessageBox.Show($"{target.Text} sa začne učiť hneď a bude sa učiť do {ScheduleText.When(until, now)} – aj keď pri počítačoch sedia žiaci. Vypnuté počítače server zobudí.\n\nUčiť hneď?",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -644,7 +644,7 @@ public sealed class SchedulesPage : ConsolePage
         if (id == WeeklySchedule.Nonstop && MessageBox.Show(
                 "Nonstop ako bežný rozvrh znamená, že sa počítače budú učiť stále – aj cez vyučovanie, keď pri nich sedia žiaci.\n\n" +
                 "Ak sa majú učiť nonstop len určitý čas (napr. cez prázdniny), pridajte radšej obdobie: po jeho konci sa vrátia k bežnému rozvrhu samy.\n\n" +
-                "Napriek tomu nastaviť Nonstop ako bežný rozvrh?", "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+                "Napriek tomu nastaviť Nonstop ako bežný rozvrh?", "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
         {
             Redraw(); // the choice goes back
             return;
@@ -658,7 +658,7 @@ public sealed class SchedulesPage : ConsolePage
     private StackPanel List(ConsoleData data, JsonObject schedules, DateTime now)
     {
         var panel = new StackPanel();
-        panel.Children.Add(Ui.Heading("Rozvrhy", "týždne s časmi učenia (časy servera; cez polnoc pokračuje úsek do ďalšieho dňa); Školský týždeň a Nonstop sú vstavané"));
+        panel.Children.Add(Ui.Heading("Rozvrhy", "týždne s časmi učenia (časy servera; cez polnoc pokračuje úsek do ďalšieho dňa); Pracovný týždeň a Nonstop sú vstavané"));
         var list = (schedules["list"] as JsonArray ?? []).OfType<JsonObject>().ToList();
         foreach (var schedule in list)
         {
@@ -708,7 +708,7 @@ public sealed class SchedulesPage : ConsolePage
         {
             var add = Ui.Button("Nový rozvrh", () =>
             {
-                // a new one starts as a copy of Školský týždeň
+                // a new one starts as a copy of Pracovný týždeň
                 Open(list.FirstOrDefault(s => Ui.String(s["id"]) == WeeklySchedule.School), asNew: true);
                 Redraw();
             });
@@ -823,7 +823,7 @@ public sealed class SchedulesPage : ConsolePage
 
     private async Task Ask(JsonObject change, string where, string question, string done)
     {
-        if (MessageBox.Show(question, "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+        if (MessageBox.Show(question, "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
         {
             await Send(change, where, done);
         }

@@ -1344,10 +1344,10 @@ public static partial class LabTests
             answer[at + 16] = group ? (byte)0x80 : (byte)0;
         }
 
-        Name(0, "UCEBNA-PC07", 0x00, false);
-        Name(1, "SKOLA", 0x00, true);
-        Name(2, "UCEBNA-PC07", 0x20, false);
-        Assert.Equal(("UCEBNA-PC07", (string?)"SKOLA"), NetworkScanner.ParseNodeStatus(answer)!.Value, "name and workgroup");
+        Name(0, "STROJ-PC-07", 0x00, false);
+        Name(1, "DIELNA", 0x00, true);
+        Name(2, "STROJ-PC-07", 0x20, false);
+        Assert.Equal(("STROJ-PC-07", (string?)"DIELNA"), NetworkScanner.ParseNodeStatus(answer)!.Value, "name and workgroup");
     }
 
     private static async Task<(LabChannel Server, LabChannel Client)> Pair(byte[] serverAgentKey, byte[] clientKey, byte[] serverConsoleKey)

@@ -89,7 +89,7 @@ public sealed class MainWindow : Window, IConsoleActions
             KeyFolder.EnsureDefault(settings);
         }
 
-        Title = "IRIS – učebňa";
+        Title = "IRIS – výpočtová sieť";
         // never larger than the screen (with a scaling of 150 % a notebook has about 830 points of height): the title
         // bar with minimize, maximize and close must stay on the screen; a small screen starts maximized
         var area = SystemParameters.WorkArea;
@@ -265,9 +265,9 @@ public sealed class MainWindow : Window, IConsoleActions
         brand.Children.Add(logo);
         brand.Children.Add(new TextBlock
         {
-            Text = "Učebňa",
+            Text = "Výpočtová sieť",
             FontFamily = (FontFamily)FindResource("DisplayFont"),
-            FontSize = 22,
+            FontSize = 16,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(12, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,

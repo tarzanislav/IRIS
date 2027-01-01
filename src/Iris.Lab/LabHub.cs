@@ -2161,7 +2161,7 @@ public sealed class LabHub
     }
 
     // the old form of the schedule (from, until, weekends) that consoles before 0.6.1 show: the hub's own times while
-    // "Školský týždeň" applies without a period, otherwise the next start and end ("00:00"–"00:00" = always)
+    // "Pracovný týždeň" applies without a period, otherwise the next start and end ("00:00"–"00:00" = always)
     private JsonObject Legacy(string key, string? computer, string? group, DateTime now)
     {
         var cached = Cached(key, computer, group, now);

@@ -223,7 +223,7 @@ public sealed class TestPage : ConsolePage
         var load = $"{Ui.Percent(_duty.Value)} času na {Ui.Percent(_cores.Value)} jadier, úsporný režim {(_eco.IsChecked == true ? "áno" : "nie")}";
         if (!keepTime && MessageBox.Show(
                 $"{count} {Computers(count)} sa začne učiť hneď na {minutes:0} min: {load}.\n\nSpustiť test?",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
