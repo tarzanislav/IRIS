@@ -1,0 +1,61 @@
+name: Signing tools
+
+# tools/podpis – the scripts with which the owner makes the keys of the releases and signs a manifest. Tried on the
+# system they are meant for: Debian 13 (its own OpenSSL and Python) without a network, with keys made for this run.
+on:
+  push:
+    branches: ['sec/**']
+    paths: ['tools/podpis/**', '.github/workflows/podpis.yml']
+  pull_request:
+    branches: [main]
+    paths: ['tools/podpis/**', '.github/workflows/podpis.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  podpis:
+    name: Signing tools (Debian 13, without a network)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DEBIAN: debian:trixie-slim
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Debian 13 with its OpenSSL and Python
+        run: |
+          docker pull -q "$DEBIAN"
+          echo "::notice title=image::$(docker inspect --format '{{index .RepoDigests 0}}' "$DEBIAN")"
+          printf 'FROM %s\nRUN apt-get update -q && apt-get install -y -q --no-install-recommends openssl python3 dosfstools\n' "$DEBIAN" | docker build -q -t podpis -
+          docker run --rm --network none podpis sh -c 'openssl version; python3 --version'
+      - name: The scripts refuse a computer in the network
+        run: |
+          out=$(docker run --rm -v "$PWD:/src:ro" podpis bash /src/tools/podpis/kluce-vytvorit.sh < /dev/null) && { echo "::error::keys made in the network"; exit 1; }
+          echo "$out"
+          grep -q 'Počítač je v sieti' <<< "$out" || { echo "::error::another reason than the network"; exit 1; }
+      - name: Patterns, forms, manifests, making keys, signing and checking
+        run: docker run --rm --network none -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska.py
+      # four FAT32 disks with the labels of the guide; the scripts find, mount and unmount them as on the owner's computer
+      - name: The same with disks in place of the USB sticks
+        run: |
+          sudo swapoff -a
+          for label in PRENOS 1 2 3; do
+            truncate -s 64M "$RUNNER_TEMP/$label.img"
+            mkfs.vfat -F 32 -n "IRIS-$label" "$RUNNER_TEMP/$label.img" >/dev/null
+            sudo losetup -f "$RUNNER_TEMP/$label.img"
+          done
+          docker run --rm --network none --privileged -v /dev:/dev -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska.py --usb
+      - name: ONCE – what the live image of Debian 13 holds
+        continue-on-error: true
+        run: |
+          base=https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid
+          curl -sSfL "$base/SHA256SUMS" > sums
+          for kind in standard xfce; do
+            iso=$(grep -o "debian-live-[0-9.]*-amd64-$kind.iso$" sums)
+            echo "::notice title=$kind sum::$(grep " $iso$" sums)"
+            curl -sSfL "$base/$iso.packages" > list
+            echo "::notice title=$kind packages::$(grep -E '^(openssl|libssl3t64|python3|python3.13|bash|util-linux|mount|dosfstools|exfatprogs|udev|sudo|kbd|console-setup|ifupdown|network-manager|live-config|user-setup)[[:space:]]' list | tr '\t\n' ' ;')"
+          done
