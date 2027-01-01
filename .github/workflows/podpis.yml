@@ -48,6 +48,14 @@ jobs:
           done
           docker run --rm --network none --privileged -v /dev:/dev -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska.py --usb
 
+  once:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: |
+          python3 --version
+          pip download -q --no-deps --python-version 3.12 --platform manylinux_2_28_x86_64 --only-binary=:all: --index-url https://download.pytorch.org/whl/cpu torch==2.15.0
+          echo "::notice title=torch::$(sha256sum torch*)"
+
   # the guide of the owner on the very image it names: its commands on the console, no network card, four USB sticks
   live:
     name: Signing tools (the live image of Debian 13)

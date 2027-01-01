@@ -520,7 +520,7 @@ jobs:
       - name: Python tools (PyTorch, Pillow) – only for the reference
         run: |
           bash tools/reference/prepare-opus.sh
-          /tmp/venv/bin/pip install -q -r tools/ocr/requirements.txt
+          /tmp/venv/bin/pip install -q --require-hashes --only-binary=:all: -r tools/ocr/requirements.txt
       - name: Build
         run: dotnet build src/Iris.Cli -c Release
       - name: Reference – one batch of lines through PyTorch (packed like C#)
