@@ -425,6 +425,14 @@ jobs:
             tools/lab/iris-hub*.path docs/vypoctova-siet.md out/server/
           chmod 755 out/server/iris-hub-linux-* out/server/*.sh
           tar -czf "$assets/iris-hub-$VERSION-linux.tar.gz" --owner=0 --group=0 -C out/server .
+          # a computer and the console: a package on a double click each; the owner adds server.txt and a key
+          mkdir out/computer out/console
+          cp out/in/network/iris-agent-win-x64.exe out/computer/iris-agent.exe
+          cp out/in/network/iris-console-win-x64.exe out/console/iris-console.exe
+          cp tools/lab/windows/INSTALUJ.cmd tools/lab/windows/CITAJMA.txt out/computer/
+          cp tools/lab/windows/INSTALUJ-KONZOLU.cmd out/console/
+          (cd out/computer && sha256sum iris-agent.exe > iris-agent.sha256 && zip -q "$assets/iris-agent-$VERSION-win-x64.zip" -- *)
+          (cd out/console && sha256sum iris-console.exe > iris-console.sha256 && zip -q "$assets/iris-console-$VERSION-win-x64.zip" -- *)
       - name: Licences, provenance, sums, the manifest
         run: |
           cp LICENSE out/release/assets/LICENSE
