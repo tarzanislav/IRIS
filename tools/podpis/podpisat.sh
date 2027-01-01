@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Signs iris-network-manifest.json on the stick IRIS-PRENOS with the keys of the owner (IRIS-1) – only on a computer
-# without a network, Debian 13 started from USB. Writes iris-network-manifest.sig beside the manifest.
+# without a network, Debian 13 started from USB. Writes iris-network-manifest.sig beside the manifest. Run it from the
+# stick with the keys (kluce-vytvorit.sh put it there), not from IRIS-PRENOS, which visits computers in the network.
 #
 #   bash podpisat.sh                 the main pair (IRIS-1)
 #   bash podpisat.sh --zalozny       the backup pair (IRIS-2)

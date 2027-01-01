@@ -147,6 +147,7 @@ def whole(root):
     for label, names in ((podpis.MAIN, ["hlavny"]), (podpis.BACKUP, ["zalozny"]), (podpis.COPY, ["hlavny", "zalozny"])):
         keys = sorted((root / label).glob("*.pem"))
         check([key.name for key in keys] == [f"iris-{name}-{kind}.pem" for name in names for kind in ("p384", "slhdsa")], f"{label} has other keys")
+        check(all((root / label / name).read_bytes() == (HERE / name).read_bytes() for name in ("podpis.py", "podpisat.sh")), f"{label} has no program")
         for key in keys:
             text = key.read_text()
             check(text.startswith("-----BEGIN ENCRYPTED PRIVATE KEY-----\n") and text.count("BEGIN") == 1, f"{key.name} is not encrypted")
@@ -223,24 +224,25 @@ def whole(root):
 
 def usb():
     """As the owner runs it: no options, labelled file systems that are mounted one after another, no network."""
-    transfer = Path("/mnt")
-    subprocess.run(["mount", podpis.Sticks(None).find(podpis.TRANSFER)["path"], transfer], check=True)
-    for script in ("podpis.py", "kluce-vytvorit.sh", "podpisat.sh"):
-        shutil.copy(HERE / script, transfer)
-    shutil.copy(HERE / "nacvik-manifest.json", transfer)
+    mount = Path("/mnt")
 
-    def owner(script, *arguments, lines):
-        if not any(podpis.Sticks(None).find(podpis.TRANSFER)["mountpoints"]):
-            subprocess.run(["mount", podpis.Sticks(None).find(podpis.TRANSFER)["path"], transfer], check=True)
-        result = subprocess.run(["bash", str(transfer / script), *arguments], input="\n".join(lines) + "\n", capture_output=True, text=True)
+    def owner(label, script, *arguments, lines):
+        """The command of the guide: the stick mounted by hand, the script started from it."""
+        subprocess.run(["mount", podpis.Sticks(None).find(label)["path"], mount], check=True)
+        result = subprocess.run(["bash", str(mount / script), *arguments], input="\n".join(lines) + "\n", capture_output=True, text=True)
         print(result.stdout, result.stderr)
         check(result.returncode == 0 and "HOTOVO" in result.stdout, f"{script} on the sticks")
         check(not any(line.split()[1] == "/mnt" or line.split()[1].startswith("/run/iris-podpis") for line in Path("/proc/mounts").read_text().splitlines()),
               "a stick stayed mounted")
 
-    owner("kluce-vytvorit.sh", lines=(PASSWORD, PASSWORD))
-    owner("podpisat.sh", "--manifest", "nacvik-manifest.json", lines=("0.0.1", PASSWORD))
-    owner("podpisat.sh", "--zalozny", "--manifest", "nacvik-manifest.json", lines=("0.0.1", PASSWORD))
+    subprocess.run(["mount", podpis.Sticks(None).find(podpis.TRANSFER)["path"], mount], check=True)
+    for name in ("podpis.py", "kluce-vytvorit.sh", "podpisat.sh", "nacvik-manifest.json"):
+        shutil.copy(HERE / name, mount)
+    subprocess.run(["umount", mount], check=True)
+    owner(podpis.TRANSFER, "kluce-vytvorit.sh", lines=(PASSWORD, PASSWORD))
+    owner(podpis.MAIN, "podpisat.sh", "--manifest", "nacvik-manifest.json", lines=("0.0.1", PASSWORD))
+    owner(podpis.BACKUP, "podpisat.sh", "--zalozny", "--manifest", "nacvik-manifest.json", lines=("0.0.1", PASSWORD))
+    owner(podpis.COPY, "podpisat.sh", "--kopia", "--manifest", "nacvik-manifest.json", lines=("0.0.1", PASSWORD))
 
 
 def example(folder):
