@@ -65,10 +65,13 @@ if [ -n "$restore" ]; then
   for unit in "${units[@]}"; do systemctl disable --quiet "$unit" 2>/dev/null || true; done
   left=/root/iris-hub-0.7.0-odlozeny-$(date +%Y%m%d-%H%M%S)
   install -d -m 0700 "$left"
-  for folder in /var/lib/iris-hub /var/lib/iris-hub-updates /opt/iris-hub /etc/systemd/system/iris-hub.service.d; do
-    [ ! -e "$folder" ] || mv "$folder" "$left/"
+  # each under its whole path: two of them have the same name
+  for path in /var/lib/iris-hub /var/lib/iris-hub-updates /opt/iris-hub /etc/default/iris-hub /etc/systemd/system/iris-hub.service.d "${units[@]/#//etc/systemd/system/}"; do
+    if [ -e "$path" ]; then
+      install -d -m 0700 "$left$(dirname "$path")"
+      mv "$path" "$left$path"
+    fi
   done
-  for unit in "${units[@]}"; do [ ! -e "/etc/systemd/system/$unit" ] || mv "/etc/systemd/system/$unit" "$left/"; done
   tar -xpf "$restore" -C / --numeric-owner
   systemctl daemon-reload
   systemctl enable --quiet iris-hub.service iris-hub-update.path
