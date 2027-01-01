@@ -1,11 +1,11 @@
 //! The speed of one learning step of the line reader: steps and lines per second with some threads on one fixed batch.
 //!
 //! ```text
-//! step bench <learning file> <lines> <threads> <seconds> [float|fixed16]
-//! step cer <learning file> <lines to learn> <lines to test> <steps> <rate> <threads> [float|fixed16]
+//! step bench <learning file> <lines> <threads> <seconds> [float|fixed16|auto]
+//! step cer <learning file> <lines to learn> <lines to test> <steps> <rate> <threads> [float|fixed16|auto]
 //! step compare <learning file> <lines> <steps> <rate>
-//! step drawn <learning file> <fonts folder> <threads> <seconds> <inline|ahead> <rounds> [float|fixed16]
-//! step scale <learning file> <lines> <most threads> <seconds> [float|fixed16]
+//! step drawn <learning file> <fonts folder> <threads> <seconds> <inline|ahead> <rounds> [float|fixed16|auto]
+//! step scale <learning file> <lines> <most threads> <seconds> [float|fixed16|auto]
 //! ```
 //!
 //! `scale` tells the best step with 1, 2, … threads and how many times faster it is than with one: where it stops growing,
@@ -16,8 +16,9 @@
 //! (drawing included).
 //!
 //! The path of the kernels is the best one of the processor; `IRIS_CORE_KERNELS=b` forces the one without FMA (SSE2 on
-//! x86-64). The products of the LSTM and output layers go in floats unless fixed16 is asked for. `cer` learns from batches
-//! of 32 lines in turn at a fixed rate and tells the error rate before and after. `compare` learns in floats from batches
+//! x86-64). The products of the LSTM and output layers go in floats unless fixed16 is asked for, or `auto`: the faster one on
+//! this processor (`Precision::for_processor`). `cer` learns from batches
+//! of 32 lines in turn at a fixed rate and tells the error rate before and after (`STEP_SHIFT=n` begins at the batch n). `compare` learns in floats from batches
 //! in turn and computes at every step also the gradient in fixed16 at the same weights: their cosine for each tensor.
 
 use std::path::{Path, PathBuf};
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
     let precision = match arguments.last() {
         Some(&"fixed16") => Some(Precision::Fixed16),
         Some(&"float") => Some(Precision::Float),
+        Some(&"auto") => Some(Precision::for_processor(KernelPath::preferred())),
         _ => None,
     };
     if precision.is_some() {
@@ -57,11 +59,11 @@ fn main() -> ExitCode {
         }
         ["scale", start, lines, most, seconds] => scale(precision, start, lines, most, seconds),
         _ => Err(
-            "step bench <learning file> <lines> <threads> <seconds> [float|fixed16]\n\
-                  step cer <learning file> <lines to learn> <lines to test> <steps> <rate> <threads> [float|fixed16]\n\
+            "step bench <learning file> <lines> <threads> <seconds> [float|fixed16|auto]\n\
+                  step cer <learning file> <lines to learn> <lines to test> <steps> <rate> <threads> [float|fixed16|auto]\n\
                   step compare <learning file> <lines> <steps> <rate>\n\
-                  step drawn <learning file> <fonts folder> <threads> <seconds> <inline|ahead> <rounds> [float|fixed16]\n\
-                  step scale <learning file> <lines> <most threads> <seconds> [float|fixed16]"
+                  step drawn <learning file> <fonts folder> <threads> <seconds> <inline|ahead> <rounds> [float|fixed16|auto]\n\
+                  step scale <learning file> <lines> <most threads> <seconds> [float|fixed16|auto]"
                 .into(),
         ),
     };
@@ -215,10 +217,15 @@ fn cer(precision: Precision, start: &str, learn: &str, test: &str, steps: &str, 
     let (steps, rate): (usize, f64) = (number(steps, "steps")?, number(rate, "rate")?);
     println!("Rust {precision:?} CER before {:.3}", trainer.cer(&test, 32));
     let batches = learn.len() / 32;
+    // STEP_SHIFT=n begins at the batch n: another order of the same batches, to see how much the result varies
+    let shift: usize = std::env::var("STEP_SHIFT")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(0);
     let watch = Instant::now();
     let mut losses = 0.0;
     for step in 0..steps {
-        let first = step % batches * 32;
+        let first = (step + shift) % batches * 32;
         let batch = Batch::new(learn[first..first + 32].to_vec());
         losses += trainer.step(&batch, rate).loss;
         if (step + 1) % 20 == 0 {

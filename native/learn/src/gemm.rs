@@ -43,6 +43,33 @@ pub enum Precision {
     Fixed16,
 }
 
+/// Environment variable that overrides [`Precision::for_processor`]: `float` or `fixed16` (to measure or compare).
+pub const PRECISION_VARIABLE: &str = "IRIS_LEARN_PRECISION";
+
+impl Precision {
+    /// The faster precision of the products on this processor with this path of kernels, unless [`PRECISION_VARIABLE`] says
+    /// otherwise. Measured on computers of five kinds (31 Dec 2026, a whole step of the line reader): fixed16 is faster
+    /// with AVX2 (1.3–1.6×) and with SSE2 alone (1.8–2.1×), but slower where the processor has AVX without AVX2, because
+    /// the floats take 8 lanes there and the whole numbers only the 4 of SSE2. ARM64 and the reference path keep to floats
+    /// until they are measured.
+    pub fn for_processor(path: KernelPath) -> Precision {
+        match std::env::var(PRECISION_VARIABLE).as_deref().map(str::trim) {
+            Ok("float") => Precision::Float,
+            Ok("fixed16") => Precision::Fixed16,
+            _ => Self::faster(Unit::wide(path), Unit16::new(path)),
+        }
+    }
+
+    /// The faster precision for the units that would run.
+    fn faster(floats: Unit, whole: Unit16) -> Precision {
+        match (floats, whole) {
+            (Unit::Avx, _) => Precision::Float,
+            (_, Unit16::Avx2 | Unit16::AvxVnni | Unit16::Sse2) => Precision::Fixed16,
+            _ => Precision::Float,
+        }
+    }
+}
+
 /// A precision with the unit of this processor for it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Way {
@@ -638,6 +665,38 @@ mod tests {
             if is_x86_feature_detected!("avx") {
                 assert!(same_bits(&plain, &compute(Unit::Avx)), "AVX, {rows} rows");
             }
+        }
+    }
+
+    /// The precision follows the measurements: floats with plain AVX, the reference path and ARM64 (not measured yet),
+    /// fixed16 with AVX2, AVX-VNNI and SSE2 alone.
+    #[test]
+    fn precision_for_the_processor() {
+        use Precision::{Fixed16, Float};
+        let cases = [
+            (Unit::Avx2, Unit16::Avx2, Fixed16),
+            (Unit::Avx2, Unit16::AvxVnni, Fixed16),
+            (Unit::Sse2, Unit16::Sse2, Fixed16),
+            (Unit::Avx, Unit16::Sse2, Float),
+            (Unit::Neon, Unit16::Neon, Float),
+            (Unit::Fused, Unit16::Whole, Float),
+            (Unit::Separate, Unit16::Whole, Float),
+        ];
+        for (floats, whole, expected) in cases {
+            assert_eq!(Precision::faster(floats, whole), expected, "{floats:?} and {whole:?}");
+        }
+        let here = Precision::for_processor(KernelPath::preferred());
+        let variable = std::env::var(PRECISION_VARIABLE).ok();
+        match variable.as_deref().map(str::trim) {
+            Some("float") => assert_eq!(here, Float),
+            Some("fixed16") => assert_eq!(here, Fixed16),
+            _ => assert_eq!(
+                here,
+                Precision::faster(
+                    Unit::wide(KernelPath::preferred()),
+                    Unit16::new(KernelPath::preferred())
+                )
+            ),
         }
     }
 }
