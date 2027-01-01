@@ -373,6 +373,16 @@ public partial class App : Application
             },
             ["hub_version"] = Iris.Lab.LabUpdates.Version,
             ["consoles"] = new JsonArray("notebook-skola", "notebook-praca"),
+            ["nodes"] = new JsonObject
+            {
+                ["open_until"] = DateTime.UtcNow.AddHours(3).ToString("o", CultureInfo.InvariantCulture),
+                ["list"] = new JsonArray([.. Enumerable.Range(1, 18).Select(i => (JsonNode?)new JsonObject
+                {
+                    ["name"] = $"PC-{i:00}",
+                    ["enrolled"] = DateTime.UtcNow.AddMinutes(-i * 4).ToString("o", CultureInfo.InvariantCulture),
+                    ["address"] = $"10.0.0.{100 + i}",
+                })]),
+            },
             ["update"] = new JsonObject { ["version"] = "0.4.1", ["auto"] = true, ["agent"] = true, ["console"] = true },
             ["config"] = new JsonObject
             {
