@@ -547,6 +547,47 @@ fn top_as_in_iris() {
     assert!(top(&[1.0], 0).is_empty());
 }
 
+/// Passing over groups of eight changes nothing: the same as looking at the values one by one – with equal values, NaN,
+/// infinities and a rest after the last group.
+#[test]
+fn top_of_long_rows_as_one_by_one() {
+    fn one_by_one(values: &[f32], k: usize) -> Vec<(usize, f32)> {
+        let mut best: Vec<(usize, f32)> = Vec::new();
+        for (i, &v) in values.iter().enumerate() {
+            if k == 0 || best.len() == k && v.partial_cmp(&best[k - 1].1) != Some(std::cmp::Ordering::Greater) {
+                continue;
+            }
+            // from the end, as in C#: a NaN already in stops the way up
+            let mut p = best.len().min(k - 1);
+            while p > 0 && v > best[p - 1].1 {
+                p -= 1;
+            }
+            best.truncate(k - 1);
+            best.insert(p, (i, v));
+        }
+        best
+    }
+    let mut seed = 5u32;
+    let mut number = move || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 8
+    };
+    let odd = [f32::NAN, f32::NEG_INFINITY, f32::INFINITY, 0.0, -0.0];
+    for round in 0..2000 {
+        let length = (number() % 200) as usize;
+        let spread = [3, 50, 1 << 20][round % 3];
+        let mut values: Vec<f32> = (0..length).map(|_| (number() % spread) as f32).collect();
+        for _ in 0..round % 3 {
+            if length > 0 {
+                values[number() as usize % length] = odd[number() as usize % odd.len()];
+            }
+        }
+        let k = (number() % 17) as usize;
+        let expected: Vec<usize> = one_by_one(&values, k).into_iter().map(|(i, _)| i).collect();
+        assert_eq!(top(&values, k), expected, "round {round}");
+    }
+}
+
 /// By hand, with the real packs of the IRIS 0.6.2 release (not in the repository):
 /// `IRIS_CORE_MODELS=/folder/of/packs cargo test --release real_models -- --ignored`
 #[test]

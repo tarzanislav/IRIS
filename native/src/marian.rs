@@ -224,47 +224,82 @@ impl Marian {
 
     /// The encoder over the ids of a source sentence (as the tokenizer gives them, with the end of sentence).
     pub fn encode(&self, ids: &[Id]) -> Result<EncodedSource, Error> {
-        let (n, d) = (ids.len(), self.config.d_model);
-        if n == 0 || n > self.config.max_positions {
-            return Err(Error::Format(format!(
-                "the source sentence must have 1 to {} tokens, it has {n}",
-                self.config.max_positions
-            )));
+        Ok(self.encode_all(&[ids])?.remove(0))
+    }
+
+    /// The encoder over several source sentences in one pass: their tokens are rows of the same dense layers, so every row
+    /// of weights read from memory serves all of them; attention stays within each sentence. Each sentence gets the same
+    /// to the bit as alone.
+    pub fn encode_all(&self, sources: &[&[Id]]) -> Result<Vec<EncodedSource>, Error> {
+        let d = self.config.d_model;
+        let mut starts = Vec::with_capacity(sources.len() + 1);
+        starts.push(0);
+        for ids in sources {
+            if ids.is_empty() || ids.len() > self.config.max_positions {
+                return Err(Error::Format(format!(
+                    "the source sentence must have 1 to {} tokens, it has {}",
+                    self.config.max_positions,
+                    ids.len()
+                )));
+            }
+            starts.push(starts[starts.len() - 1] + ids.len());
+        }
+        let n = starts[sources.len()];
+        // the sentence of every token, as the range of its rows
+        let mut sentences = Vec::with_capacity(n);
+        for range in starts.windows(2) {
+            sentences.extend(std::iter::repeat_n(range[0]..range[1], range[1] - range[0]));
         }
         let mut x = vec![0f32; n * d];
-        for (t, (&id, row)) in ids.iter().zip(x.chunks_exact_mut(d)).enumerate() {
+        let positions = sources.iter().flat_map(|ids| ids.iter().enumerate());
+        for ((t, &id), row) in positions.zip(x.chunks_exact_mut(d)) {
             self.embed_token(id, t, row)?;
         }
         let mut p = Scratch::default();
-        let mut score = vec![0f32; n];
         let mut context = vec![0f32; n * d];
         for layer in &self.encoder {
             let a = &layer.attention;
             a.q.apply(self.path, &x, n, &mut p.q);
             a.k.apply(self.path, &x, n, &mut p.k);
             a.v.apply(self.path, &x, n, &mut p.v);
-            for (q, target) in p.q.chunks_exact(d).zip(context.chunks_exact_mut(d)) {
-                self.attention(q, &p.k, &p.v, n, self.config.encoder_heads, target, &mut score);
-            }
+            let (keys, values) = (&p.k, &p.v);
+            let of_tokens = p.q.chunks_exact(d).zip(context.chunks_exact_mut(d)).zip(&sentences);
+            team::each(of_tokens, |_, ((q, target), sentence)| {
+                let (keys, values) = (&keys[sentence.start * d..], &values[sentence.start * d..]);
+                let mut score = Vec::new();
+                self.attention(
+                    q,
+                    keys,
+                    values,
+                    sentence.len(),
+                    self.config.encoder_heads,
+                    target,
+                    &mut score,
+                );
+            });
             a.o.apply(self.path, &context, n, &mut p.y);
             self.residual(&mut x, &p.y, n, &a.norm);
             self.ffn(&layer.ffn, &x, n, &mut p);
             self.residual(&mut x, &p.y, n, &layer.ffn.norm);
         }
-        let mut keys = Vec::with_capacity(self.decoder.len());
-        let mut values = Vec::with_capacity(self.decoder.len());
+        let mut encoded: Vec<EncodedSource> = starts
+            .windows(2)
+            .map(|range| EncodedSource {
+                length: range[1] - range[0],
+                keys: Vec::with_capacity(self.decoder.len()),
+                values: Vec::with_capacity(self.decoder.len()),
+            })
+            .collect();
+        let (mut k, mut v) = (Vec::new(), Vec::new());
         for layer in &self.decoder {
-            let (mut k, mut v) = (Vec::new(), Vec::new());
             layer.cross.k.apply(self.path, &x, n, &mut k);
             layer.cross.v.apply(self.path, &x, n, &mut v);
-            keys.push(k);
-            values.push(v);
+            for (source, range) in encoded.iter_mut().zip(starts.windows(2)) {
+                source.keys.push(k[range[0] * d..range[1] * d].to_vec());
+                source.values.push(v[range[0] * d..range[1] * d].to_vec());
+            }
         }
-        Ok(EncodedSource {
-            length: n,
-            keys,
-            values,
-        })
+        Ok(encoded)
     }
 
     /// A decoder session without rows; [`DecoderSession::push`] adds them.

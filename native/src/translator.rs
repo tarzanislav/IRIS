@@ -2,11 +2,11 @@
 //! long in parts – and routes through other languages (`PackStore.Route`, `TranslationService`): a direct model, else
 //! through Czech, then through English (RU→SK = ru-cs + cs-sk).
 
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use crate::error::Error;
 
@@ -23,18 +23,38 @@ use super::{Id, MarianConfig, MarianTokenizer, ModelFile};
 /// Most threads a request may ask for; more would only cost memory and the start of threads.
 pub const MOST_THREADS: usize = 64;
 
-/// Hypotheses computed side by side in one session. More of them share each row of weights read from the main memory, which
-/// is what takes the time; above some thirty the multipliers of the processor are busy and only memory would grow.
+/// Hypotheses computed side by side in one session for every [`ROWS_FOR_THREADS`] threads of the team begun. Every row of
+/// weights read from the main memory serves all of them: one thread has its multipliers busy with some thirty, many threads
+/// wait for the memory unless there are more. Each costs memory for its keys and values (48 kB per token of a big model),
+/// so more of them come only with more threads (as many as the caller asks for), at most [`MOST_ROWS`].
 const ROWS: usize = 32;
 
-/// Sentences that go through the route together – enough of them to replace those that have ended.
-const STEP: usize = 64;
+/// Threads that share [`ROWS`] hypotheses.
+const ROWS_FOR_THREADS: usize = 8;
 
-/// Most threads in one team: all of them share one session, and so what they read from the main memory.
-const TEAM: usize = 8;
+/// Most hypotheses in one session.
+const MOST_ROWS: usize = 128;
 
-/// Most threads used when the caller does not say: every thread reads the weights of the whole model, so the memory of the
-/// computer is what limits more of them, and each needs its own working arrays.
+/// Environment variable that sets the number of hypotheses in one session (1 to 256), to measure what suits a computer; the
+/// translations stay the same to the bit.
+pub const ROWS_VARIABLE: &str = "IRIS_CORE_ROWS";
+
+/// Most sentences the encoder takes in one pass: enough tokens that the weights read from memory serve many of them, and
+/// few sentences waiting encoded (each of them keeps keys and values for every layer of the decoder).
+const ENCODED_AT_ONCE: usize = 8;
+
+/// Hypotheses side by side in a session of the team of this thread (see [`ROWS`]).
+fn session_rows() -> usize {
+    static FORCED: OnceLock<Option<usize>> = OnceLock::new();
+    let forced = FORCED.get_or_init(|| {
+        let value = std::env::var(ROWS_VARIABLE).ok()?;
+        value.trim().parse().ok().filter(|rows| (1..=256).contains(rows))
+    });
+    forced.unwrap_or_else(|| (ROWS * team::threads().div_ceil(ROWS_FOR_THREADS)).min(MOST_ROWS))
+}
+
+/// Most threads used when the caller does not say: more of them mostly wait for the main memory, and with them would come
+/// more hypotheses side by side, which cost memory.
 pub const MAX_THREADS: usize = 8;
 
 /// One sentence translated by the bare model: text, the ids the model saw and gave, and the score of the search.
@@ -371,10 +391,20 @@ impl Translator {
     /// The same for many sentences, several of them side by side; each gets the same to the bit as alone.
     fn generate_all(&self, sources: &[&[Id]], beams: usize, go_on: GoOn) -> Result<Vec<Hypothesis>, Error> {
         let mut results: Vec<Option<Hypothesis>> = vec![None; sources.len()];
+        let at_once = session_rows().div_ceil(beams.max(1));
+        // the encoder takes several sentences in one pass; those not yet asked for wait encoded
         let mut left = sources.iter();
-        let mut next = || left.next().map(|ids| self.model.encode(ids)).transpose();
+        let mut encoded = VecDeque::new();
+        let mut next = || {
+            if encoded.is_empty() {
+                let batch: Vec<&[Id]> = left.by_ref().take(at_once.min(ENCODED_AT_ONCE)).copied().collect();
+                if !batch.is_empty() {
+                    encoded.extend(self.model.encode_all(&batch)?);
+                }
+            }
+            Ok(encoded.pop_front())
+        };
         let mut done = |i: usize, best| results[i] = Some(best);
-        let at_once = ROWS.div_ceil(beams.max(1));
         search::search(&self.model, beams, at_once, &mut next, &mut done, go_on)?;
         Ok(results.into_iter().flatten().collect())
     }
@@ -753,9 +783,10 @@ impl RouteTranslator {
     }
 
     /// Many texts in several threads (`None` = as this computer allows, at most [`MAX_THREADS`]); the result does not depend
-    /// on their number. The threads share the computation of many sentences side by side (more than [`TEAM`] of them in
-    /// several teams). `progress(done, total)` is called some times a second, so also again with the same numbers, one
-    /// call at a time: how much of the work is done, counted in texts, `total` only at the end; when it answers false, the rest is not translated and the result is [`Error::Cancelled`].
+    /// on their number. All the threads are one team that computes many sentences side by side in one session, so that
+    /// what they read from the main memory serves all of them. `progress(done, total)` is called some times a second, so
+    /// also again with the same numbers, one call at a time: how much of the work is done, counted in texts, `total` only
+    /// at the end; when it answers false, the rest is not translated and the result is [`Error::Cancelled`].
     pub fn translate_all(
         &self,
         texts: &[&str],
@@ -765,15 +796,9 @@ impl RouteTranslator {
     ) -> Result<Vec<TranslatedText>, Error> {
         let total = texts.len();
         let segments: Vec<Vec<sentences::Segment>> = texts.iter().map(|t| sentences::split(t)).collect();
-        let sources: Vec<(usize, &str)> = segments
+        let sources: Vec<&str> = segments
             .iter()
-            .enumerate()
-            .flat_map(|(i, segments)| {
-                segments
-                    .iter()
-                    .filter(|s| s.sentence)
-                    .map(move |s| (i, s.text.as_str()))
-            })
+            .flat_map(|segments| segments.iter().filter(|s| s.sentence).map(|s| s.text.as_str()))
             .collect();
         let threads = threads
             .unwrap_or_else(|| {
@@ -782,81 +807,42 @@ impl RouteTranslator {
                     .min(MAX_THREADS)
             })
             .clamp(1, MOST_THREADS);
-        let groups = threads.div_ceil(TEAM).min(sources.len().div_ceil(STEP)).max(1);
 
-        struct Shared<'a> {
-            results: Vec<Option<TranslatedSentence>>,
+        struct Progress<'a> {
             /// steps of sentences through a model that are done, of all of them
             steps: usize,
             all: usize,
             texts: usize,
             /// texts reported as finished
             done: usize,
-            error: Option<Error>,
             progress: &'a mut (dyn FnMut(usize, usize) -> bool + Send),
         }
-        impl Shared<'_> {
-            fn report(&mut self, steps: usize) -> Result<(), Error> {
-                self.steps += steps;
-                // the last text is finished only when everything is
-                let share = (self.steps * self.texts).checked_div(self.all).unwrap_or(0);
-                self.done = share.min(self.texts.saturating_sub(1)).max(self.done);
-                if self.error.is_none() && !(self.progress)(self.done, self.texts) {
-                    self.error = Some(Error::Cancelled);
-                }
-                self.error.as_ref().map_or(Ok(()), |_| Err(Error::Cancelled))
-            }
-        }
-        let shared = Shared {
-            results: vec![None; sources.len()],
+        let progress = RefCell::new(Progress {
             steps: 0,
             all: sources.len() * self.route.len(),
             texts: total,
             done: 0,
-            error: None,
             progress,
-        };
-        let next = AtomicUsize::new(0);
-        let shared = Mutex::new(shared);
-        let work = || loop {
-            let start = next.fetch_add(STEP, Ordering::Relaxed);
-            if start >= sources.len() {
-                return;
-            }
-            let part = start..(start + STEP).min(sources.len());
-            let given: Vec<&str> = sources[part.clone()].iter().map(|&(_, sentence)| sentence).collect();
-            let go_on = |ended| shared.lock().unwrap_or_else(PoisonError::into_inner).report(ended);
-            let translated = self.translate_sentences(&given, beams, &go_on);
-            let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
-            match translated {
-                Ok(translated) => {
-                    for (i, sentence) in part.zip(translated) {
-                        shared.results[i] = Some(sentence);
-                    }
-                }
-                Err(e) => shared.error = shared.error.take().or(Some(e)),
-            }
-            if shared.error.is_some() {
-                next.store(sources.len(), Ordering::Relaxed);
-                return;
-            }
-        };
-        std::thread::scope(|scope| {
-            let team = |group: usize| threads / groups + usize::from(group < threads % groups);
-            for group in 1..groups {
-                scope.spawn(move || team::with_team(team(group), work));
-            }
-            team::with_team(team(0), work);
         });
-        let shared = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
-        if let Some(e) = shared.error {
-            return Err(e);
-        }
+        let go_on = |steps| {
+            let p = &mut *progress.borrow_mut();
+            p.steps += steps;
+            // the last text is finished only when everything is
+            let share = (p.steps * p.texts).checked_div(p.all).unwrap_or(0);
+            p.done = share.min(p.texts.saturating_sub(1)).max(p.done);
+            if (p.progress)(p.done, p.texts) {
+                Ok(())
+            } else {
+                Err(Error::Cancelled)
+            }
+        };
+        let translated = team::with_team(threads, || self.translate_sentences(&sources, beams, &go_on))?;
+        let progress = progress.into_inner().progress;
         if total > 0 {
             // everything is done: a "stop" now has nothing left to stop
-            (shared.progress)(total, total);
+            progress(total, total);
         }
-        let mut translated = shared.results.into_iter().flatten();
+        let mut translated = translated.into_iter();
         Ok(segments
             .iter()
             .map(|segments| {

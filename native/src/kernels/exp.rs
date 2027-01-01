@@ -76,3 +76,34 @@ fn bounds(x: f32, mut v: f32) -> f32 {
     }
     v
 }
+
+/// [`exp_a`] of four lanes at once (AVX2 + FMA): the same operations lane by lane, so the same bits as the scalar function.
+///
+/// # Safety
+/// The processor has AVX2 and FMA.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+pub(crate) unsafe fn exp_a4(x: std::arch::x86_64::__m128) -> std::arch::x86_64::__m128 {
+    use std::arch::x86_64::*;
+    let c = _mm256_set1_pd;
+    let z = _mm256_mul_pd(_mm256_cvtps_pd(x), c(V_TBL_LN2));
+    let dn = _mm256_add_pd(z, c(V_EXPF_HUGE));
+    let r = _mm256_sub_pd(z, _mm256_sub_pd(dn, c(V_EXPF_HUGE)));
+    let r2 = _mm256_mul_pd(r, r);
+    let r4 = _mm256_mul_pd(r2, r2);
+    let low = _mm256_fmadd_pd(r2, _mm256_fmadd_pd(c(C4), r, c(C3)), _mm256_fmadd_pd(c(C2), r, c(C1)));
+    let poly = _mm256_fmadd_pd(r4, _mm256_fmadd_pd(c(C6), r, c(C5)), low);
+    let power = _mm256_slli_epi64::<52>(_mm256_castpd_si256(dn));
+    let v = _mm256_cvtpd_ps(_mm256_castsi256_pd(_mm256_add_epi64(_mm256_castpd_si256(poly), power)));
+    // the bounds: comparisons with NaN are false, as in `bounds`
+    let v = _mm_blendv_ps(
+        v,
+        _mm_set1_ps(f32::INFINITY),
+        _mm_cmp_ps::<_CMP_GT_OQ>(x, _mm_set1_ps(V_EXPF_MAX)),
+    );
+    _mm_blendv_ps(
+        v,
+        _mm_setzero_ps(),
+        _mm_cmp_ps::<_CMP_LT_OQ>(x, _mm_set1_ps(V_EXPF_MIN)),
+    )
+}

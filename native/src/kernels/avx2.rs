@@ -6,7 +6,7 @@
 
 use std::arch::x86_64::*;
 
-use super::{scale, sum8, Layer, Output, Weight};
+use super::{exp_a, exp_a4, max_net, scale, sum8, Layer, Output, Weight};
 
 /// Eight float32 weights into a register.
 #[inline(always)]
@@ -185,4 +185,52 @@ pub(super) unsafe fn dot(a: &[f32], b: &[f32]) -> f32 {
         i += 8;
     }
     finish(acc, ap, bp, i, n)
+}
+
+/// The greatest value of a row, when the order of comparison cannot change it: no NaN in the row and the greatest value not
+/// zero (+0 counts above −0); else `None` and the caller folds the row in order.
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn maximum(row: &[f32]) -> Option<f32> {
+    let (groups, rest) = row.as_chunks::<32>();
+    let mut top = [_mm256_set1_ps(f32::NEG_INFINITY); 4];
+    let mut nan = _mm256_setzero_ps();
+    for group in groups {
+        for (k, t) in top.iter_mut().enumerate() {
+            let v = _mm256_loadu_ps(group.as_ptr().add(8 * k));
+            *t = _mm256_max_ps(*t, v);
+            nan = _mm256_or_ps(nan, _mm256_cmp_ps::<_CMP_UNORD_Q>(v, v));
+        }
+    }
+    let top = _mm256_max_ps(_mm256_max_ps(top[0], top[1]), _mm256_max_ps(top[2], top[3]));
+    let max = lanes(top)
+        .into_iter()
+        .chain(rest.iter().copied())
+        .fold(f32::NEG_INFINITY, max_net);
+    (_mm256_movemask_ps(nan) == 0 && !max.is_nan() && max != 0.0).then_some(max)
+}
+
+/// Σ exp(x − max) as the plain code with `exp_a` computes it: eight lanes into two groups of four doubles, the rest
+/// `expf`. With an infinite or NaN greatest value the plain way: NaN of different signs may meet in the sums, and which
+/// one comes out depends on the order of the operands the compiler chose.
+#[target_feature(enable = "avx2,fma")]
+pub(super) unsafe fn sum_exp(row: &[f32], max: f32) -> f64 {
+    if !max.is_finite() {
+        return super::sum_exp_with(row, max, exp_a);
+    }
+    let (eights, rest) = row.as_chunks::<8>();
+    let m = _mm256_set1_ps(max);
+    let (mut low, mut high) = (_mm256_setzero_pd(), _mm256_setzero_pd());
+    for c in eights {
+        let x = _mm256_sub_ps(_mm256_loadu_ps(c.as_ptr()), m);
+        low = _mm256_add_pd(low, _mm256_cvtps_pd(exp_a4(_mm256_castps256_ps128(x))));
+        high = _mm256_add_pd(high, _mm256_cvtps_pd(exp_a4(_mm256_extractf128_ps::<1>(x))));
+    }
+    let (mut l, mut h) = ([0f64; 4], [0f64; 4]);
+    _mm256_storeu_pd(l.as_mut_ptr(), low);
+    _mm256_storeu_pd(h.as_mut_ptr(), high);
+    let mut sum = ((l[0] + h[0]) + (l[1] + h[1])) + ((l[2] + h[2]) + (l[3] + h[3]));
+    for &v in rest {
+        sum += f64::from((v - max).exp());
+    }
+    sum
 }
