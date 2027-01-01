@@ -3,7 +3,7 @@ name: Release
 # A release of IRIS: the core library, the command line as one native file for Windows, Linux and macOS (x64 and
 # arm64), the application for Windows, the int8 language packs (PACKS: ids of tools/reference/models.json) with their
 # catalog packs.json, the programs of the computing network (server, computers, console), licences and SHA-256 sums.
-# Started by hand (Actions → Release → Run workflow). Only a commit of main whose CI passed every gate is released.
+# Started by hand (Actions → Release → Run workflow). Only a commit of main whose files passed every gate of CI is released.
 #
 # No key that signs a release is here. The jobs are apart: programs (.NET and Rust), language packs (Python), putting
 # together (nothing built, nothing downloaded), and a draft of the release – the only job that may write, after the
@@ -75,7 +75,17 @@ jobs:
           if [ "$TRIAL" = true ]; then echo "::notice title=Release::a trial of $VERSION – no draft will be made"; exit 0; fi
           python3 -I tools/ci/manifest.py keys tools/lab/release-keys.txt
           if gh release view "v$VERSION" >/dev/null 2>&1; then echo "::error::release v$VERSION exists"; exit 1; fi
-          checks=$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion != "skipped") | "\(.name)=\(.conclusion)"')
+          # the gates of this commit – or, when it is the merge of a pull request and holds exactly the files of its last
+          # commit (the same tree), the gates passed there: the same files are not tried twice
+          commits=("$GITHUB_SHA")
+          merged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq 'if (.parents | length) == 2 then .parents[1].sha else empty end')
+          if [ -n "$merged" ]; then
+            tree=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq .commit.tree.sha)
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$merged" --jq .commit.tree.sha)" != "$tree" ] || commits+=("$merged")
+          fi
+          checks=$(for commit in "${commits[@]}"; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$commit/check-runs?per_page=100" --jq '.check_runs[] | select(.conclusion != "skipped") | "\(.name)=\(.conclusion)"'
+          done)
           echo "$checks"
           gates=("Build and tests (Linux)" "Reference (transformers)" "Quality and speed (F2)"
             "Windows (build, tests, publish, hardware script)" "Learning (F3)" "Language chain ru-cs cs-sk-bidi"
