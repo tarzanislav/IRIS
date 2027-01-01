@@ -219,7 +219,7 @@ public sealed class ServicePage : ConsolePage
     private async Task Release(ConsoleData data, string name, string shown)
     {
         if (Actions is null || MessageBox.Show($"Uvoľniť kľúč počítača {shown}?\n\nServer ho hneď odpojí a nepustí, kým sa znova nezapíše (nová inštalácia s novým prvotným kľúčom). "
-                + "Použite to pri preinštalovaní Windows, výmene počítača, alebo keď názov nepoznáte.", "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                + "Použite to pri preinštalovaní Windows, výmene počítača, alebo keď názov nepoznáte.", "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -276,7 +276,7 @@ public sealed class ServicePage : ConsolePage
                 buttons.Children.Add(Ui.Button("Odstrániť zo zoznamu…", async () =>
                 {
                     if (MessageBox.Show($"Odstrániť {shown} zo zoznamu?\n\nZmizne meno v konzole, skupina aj vlastné nastavenia tohto počítača; história ostane. "
-                            + "Ak sa počítač znova pripojí, objaví sa ako nový.", "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes && Actions is not null)
+                            + "Ak sa počítač znova pripojí, objaví sa ako nový.", "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes && Actions is not null)
                     {
                         await Actions.Configure(new JsonObject { ["forget"] = new JsonObject { ["computer"] = name } });
                         _removeChoice = null;
@@ -290,7 +290,7 @@ public sealed class ServicePage : ConsolePage
         Buttons();
         panel.Children.Add(list);
         panel.Children.Add(buttons);
-        panel.Children.Add(Ui.Text("Odstrániť zo zoznamu sa dá len nepripojený počítač (napr. ktorý z učebne odišiel). Pri preinštalovaní Windows ho neodstraňujte – s rovnakým názvom nadviaže na všetko.", 12.5, brush: "TextMuted"));
+        panel.Children.Add(Ui.Text("Odstrániť zo zoznamu sa dá len nepripojený počítač (napr. vyradený). Pri preinštalovaní Windows ho neodstraňujte – s rovnakým názvom nadviaže na všetko.", 12.5, brush: "TextMuted"));
         return panel;
     }
 
@@ -411,7 +411,7 @@ public sealed class ServicePage : ConsolePage
         var what = on ? $"zapnúť (najviac {Ui.Percent(_movingDuty)} času a {Ui.Percent(_movingCores)} jadier)" : "vypnúť";
         var question = $"Pohyblivú záťaž {what} celej skupine {group} ({Count(members.Count)})?"
             + (own.Count > 0 ? $"\n\nVlastné nastavenie pohyblivej záťaže sa zruší, aby sa riadili skupinou: {string.Join(", ", own.Select(Ui.Name))}." : "");
-        if (MessageBox.Show(question, "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (MessageBox.Show(question, "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -449,7 +449,7 @@ public sealed class ServicePage : ConsolePage
             _ => "nastaviť podľa skupiny (ich vlastné nastavenie sa zruší)",
         };
         if (MessageBox.Show($"Pohyblivú záťaž {what} – {Count(names.Count)}?\n\n{string.Join(", ", names.Select(n => Display(data, n)))}",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -536,7 +536,7 @@ public sealed class ServicePage : ConsolePage
         {
             buttons.Children.Add(Ui.Button("Uložiť správu…", () =>
             {
-                var file = DiagnosisView.Save(DiagnosisView.Report(shown, _data ?? data), shown.Count == 1 ? Ui.String(shown[0]["computer"]) ?? "pc" : "ucebna");
+                var file = DiagnosisView.Save(DiagnosisView.Report(shown, _data ?? data), shown.Count == 1 ? Ui.String(shown[0]["computer"]) ?? "pc" : "siet");
                 _diagnosisNote = file is null ? _diagnosisNote : $"Uložené: {file}";
                 Redraw(_data ?? data, _diagnosisHost);
             }));

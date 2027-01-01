@@ -171,7 +171,7 @@ public abstract class ConsolePage : UserControl
             return;
         }
 
-        if (question is not null && MessageBox.Show(question, "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (question is not null && MessageBox.Show(question, "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -230,7 +230,7 @@ public sealed class ChartsPage : ConsolePage
             }
 
             var byTime = lines.SelectMany(l => l.Points).GroupBy(p => p.Time).OrderBy(g => g.Key).ToList();
-            chart.Series = [new ChartSeries("priemer učebne", violet, [.. byTime.Select(g => (g.Key, g.Average(p => p.Value)))])];
+            chart.Series = [new ChartSeries("priemer siete", violet, [.. byTime.Select(g => (g.Key, g.Average(p => p.Value)))])];
             chart.Band = [.. byTime.Select(g => (g.Key, g.Min(p => p.Value), g.Max(p => p.Value)))];
             return chart;
         }
@@ -255,7 +255,7 @@ public sealed class ChartsPage : ConsolePage
             .Select(g => (g.Key, g.Sum(p => Ui.Value(p["lps"]) is var v && double.IsFinite(v) ? v : 0))).OrderBy(p => p.Key).ToList();
         _root.Children.Add(Ui.Card(new LineChart
         {
-            Title = "Riadky za sekundu – celá učebňa",
+            Title = "Riadky za sekundu – celá sieť",
             Series = [new ChartSeries("spolu", violet, total)],
             Height = 230,
         }));
@@ -424,7 +424,7 @@ public sealed class NetworkPage : ConsolePage
         _root.Children.Add(Ui.Text(!auto ? "Automatické budenie je vypnuté (iris-hub --wake no)."
             : data.Snapshot?["schedules"] is JsonObject
                 ? "Automatické budenie je zapnuté: na začiatku času učenia každého počítača (podľa jeho rozvrhu alebo obdobia, aj pri „Učiť hneď“) server zobudí vypnuté počítače a na konci ich zasa vypne (tie, ktoré boli zapnuté, nechá tak; počas Nonstop ostanú zapnuté). Rozvrhy sú na stránke Rozvrhy učenia."
-                : $"Automatické budenie je zapnuté: o {schedule?["from"]} server zobudí vypnuté počítače učebne a o {schedule?["until"]} ich zasa vypne (tie, ktoré boli zapnuté, nechá tak).", 13, brush: "TextMuted"));
+                : $"Automatické budenie je zapnuté: o {schedule?["from"]} server zobudí vypnuté počítače siete a o {schedule?["until"]} ich zasa vypne (tie, ktoré boli zapnuté, nechá tak).", 13, brush: "TextMuted"));
         ((TextBlock)_root.Children[^1]).MaxWidth = 900;
         ((TextBlock)_root.Children[^1]).Margin = new Thickness(8, 0, 8, 6);
         if (_note is not null)
@@ -454,7 +454,7 @@ public sealed class NetworkPage : ConsolePage
             row++;
         }
 
-        _root.Children.Add(Ui.Card(Section("Počítače učebne", known)));
+        _root.Children.Add(Ui.Card(Section("Počítače siete", known)));
 
         // what the scan found
         if (_scan?["devices"] is JsonArray devices)

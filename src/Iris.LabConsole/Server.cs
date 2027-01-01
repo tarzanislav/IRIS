@@ -242,7 +242,7 @@ public sealed class ServerPage : ConsolePage
         panel.Children.Add(Ui.Fact("plán", $"kolo {Ui.Number(plan["done"])} z {Ui.Number(plan["rounds"])} · najvyššia rýchlosť {Ui.Rate(plan["rate"])} · teraz {Ui.Rate(plan["now"])}"));
         var state = auto
             ? (ended ? "plán skončil – ďalší začne server sám po najbližšom kole" : $"ostáva {left:0} kôl – potom server plán vyhodnotí a ďalší začne sám")
-            : ended ? "plán skončil – učebňa počíta, ale model sa už takmer neučí; začnite nový plán"
+            : ended ? "plán skončil – sieť počíta, ale model sa už takmer neučí; začnite nový plán"
             : left <= 36 ? $"plán končí o {left:0} kôl – pripravte nový"
             : $"ostáva {left:0} kôl";
         var warn = !auto && (ended || left <= 36);
@@ -315,7 +315,7 @@ public sealed class ServerPage : ConsolePage
         var answer = await Actions.PlanAuto(on);
         if (answer?["ok"] is null)
         {
-            MessageBox.Show(answer is null ? "Server nie je pripojený." : "Server zmenu neprijal.", "IRIS – učebňa", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show(answer is null ? "Server nie je pripojený." : "Server zmenu neprijal.", "IRIS – výpočtová sieť", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
         _stateAt = DateTimeOffset.MinValue;
@@ -326,14 +326,14 @@ public sealed class ServerPage : ConsolePage
         var rate = double.Parse(_planRate, CultureInfo.InvariantCulture);
         var rounds = int.Parse(_planRounds, CultureInfo.InvariantCulture);
         if (Actions is null || MessageBox.Show($"Nový plán učenia: od tejto verzie rýchlosť {rate.ToString("0.####", CultureInfo.GetCultureInfo("sk-SK"))} klesajúca počas {rounds} kôl.\n\nZačať?",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
 
         var answer = await Actions.NewPlan(rate, rounds);
         var text = answer is null ? "Server nie je pripojený." : answer["error"] is { } e ? $"Server plán neprijal: {Ui.String(e)}" : "Nový plán beží – platí od nasledujúceho kola.";
-        MessageBox.Show(text, "IRIS – učebňa", MessageBoxButton.OK, answer?["ok"] is not null ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        MessageBox.Show(text, "IRIS – výpočtová sieť", MessageBoxButton.OK, answer?["ok"] is not null ? MessageBoxImage.Information : MessageBoxImage.Warning);
         _stateAt = DateTimeOffset.MinValue;
     }
 
@@ -352,7 +352,7 @@ public sealed class ServerPage : ConsolePage
         panel.Children.Add(Ui.Fact("beží", Duration(Ui.Value(s["uptime_minutes"]))));
         panel.Children.Add(Clock(s));
         var model = s["model"];
-        panel.Children.Add(Ui.Fact("model učebne", $"verzia {Ui.Number(model?["version"])} · {Ui.Number(model?["file_mb"], "0.0", " MB")}"));
+        panel.Children.Add(Ui.Fact("model siete", $"verzia {Ui.Number(model?["version"])} · {Ui.Number(model?["file_mb"], "0.0", " MB")}"));
         panel.Children.Add(Ui.Fact("odkiaľ", Source(Ui.String(model?["source"]))));
         panel.Children.Add(Ui.Fact("plán učenia", $"kolo {Ui.Number(model?["plan_done"])} z {Ui.Number(model?["plan_rounds"])}, najvyššia rýchlosť {Ui.Rate(model?["rate"])}"));
         if (model?["best"] is JsonObject best)
@@ -411,7 +411,7 @@ public sealed class ServerPage : ConsolePage
         foreach (var note in new[]
                  {
                      "Aktualizovať: server stiahne najnovšie vydanie IRIS a nainštaluje ho, ak je novšie a oba jeho podpisy sú platné. Sám od seba neinštaluje nič, raz denne sa len pozrie.",
-                     "Model z vydania: učebňa bude ďalej učiť od učiaceho súboru najnovšieho podpísaného vydania; doterajší model sa odloží vedľa (tri posledné ostávajú).",
+                     "Model z vydania: sieť bude ďalej učiť od učiaceho súboru najnovšieho podpísaného vydania; doterajší model sa odloží vedľa (tri posledné ostávajú).",
                      "Najlepší model: server po každom kole posunie priemer posledných verzií modelu a pri meraní CER číta model aj priemer; najlepší, aký kedy nameral, si odloží – uložíte ho ako súbor čítačky IRIS.",
                      "Reštart: server sa ukončí a systém ho o pol minúty spustí znova; počítače sa pripoja samy.",
                  })
@@ -487,9 +487,9 @@ public sealed class ServerPage : ConsolePage
     private async Task ModelFromRelease()
     {
         if (MessageBox.Show(
-                "Server stiahne učiaci súbor čítačky z najnovšieho podpísaného vydania IRIS, overí oba jeho podpisy a SHA-256 a učebňa bude ďalej učiť od neho.\n\n" +
-                "Doterajší model učebne sa odloží vedľa (lab-model-before-…, tri posledné ostávajú), kolo, ktoré práve beží, sa preruší a server sa reštartuje.\n\nPokračovať?",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes || Actions is null)
+                "Server stiahne učiaci súbor čítačky z najnovšieho podpísaného vydania IRIS, overí oba jeho podpisy a SHA-256 a sieť bude ďalej učiť od neho.\n\n" +
+                "Doterajší model siete sa odloží vedľa (lab-model-before-…, tri posledné ostávajú), kolo, ktoré práve beží, sa preruší a server sa reštartuje.\n\nPokračovať?",
+                "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes || Actions is null)
         {
             return;
         }
@@ -497,7 +497,7 @@ public sealed class ServerPage : ConsolePage
         var asked = await Actions.ModelFromRelease();
         MessageBox.Show(asked
             ? "Žiadosť je odoslaná. Aktualizátor servera to urobí do minúty a server sa reštartuje; výsledok uvidíte v „Posledná aktualizácia“ a v denníku aktualizácie."
-            : "Server žiadosť neprijal.", "IRIS – učebňa", MessageBoxButton.OK, asked ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            : "Server žiadosť neprijal.", "IRIS – výpočtová sieť", MessageBoxButton.OK, asked ? MessageBoxImage.Information : MessageBoxImage.Warning);
         _stateAt = DateTimeOffset.MinValue;
     }
 
@@ -511,7 +511,7 @@ public sealed class ServerPage : ConsolePage
         var version = Ui.Number(_state?["model"]?["best"]?["version"]);
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
-            FileName = $"iris-ocr-ucebna-v{version}.iris",
+            FileName = $"iris-ocr-siet-v{version}.iris",
             Filter = "Model čítačky IRIS (*.iris)|*.iris",
             DefaultExt = ".iris",
         };
@@ -539,20 +539,20 @@ public sealed class ServerPage : ConsolePage
             }
         }
 
-        MessageBox.Show(text, "IRIS – učebňa", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show(text, "IRIS – výpočtová sieť", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private async Task Restart()
     {
         if (MessageBox.Show("Server sa ukončí a systém ho o pol minúty spustí znova. Kolo, ktoré práve beží, sa preruší; počítače aj konzola sa pripoja samy.\n\nReštartovať server?",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes || Actions is null)
+                "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes || Actions is null)
         {
             return;
         }
 
         if (!await Actions.RestartServer())
         {
-            MessageBox.Show("Server reštart neprijal.", "IRIS – učebňa", MessageBoxButton.OK, MessageBoxImage.Warning);
+            MessageBox.Show("Server reštart neprijal.", "IRIS – výpočtová sieť", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
 
         _stateAt = DateTimeOffset.MinValue;
@@ -572,7 +572,7 @@ public sealed class ServerPage : ConsolePage
     private static string Source(string? source) => source switch
     {
         null => "–",
-        _ when source.StartsWith("IRIS lab", StringComparison.Ordinal) => "naučený v učebni",
+        _ when source.StartsWith("IRIS lab", StringComparison.Ordinal) => "naučený vo výpočtovej sieti",
         _ when source.StartsWith("tools/ocr/train.py", StringComparison.Ordinal) => "učiaci súbor z vydania (učenie na GitHube)",
         _ when source.StartsWith("random", StringComparison.Ordinal) => "od začiatku (náhodný)",
         _ => source,
