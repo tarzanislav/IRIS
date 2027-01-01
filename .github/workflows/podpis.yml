@@ -47,15 +47,3 @@ jobs:
             sudo losetup -f "$RUNNER_TEMP/$label.img"
           done
           docker run --rm --network none --privileged -v /dev:/dev -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska.py --usb
-      - name: ONCE – what the live image of Debian 13 holds
-        if: always()
-        continue-on-error: true
-        run: |
-          base=https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid
-          curl -sSfL "$base/SHA256SUMS" > sums
-          for kind in standard xfce; do
-            iso=$(grep -o "debian-live-[0-9.]*-amd64-$kind.iso$" sums)
-            echo "::notice title=$kind sum::$(grep " $iso$" sums)"
-            curl -sSfL "$base/$iso.packages" > list
-            echo "::notice title=$kind packages::$(grep -E '^(openssl|libssl3t64|python3|python3.13|bash|util-linux|mount|dosfstools|exfatprogs|udev|sudo|kbd|console-setup|ifupdown|network-manager|live-config|user-setup)[[:space:]]' list | tr '\t\n' ' ;')"
-          done

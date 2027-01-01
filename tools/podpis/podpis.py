@@ -656,6 +656,8 @@ def check_release(options):
 
 def main():
     os.umask(0o077)
+    for stream in (sys.stdin, sys.stdout, sys.stderr):  # the live system may run without a locale
+        stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="podpis.py", add_help=True)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("vytvorit", "podpisat"):

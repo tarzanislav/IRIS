@@ -11,4 +11,6 @@ command -v python3 >/dev/null || { echo "CHYBA: chýba python3 (použi Debian 13
 work=$(mktemp -d /dev/shm/iris-podpis.XXXXXX)
 cp "$here/podpis.py" "$work/"
 cd /
+# a font with Slovak letters on the plain console
+if [ "${TERM:-}" = linux ]; then setfont Lat2-Terminus16 2>/dev/null || true; fi
 exec python3 -I "$work/podpis.py" vytvorit "$@"
