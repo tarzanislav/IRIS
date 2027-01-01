@@ -51,17 +51,17 @@ try {
 
     Run 1 'server.txt' 'no address of the server'
     Set-Content -Encoding ascii "$package\server.txt" '127.0.0.1'
-    Run 1 'Server neodpoved' 'no server'
+    Run 1 'Server neodpovedá' 'no server'
     $run = Start-Process $Hub -ArgumentList 'run', '--folder', "`"$server`"", '--wake', 'no' -PassThru -NoNewWindow -RedirectStandardOutput "$work\hub.txt"
     for ($i = 0; $i -lt 60 -and -not (Get-NetTCPConnection -LocalPort 47620 -State Listen -ErrorAction Ignore); $i++) { Start-Sleep 1 }
-    Run 1 'prvotn' 'no first key'
+    Run 1 'Chýba prvotný kľúč' 'no first key'
     Hub enroll add 'INY-POCITAC' --out $package
-    Run 1 'in' 'the first key of another computer'
+    Run 1 'iného počítača' 'the first key of another computer'
     Remove-Item "$package\INY-POCITAC.prvotny"
     Hub enroll add $me --out $package
     $good = Get-Content $first -Raw
     Set-Content -Encoding ascii $first ($good -replace 'kod ....', 'kod AAAA')
-    Run 1 'neprijal' 'a wrong first key'
+    Run 1 'prvotný kľúč neprijal' 'a wrong first key'
     Set-Content -Encoding ascii $first $good
     Copy-Item "$package\iris-agent.exe" "$work\agent.exe"; Set-Content "$package\iris-agent.exe" 'x'
     Run 1 'poskodeny' 'a damaged program'
@@ -85,7 +85,7 @@ try {
     Run 0 'HOTOVO' 'the double click' @()
 
     Hub enroll release $me
-    Run 1 'prvotn' 'released on the server: a new first key is needed'
+    Run 1 'Chýba prvotný kľúč' 'released on the server: a new first key is needed'
     Hub enroll add $me --out $package
     Run 0 'HOTOVO' 'enrolled again'
     Check ((Get-Content "$data\node.key" -Raw) -ne $key) 'with another key'
@@ -100,13 +100,13 @@ try {
     Set-Content "$data\cudzie.txt" 'x'
     Hub enroll release $me
     Hub enroll add $me --out $package
-    Run 1 'neza' 'a folder somebody else made'
+    Run 1 'nezaložila inštalácia IRIS' 'a folder somebody else made'
     Check ((Get-Content "$data\cudzie.txt") -eq 'x' -and -not (Get-Service IRIS-Lab -ErrorAction Ignore) -and (Test-Path $first)) 'it is not touched, nothing installed, the first key unused'
     Remove-Item $data -Recurse
     New-Item -ItemType Directory "$work\inde" | Out-Null
     Set-Content "$work\inde\cudzie.txt" 'x'
     New-Item -ItemType Junction $data -Target "$work\inde" | Out-Null
-    Run 1 'neza' 'a folder that leads elsewhere'
+    Run 1 'nezaložila inštalácia IRIS' 'a folder that leads elsewhere'
     Check (Test-Path "$work\inde\cudzie.txt") 'what it leads to is not touched'
     [IO.Directory]::Delete($data)
     Run 0 'HOTOVO' 'after it was taken away'
