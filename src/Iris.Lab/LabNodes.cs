@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
@@ -300,7 +299,7 @@ public static class LabNodes
     {
         var path = Path.Combine(hubFolder, "computers.json");
         return File.Exists(path) && JsonNode.Parse(File.ReadAllText(path)) is JsonObject json
-            ? [.. json["computers"]?.AsArray().Where(c => c?["uninstalled"]?.GetValue<bool>() != true).Select(c => c?["name"]?.GetValue<string>() ?? "").Where(n => n.Length > 0).Order(StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<string>()]
+            ? [.. (json["computers"] as JsonArray)?.OfType<JsonObject>().Where(c => LabReports.FlagOf(c["uninstalled"]) != true).Select(c => LabReports.TextOf(c["name"]) ?? "").Where(n => n.Length > 0).Order(StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<string>()]
             : [];
     }
 
@@ -563,63 +562,5 @@ internal sealed class LabOutbox
         }
 
         _messages.Writer.TryComplete();
-    }
-}
-
-/// <summary>
-/// What a round takes from one computer: the lines it says it learned count at most as many as a computer can learn in
-/// that time, and at most four times the middle one of the others; a change larger than the model itself is left out.
-/// One computer cannot pull the model its way, whatever it sends.
-/// </summary>
-internal sealed class RoundLimits
-{
-    private const double LinesPerSecond = 1000;
-    private const double TimesOthers = 4;
-    private const double LargestChange = 3;
-    private const float LargestStatistic = 1e4f;
-    private readonly ConcurrentDictionary<string, long> _last = new(StringComparer.OrdinalIgnoreCase);
-
-    public long Lines(string name, long said, double seconds)
-    {
-        var lines = Math.Clamp(said, 0, (long)Math.Max(1, seconds * LinesPerSecond));
-        var others = _last.Where(l => !string.Equals(l.Key, name, StringComparison.OrdinalIgnoreCase) && l.Value > 0).Select(l => l.Value).Order().ToList();
-        if (others.Count >= 3)
-        {
-            lines = Math.Min(lines, (long)(TimesOthers * others[others.Count / 2]));
-        }
-
-        _last[name] = lines;
-        return lines;
-    }
-
-    public static bool Fits(IReadOnlyList<float[]> change, Iris.Vision.Training.OcrWeights weights)
-    {
-        var learnable = weights.Learnable().ToList();
-        double moved = 0, size = 0;
-        for (var i = 0; i < change.Count; i++)
-        {
-            foreach (var v in change[i])
-            {
-                if (!float.IsFinite(v) || (i >= learnable.Count && Math.Abs(v) > LargestStatistic))
-                {
-                    return false;
-                }
-
-                if (i < learnable.Count)
-                {
-                    moved += (double)v * v;
-                }
-            }
-
-            if (i < learnable.Count)
-            {
-                foreach (var v in learnable[i].Values)
-                {
-                    size += (double)v * v;
-                }
-            }
-        }
-
-        return moved <= LargestChange * LargestChange * size;
     }
 }

@@ -134,6 +134,9 @@ public sealed class LabChannel : IDisposable
     /// <summary>The name the agent gave (its computer), or "hub" on the agent's side.</summary>
     public string PeerName { get; }
 
+    /// <summary>How many messages this side has sent.</summary>
+    internal ulong Sent => Volatile.Read(ref _sent);
+
     /// <summary>The largest message this side takes now; the hub sets it low for everything but the changes of a round.</summary>
     public int ReceiveLimit { get; set; } = MaxMessage;
 
@@ -551,21 +554,18 @@ public static class LabKeys
             : [];
 
     /// <summary>The key the hub expects from a console that says this name, or null.</summary>
-    public static byte[]? ConsoleKey(string hubFolder, byte[] mainKey, string helloName)
+    public static byte[]? ConsoleKey(string hubFolder, string helloName)
     {
-        if (helloName == MainConsole)
-        {
-            return mainKey;
-        }
-
-        if (!helloName.StartsWith('@') || !IsConsoleName(helloName[1..]))
+        var main = helloName == MainConsole;
+        if (!main && (!helloName.StartsWith('@') || !IsConsoleName(helloName[1..])))
         {
             return null;
         }
 
         try
         {
-            var path = ConsolePath(hubFolder, helloName[1..]);
+            // read every time, the main one too: a key that was changed or taken away counts at once
+            var path = main ? Path.Combine(hubFolder, "console.key") : ConsolePath(hubFolder, helloName[1..]);
             return File.Exists(path) ? Read(path) : null;
         }
         catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException)

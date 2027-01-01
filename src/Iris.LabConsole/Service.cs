@@ -174,7 +174,6 @@ public sealed class ServicePage : ConsolePage
                     "used" => "počítač s týmto názvom už kľúč má: prvotný kľúč niekto použil druhýkrát",
                     "busy" => "dva počítače naraz s rovnakým prvotným kľúčom",
                     "key" => "nesprávny prvotný kľúč",
-                    "none" => "pre tento názov nie je platný prvotný kľúč",
                     "late" => "prvotný kľúč medzitým prestal platiť",
                     var other => other,
                 }}{(Ui.Value(alert["count"]) > 1 ? $" ({Ui.Number(alert["count"])}×)" : "")}", 13, brush: "Danger"));
@@ -187,6 +186,11 @@ public sealed class ServicePage : ConsolePage
                     Redraw(data, _nodesHost);
                 }
             }));
+        }
+
+        if (Ui.Value(data.Snapshot?["nodes"]?["strangers"]) is > 0 and var strangers)
+        {
+            panel.Children.Add(Ui.Text($"Pokusy pod názvami, pre ktoré nie je prvotný kľúč: {strangers:0}. Ak práve inštalujete, skontrolujte názov počítača.", 13, brush: "TextMuted"));
         }
 
         if (missing.Count > 0)
