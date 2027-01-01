@@ -1,0 +1,31 @@
+[package]
+name = "iris-podpis"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+description = "IRIS – makes the owner's release signing keys and signs the manifest of a release"
+license = "Apache-2.0"
+repository = "https://github.com/tarzanislav/IRIS"
+publish = false
+
+# a root of its own, not a part of native/, which may have no dependencies at all
+[workspace]
+
+# the one dependency: the owner's own cryptography, at one exact commit
+[dependencies]
+orchidea-kryptografia = { git = "https://github.com/tarzanislav/orchidea", rev = "ba1aeb3eb44b2301d0b460281156e15813e5bcf1" }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+overflow-checks = true
+strip = "symbols"
+
+# a million steps of PBKDF2 and the trees of SLH-DSA are too slow without the optimizer, also in the tests
+[profile.dev]
+opt-level = 2
