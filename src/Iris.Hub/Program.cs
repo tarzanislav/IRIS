@@ -17,6 +17,10 @@ try
         ["console-key", "add", var name, .. var rest] => ConsoleKeyAdd(name, LabArguments.Parse(rest)),
         ["console-key", "remove", var name, .. var rest] => ConsoleKeyRemove(name, LabArguments.Parse(rest)),
         ["console-key", "list", .. var rest] => ConsoleKeyList(LabArguments.Parse(rest)),
+        ["enroll", "start", .. var rest] => EnrollStart(LabArguments.Parse(rest)),
+        ["enroll", "stop", .. var rest] => EnrollStop(LabArguments.Parse(rest)),
+        ["enroll", "list", .. var rest] => EnrollList(LabArguments.Parse(rest)),
+        ["enroll", "release", var name, .. var rest] => EnrollRelease(name, LabArguments.Parse(rest)),
         ["version"] => Version(),
         _ => Usage(),
     };
@@ -498,12 +502,77 @@ static int Version()
 static int Keys(LabArguments a)
 {
     var folder = a.Required("--folder");
-    LabKeys.ReadOrCreate(Path.Combine(folder, "agent.key"));
     LabKeys.ReadOrCreate(Path.Combine(folder, "console.key"));
-    Console.WriteLine($"the key of the computers: {Path.Combine(folder, "agent.key")}");
-    Console.WriteLine($"the key of the console:   {Path.Combine(folder, "console.key")}");
-    Console.WriteLine("copy agent.key to the computers when installing them, console.key only to the console – nowhere else");
+    File.Delete(Path.Combine(folder, "agent.key")); // the one key for all computers of versions before 0.7.0
+    Console.WriteLine($"the key of the console: {Path.Combine(folder, "console.key")} – copy it only to the console, nowhere else");
+    Console.WriteLine("the computers get their own keys when they are installed: iris-hub enroll start");
     return 0;
+}
+
+// opens the enrolment: for some hours the computers installed with this key get a key of their own
+static int EnrollStart(LabArguments a)
+{
+    var folder = HubFolder(a);
+    var (key, until) = LabNodes.StartEnrolment(folder, a.Number("--hours") ?? 4, DateTime.Now);
+    Console.WriteLine($"the enrolment of computers is open until {until.ToLocalTime():d. M. yyyy HH:mm}; an enrolment key made before is no longer valid");
+    if (a.Value("--out") is { } copy)
+    {
+        copy = Directory.Exists(copy) ? Path.Combine(copy, LabNodes.EnrollFile) : copy;
+        LabKeys.WriteNew(copy, LabNodes.EnrollText(key, until));
+        Console.WriteLine($"the enrolment key for the package of the computers: {copy}");
+    }
+    else
+    {
+        Console.WriteLine($"copy {LabNodes.EnrollPath(folder)} into the package of the computers (beside INSTALUJ.cmd)");
+    }
+
+    Console.WriteLine("when all are installed: iris-hub enroll stop, and delete the copies of the key");
+    return 0;
+}
+
+static int EnrollStop(LabArguments a)
+{
+    var folder = HubFolder(a);
+    Console.WriteLine((LabNodes.StopEnrolment(folder) ? "the enrolment is closed and its key deleted" : "no enrolment was open") + $"; {LabNodes.List(folder).Count} computers have a key");
+    return 0;
+}
+
+static int EnrollList(LabArguments a)
+{
+    var folder = HubFolder(a);
+    var nodes = LabNodes.List(folder);
+    foreach (var node in nodes)
+    {
+        Console.WriteLine($"{node.Name,-24} {node.Enrolled.ToLocalTime():yyyy-MM-dd HH:mm}  {node.Address}");
+    }
+
+    Console.WriteLine($"{nodes.Count} computers have a key; the enrolment is {(LabNodes.Enrolment(folder, DateTime.Now) is { } open ? $"open until {open.Until.ToLocalTime():d. M. yyyy HH:mm}" : "closed")}");
+    return 0;
+}
+
+static int EnrollRelease(string name, LabArguments a)
+{
+    if (!LabNodes.Release(HubFolder(a), name))
+    {
+        throw new IOException($"the computer \"{name}\" has no key");
+    }
+
+    Console.WriteLine($"the key of {name} is gone: it is let go at its next message, and its name may be enrolled again");
+    return 0;
+}
+
+// the hub's folder for a command that writes into it: as the hub's user, never as root
+static string HubFolder(LabArguments a)
+{
+    var folder = a.Value("--folder") ?? "/var/lib/iris-hub";
+    if (!Directory.Exists(folder))
+    {
+        throw new IOException($"there is no folder {folder} (--folder)");
+    }
+
+    return OperatingSystem.IsLinux() && Environment.UserName == "root"
+        ? throw new UnauthorizedAccessException("run it as the user of the hub: runuser -u iris-hub -- iris-hub enroll …")
+        : folder;
 }
 
 static int Usage()
@@ -521,7 +590,13 @@ static int Usage()
             --wake yes|no (yes)                 wakes the computers that are off when learning begins, and shuts them
                                                 down again when it ends (Wake-on-LAN must be on in their BIOS/UEFI)
             --fonts <dir:dir>                   fonts of the server for measuring the model (/usr/share/fonts)
-        iris-hub keys --folder <dir>            creates the keys (agent.key, console.key) and shows where they are
+        iris-hub keys --folder <dir>            creates the key of the console (console.key) and shows where it is
+        iris-hub enroll start [--hours H (4)] [--out <file or dir>] [--folder <dir>]
+                                                for H hours computers may be enrolled with the key enroll.key: each
+                                                gets a key of its own when it is installed
+        iris-hub enroll stop                    closes the enrolment and deletes its key
+        iris-hub enroll list                    the computers that have a key, since when and from which address
+        iris-hub enroll release <name>          takes the key of a computer away; its name may be enrolled again
         iris-hub update [--check] [--folder <dir>] [--install <dir>] [--service <name>]
                                                 installs the programs of the newest IRIS release on GitHub, when both
                                                 its signatures are right (as root, by systemd when the console asks):

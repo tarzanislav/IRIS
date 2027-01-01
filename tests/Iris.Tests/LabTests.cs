@@ -137,7 +137,6 @@ public static partial class LabTests
                 await Task.Delay(50);
             }
 
-            var key = LabKeys.Read(Path.Combine(folder, "agent.key"));
             var powered = new List<string>();
             var left = new List<string>();
             var agents = new[] { "PC-01", "PC-02" }.Select(name => new LabAgent(new LabAgentOptions
@@ -145,7 +144,7 @@ public static partial class LabTests
                 Hub = "127.0.0.1",
                 Port = hub.Port,
                 Name = name,
-                Key = key,
+                Key = ChannelTests.Enrolled(folder, name),
                 Fonts = fonts,
                 StatusSeconds = 1,
                 OthersLimit = 101,
@@ -228,7 +227,7 @@ public static partial class LabTests
             Assert.True(pc02["report"]!["agent"]!["private_mb"]!.GetValue<double>() > 0 && pc02["report"]!["status"]!["moving"] is not null, "its memory and what it does");
             Assert.True(File.Exists(Path.Combine(folder, "diagnoses", "PC-02.json")), "kept on the server");
             Assert.Equal(0, (await console.DiagnosesAsync("../lab-config", default))["diagnoses"]!.AsArray().Count, "a name never reaches other files");
-            Assert.Equal(1, await console.CommandAsync("PC-02", LabCommands.Shutdown, default), "the command went to one computer");
+            Assert.Equal(1, await ChannelTests.Command(console, "PC-02", LabCommands.Shutdown, default), "the command went to one computer");
             Assert.Equal(0, await console.CommandAsync("*", "format c:", default), "anything else is not a command");
             for (var i = 0; i < 50 && powered.Count == 0; i++)
             {
@@ -236,7 +235,7 @@ public static partial class LabTests
             }
 
             Assert.Sequence(["PC-02 shutdown"], powered, "the computer was told to shut down");
-            Assert.Equal(1, await console.CommandAsync("PC-02", LabCommands.Restart, default, now: true, force: true), "a restart at once, by force");
+            Assert.Equal(1, await ChannelTests.Command(console, "PC-02", LabCommands.Restart, default, now: true, force: true), "a restart at once, by force");
             for (var i = 0; i < 50 && powered.Count < 2; i++)
             {
                 await Task.Delay(100);
@@ -245,8 +244,8 @@ public static partial class LabTests
             Assert.Sequence(["PC-02 shutdown", "PC-02 restart now force"], powered, "with the console's choice");
 
             // uninstall: never to all at once; one computer finishes its round, says so and removes itself
-            Assert.Equal(0, await console.CommandAsync("*", LabCommands.Uninstall, default), "uninstall is never sent to all");
-            Assert.Equal(1, await console.CommandAsync("PC-01", LabCommands.Uninstall, default), "uninstall went to one computer");
+            Assert.Equal(0, await ChannelTests.Command(console, "*", LabCommands.Uninstall, default), "uninstall is never sent to all");
+            Assert.Equal(1, await ChannelTests.Command(console, "PC-01", LabCommands.Uninstall, default), "uninstall went to one computer");
             for (var i = 0; i < 150 && left.Count == 0; i++)
             {
                 await Task.Delay(100);
@@ -358,7 +357,7 @@ public static partial class LabTests
                 Hub = "127.0.0.1",
                 Port = hub.Port,
                 Name = "PC-07",
-                Key = LabKeys.Read(Path.Combine(folder, "agent.key")),
+                Key = ChannelTests.Enrolled(folder, "PC-07"),
                 Fonts = [],
                 StatusSeconds = 1,
                 Program = program,
@@ -518,7 +517,7 @@ public static partial class LabTests
             Assert.True(On(looked, "PC-01")?.GetValue<bool>() == true, "on, but IRIS does not run there");
             Assert.True(On(looked, "PC-02")?.GetValue<bool>() == false, "off");
             await console.ConfigureAsync(new JsonObject { ["alias"] = new JsonObject { ["computer"] = "PC-02", ["name"] = "Pri okne" } }, stop.Token);
-            Assert.Equal(1, await console.CommandAsync("PC-01", LabCommands.Uninstall, stop.Token), "an uninstall waits for a computer that is off");
+            Assert.Equal(1, await ChannelTests.Command(console, "PC-01", LabCommands.Uninstall, stop.Token), "an uninstall waits for a computer that is off");
             var saved = JsonNode.Parse(File.ReadAllText(Path.Combine(folder, "computers.json")))!["computers"]!.AsArray();
             Assert.True(saved.Any(c => c!["name"]!.GetValue<string>() == "PC-01" && c["leaving"]?.GetValue<bool>() == true), "kept across restarts of the hub");
             Assert.Equal(1, await console.CommandAsync("PC-01", LabCommands.Stay, stop.Token), "and can be called off");
@@ -597,7 +596,7 @@ public static partial class LabTests
             using (var raw = new TcpClient())
             {
                 await raw.ConnectAsync(IPAddress.Loopback, hub.Port, stop.Token);
-                using var quiet = await LabChannel.ConnectAsync(raw.GetStream(), LabRole.Agent, "PC-77", LabKeys.Read(Path.Combine(folder, "agent.key")), stop.Token);
+                using var quiet = await LabChannel.ConnectAsync(raw.GetStream(), LabRole.Agent, "PC-77", ChannelTests.Enrolled(folder, "PC-77"), stop.Token);
                 JsonNode? Connected(JsonObject snapshot) => snapshot["agents"]!.AsArray().FirstOrDefault(a => a!["name"]!.GetValue<string>() == "PC-77")?["connected"];
                 var seen = await console.SnapshotAsync(stop.Token);
                 for (var i = 0; i < 20 && Connected(seen)?.GetValue<bool>() != true; i++)
@@ -657,13 +656,12 @@ public static partial class LabTests
                 await Task.Delay(50);
             }
 
-            var key = LabKeys.Read(Path.Combine(folder, "agent.key"));
             var agents = new[] { "PC-01", "PC-02" }.Select(name => new LabAgent(new LabAgentOptions
             {
                 Hub = "127.0.0.1",
                 Port = hub.Port,
                 Name = name,
-                Key = key,
+                Key = ChannelTests.Enrolled(folder, name),
                 Fonts = fonts,
                 StatusSeconds = 1,
                 OthersLimit = 101,

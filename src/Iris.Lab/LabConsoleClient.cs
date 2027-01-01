@@ -4,6 +4,9 @@ using System.Text.Json.Nodes;
 
 namespace Iris.Lab;
 
+/// <summary>A command the hub has prepared: the computers it is for and the word that confirms it.</summary>
+public sealed record LabConfirmation(string Token, IReadOnlyList<string> Computers);
+
 /// <summary>
 /// The console's connection to the hub (with the console key): what the hub knows now, the history of a span, and
 /// the fixed commands for one computer or all of them. One request at a time.
@@ -53,12 +56,45 @@ public sealed class LabConsoleClient : IDisposable
     /// <summary>Wakes a computer of the classroom ("*" = all that are off) or any card ("mac:AA-BB-…"); returns how many.</summary>
     public Task<int> WakeAsync(string target, CancellationToken cancel) => CommandAsync(target, "wake", cancel);
 
-    /// <summary>Sends one of <see cref="LabCommands"/> to a computer ("*" = all); returns to how many it went.</summary>
-    public async Task<int> CommandAsync(string target, string command, CancellationToken cancel, bool now = false, bool force = false)
+    /// <summary>
+    /// Sends one of <see cref="LabCommands"/> to a computer ("*" = all); returns to how many it went. The ones that
+    /// need a confirmation (<see cref="LabCommands.Confirmed"/>) go only by <see cref="PrepareAsync"/> and
+    /// <see cref="ConfirmAsync"/>.
+    /// </summary>
+    public async Task<int> CommandAsync(string target, string command, CancellationToken cancel)
     {
-        var answer = await Ask(new LabMessage(MessageKind.Command, new JsonObject { ["target"] = target, ["command"] = command, ["now"] = now, ["force"] = force }), cancel);
+        if (LabCommands.Confirmed.Contains(command))
+        {
+            throw new ArgumentException($"{command} needs a confirmation");
+        }
+
+        var answer = await Ask(new LabMessage(MessageKind.Command, new JsonObject { ["target"] = target, ["command"] = command }), cancel);
         return answer["sent"]?.GetValue<int>() ?? 0;
     }
+
+    /// <summary>
+    /// The first half of a shutdown, restart or uninstall: for which computers the hub would carry it out now. Nothing
+    /// happens until <see cref="ConfirmAsync"/> – with no computers there is nothing to confirm.
+    /// </summary>
+    public async Task<LabConfirmation> PrepareAsync(IEnumerable<string> targets, string command, CancellationToken cancel, bool now = false, bool force = false)
+    {
+        var answer = await Ask(new LabMessage(MessageKind.Command, new JsonObject
+        {
+            ["targets"] = new JsonArray([.. targets.Select(t => (JsonNode?)t)]),
+            ["command"] = command,
+            ["now"] = now,
+            ["force"] = force,
+        }), cancel);
+        return new LabConfirmation(answer["confirm"]?.GetValue<string>() ?? "", [.. answer["computers"]?.AsArray().Select(c => c?.GetValue<string>() ?? "") ?? []]);
+    }
+
+    /// <summary>Confirms what was prepared (within two minutes, once); returns to how many computers it went.</summary>
+    public async Task<int> ConfirmAsync(LabConfirmation prepared, CancellationToken cancel) =>
+        (await Ask(new LabMessage(MessageKind.Command, new JsonObject { ["confirm"] = prepared.Token }), cancel))["sent"]?.GetValue<int>() ?? 0;
+
+    /// <summary>Takes the key of a computer away: it is let go at once and its name may be enrolled again.</summary>
+    public async Task<bool> ReleaseNodeAsync(string name, CancellationToken cancel) =>
+        (await Server("node-release", new JsonObject { ["name"] = name }, cancel))["ok"]?.GetValue<bool>() ?? false;
 
     /// <summary>
     /// Asks the hub to give a newer program to the computers ("*" = all, or one by name) between rounds; returns how

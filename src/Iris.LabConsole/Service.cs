@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
@@ -20,6 +21,7 @@ public sealed class ServicePage : ConsolePage
     private readonly Border _removeHost = new();
     private readonly Border _movingHost = new();
     private readonly Border _diagnosisHost = new();
+    private readonly Border _nodesHost = new();
     private readonly HashSet<string> _movingPicked = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _diagnosisPicked = new(StringComparer.OrdinalIgnoreCase);
     private double _movingDuty = 0.75;
@@ -88,7 +90,12 @@ public sealed class ServicePage : ConsolePage
             _diagnosisHost.Child = Ui.Card(Diagnosis(data));
         }
 
-        foreach (var host in new[] { _offHost, _onHost, _movingHost, _diagnosisHost, _removeHost })
+        if (_nodesHost.Child is null || !(_nodesHost.IsMouseOver || _nodesHost.IsKeyboardFocusWithin))
+        {
+            _nodesHost.Child = Ui.Card(Nodes(data));
+        }
+
+        foreach (var host in new[] { _offHost, _onHost, _movingHost, _diagnosisHost, _nodesHost, _removeHost })
         {
             if (host.Parent is Panel parent)
             {
@@ -146,6 +153,48 @@ public sealed class ServicePage : ConsolePage
 
         panel.Children.Add(Ui.Text("Zobudenie potrebuje v BIOSe Wake on LAN (LAN Only) a vypnutý Deep Sleep, vo Windows vypnuté rýchle spustenie. Počítač sa ozve do pár minút.", 12.5, brush: "TextMuted"));
         return panel;
+    }
+
+    // the computers with a key of their own: how many, since when, from where – the owner checks that it fits the
+    // classroom; a released name may be enrolled again (Windows installed anew, a computer replaced)
+    private StackPanel Nodes(ConsoleData data)
+    {
+        var panel = new StackPanel();
+        var nodes = (data.Snapshot?["nodes"]?["list"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        panel.Children.Add(Ui.Heading("Zapísané počítače", $"{Count(nodes.Count)} s vlastným kľúčom; počet má sedieť s počtom počítačov, kde ste IRIS nainštalovali"));
+        var open = DateTime.TryParse(Ui.String(data.Snapshot?["nodes"]?["open_until"]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var until);
+        panel.Children.Add(Ui.Text(open
+            ? $"Zápis je otvorený do {until.ToLocalTime():d. M. HH:mm}. Zavriete ho na serveri príkazom iris-hub enroll stop."
+            : "Zápis je zatvorený: nový počítač sa teraz nezapíše. Otvoríte ho na serveri príkazom iris-hub enroll start.", 13, bold: open, brush: open ? "Accent" : "TextMuted"));
+        foreach (var node in nodes)
+        {
+            var name = Ui.String(node["name"]) ?? "";
+            var agent = data.Agent(name);
+            var shown = agent is null || Ui.Name(agent) == name ? name : $"{Ui.Name(agent)} ({name})";
+            var when = DateTime.TryParse(Ui.String(node["enrolled"]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t.ToLocalTime().ToString("d. M. yyyy HH:mm", CultureInfo.InvariantCulture) : "?";
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var release = Ui.Small("Uvoľniť…", () => _ = Release(data, name, shown), danger: true);
+            DockPanel.SetDock(release, Dock.Right);
+            row.Children.Add(release);
+            var text = Ui.Text($"{shown} · zapísaný {when} z {Ui.String(node["address"])} · {(agent?["connected"]?.GetValue<bool>() == true ? "pripojený" : "nepripojený")}", 13);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(text);
+            panel.Children.Add(row);
+        }
+
+        return panel;
+    }
+
+    private async Task Release(ConsoleData data, string name, string shown)
+    {
+        if (Actions is null || MessageBox.Show($"Uvoľniť kľúč počítača {shown}?\n\nServer ho hneď odpojí a nepustí, kým sa znova nezapíše (nová inštalácia pri otvorenom zápise). "
+                + "Použite to pri preinštalovaní Windows, výmene počítača, alebo keď názov nepoznáte.", "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        _note = await Actions.ReleaseNode(name) ? $"Kľúč počítača {shown} je uvoľnený." : $"Kľúč počítača {shown} sa nepodarilo uvoľniť.";
+        Redraw(data, _nodesHost);
     }
 
     // one computer at a time (on purpose: a removal is never sent to many by one click)
@@ -604,21 +653,15 @@ public sealed class ServicePage : ConsolePage
             return;
         }
 
-        var what = command == LabCommands.Restart ? "reštartovať" : "vypnúť";
+        var what = command == LabCommands.Restart ? "Reštartovať" : "Vypnúť";
         var how = (_now ? "Hneď, bez lehoty." : "Windows používateľa upozorní a urobí to o 60 sekúnd.") +
                   (_force ? " Nasilu: programy sa zavrú bez pýtania, neuložená práca sa stratí." : "");
-        if (MessageBox.Show($"Naozaj {what} {Count(names.Count)}?\n\n{string.Join(", ", names.Select(n => Display(data, n)))}\n\n{how}",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (await Actions.Confirmed(names, command, $"{what} {Count(names.Count)}?\n\n{how}", _now, _force) is not { } sent)
         {
             return;
         }
 
-        foreach (var name in names)
-        {
-            await Actions.Command(name, command, _now, _force);
-        }
-
-        _note = $"Príkaz „{what}“{(_now ? " ihneď" : "")}{(_force ? " nasilu" : "")} odoslaný na {Count(names.Count)}.";
+        _note = $"Príkaz „{what}“{(_now ? " ihneď" : "")}{(_force ? " nasilu" : "")} odoslaný na {Count(sent)}.";
         Redraw(data, _offHost);
     }
 

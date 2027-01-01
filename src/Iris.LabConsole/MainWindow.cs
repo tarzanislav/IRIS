@@ -466,7 +466,52 @@ public sealed class MainWindow : Window, IConsoleActions
         }
     }
 
-    public async Task Command(string target, string command, bool now = false, bool force = false)
+    public async Task<int?> Confirmed(IReadOnlyList<string> targets, string command, string question, bool now = false, bool force = false)
+    {
+        if (_client is null)
+        {
+            MessageBox.Show("Konzola nie je pripojená k serveru.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        if (await AskServer<LabConfirmation>(c => cancel => c.PrepareAsync(targets, command, cancel, now, force), 10) is not { } prepared)
+        {
+            MessageBox.Show("Server neodpovedal, nič sa neposlalo.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        if (prepared.Computers.Count == 0)
+        {
+            MessageBox.Show("Žiadny z vybraných počítačov nie je pripojený, nič sa neposlalo.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
+            return null;
+        }
+
+        // exactly the computers the server would do it with, by the names the user knows
+        var names = prepared.Computers.Select(n => _data.Agent(n) is { } agent ? Ui.Name(agent) : n);
+        if (MessageBox.Show(this, $"{question}\n\nPočítače ({prepared.Computers.Count}): {string.Join(", ", names)}", Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            return null;
+        }
+
+        var sent = await AskServer<int?>(c => async cancel => await c.ConfirmAsync(prepared, cancel), 60);
+        if (sent is null or 0)
+        {
+            MessageBox.Show("Príkaz sa neposlal (potvrdenie platí dve minúty, alebo sa spojenie prerušilo). Skúste to znova.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        _connection.Text = $"príkaz „{command}“ poslaný na {sent} {(sent == 1 ? "počítač" : "počítačov")}";
+        return sent;
+    }
+
+    public async Task<bool> ReleaseNode(string name)
+    {
+        var done = await AskServer<bool>(c => cancel => c.ReleaseNodeAsync(name, cancel), 10);
+        await Refresh();
+        return done;
+    }
+
+    public async Task Command(string target, string command)
     {
         if (_client is null)
         {
@@ -477,7 +522,7 @@ public sealed class MainWindow : Window, IConsoleActions
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var sent = command == "wake" ? await _client.WakeAsync(target, timeout.Token) : await _client.CommandAsync(target, command, timeout.Token, now, force);
+            var sent = command == "wake" ? await _client.WakeAsync(target, timeout.Token) : await _client.CommandAsync(target, command, timeout.Token);
             _connection.Text = $"príkaz „{command}“ poslaný na {sent} {(sent == 1 ? "počítač" : "počítačov")}";
         }
         catch (Exception e) when (e is IOException or SocketException or LabProtocolException or OperationCanceledException)
