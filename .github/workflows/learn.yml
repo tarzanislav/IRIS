@@ -81,6 +81,14 @@ jobs:
             -p:EnableCompressionInSingleFile=true -p:DebugType=none -o out/krok
           cp tools/krok-cs/windows/* out/krok/
           ls -la out/krok
+      - name: The measuring by a double click, tried shortly
+        shell: cmd
+        env:
+          IRIS_MERANIE_SEKUNDY: '1'
+        run: |
+          robocopy out\krok "%RUNNER_TEMP%\IRIS meranie" /e >nul
+          call "%RUNNER_TEMP%\IRIS meranie\SPUSTI-TEST.cmd" < nul
+          findstr /c:"spolu" "%RUNNER_TEMP%\IRIS meranie\vysledok.txt" || exit /b 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iris-krok-win-x64

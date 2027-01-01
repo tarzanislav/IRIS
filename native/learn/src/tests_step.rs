@@ -304,7 +304,7 @@ fn real_step() {
     }
 }
 
-/// Fixed16 in the LSTM and output layers: the same bits for any threads and on the paths of one arithmetic, and close to
+/// Fixed16 in the convolutions, the LSTM and output layers: the same bits for any threads and on the paths of one arithmetic, and close to
 /// floats – the same loss nearly and every gradient pointing the same way.
 #[test]
 fn fixed16_pass_is_close_to_floats_and_the_same_for_any_threads() {
@@ -331,7 +331,10 @@ fn fixed16_pass_is_close_to_floats_and_the_same_for_any_threads() {
     );
     for (t, (fixed, float)) in reference.iter().zip(&floats).enumerate() {
         let cosine = crate::tests::cosine(fixed, float);
-        assert!(cosine > 0.9999, "tensor {t}: cosine {cosine}");
+        // the first twelve are the convolutions and their norms: their products go in fixed16 between the turns of Winograd,
+        // which are not exact; the error rate after 2 000 steps is what decides there (fixed16 3.593 %, floats 3.664 %)
+        let least = if t < 12 { 0.98 } else { 0.9999 };
+        assert!(cosine > least, "tensor {t}: cosine {cosine}");
     }
     for path in KernelPath::available() {
         for threads in [1, 3] {

@@ -2,9 +2,9 @@
 //! output layer to CTC, and the whole way back to the gradient of every parameter. One network is used for every batch, so
 //! its memory stays; the weights stay outside, with the optimizer.
 //!
-//! The products of the LSTM layers and of the output layer go in the [`Precision`] of the network: floats, or fixed16 where
-//! they are faster. The convolutions, the logits, CTC, the statistics of the normalization, the optimizer and the weights
-//! stay in floats.
+//! The products of the convolutions, of the LSTM layers and of the output layer go in the [`Precision`] of the network:
+//! floats, or fixed16 where they are faster. The turns of Winograd, the logits, CTC, the statistics of the normalization,
+//! the optimizer and the weights stay in floats.
 
 use iris_core::kernels::{add_to, argmax, KernelPath};
 use iris_core::team;

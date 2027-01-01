@@ -16,7 +16,7 @@
 //! (drawing included).
 //!
 //! The path of the kernels is the best one of the processor; `IRIS_CORE_KERNELS=b` forces the one without FMA (SSE2 on
-//! x86-64). The products of the LSTM and output layers go in floats unless fixed16 is asked for, or `auto`: the faster one on
+//! x86-64). The products of the convolutions, the LSTM and output layers go in floats unless fixed16 is asked for, or `auto`: the faster one on
 //! this processor (`Precision::for_processor`). `cer` learns from batches
 //! of 32 lines in turn at a fixed rate and tells the error rate before and after (`STEP_SHIFT=n` begins at the batch n). `compare` learns in floats from batches
 //! in turn and computes at every step also the gradient in fixed16 at the same weights: their cosine for each tensor.
@@ -88,10 +88,17 @@ fn trainer(precision: Precision, start: &str, threads: &str) -> Result<Trainer, 
     Ok(Trainer::new_in(precision, KernelPath::preferred(), training, threads))
 }
 
-/// The first 32 lines of a file of lines as a batch.
+/// The first 32 lines of a file of lines as a batch; `STEP_LINES=n` takes n of them, from the start again when there are
+/// not so many.
 fn batch(trainer: &Trainer, lines: &str) -> Result<Batch, String> {
     let mut lines = load_lines(Path::new(lines), &trainer.weights.shape).map_err(|e| format!("{lines}: {e}"))?;
+    let count = std::env::var("STEP_LINES")
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(32usize)
+        .max(1);
     lines.truncate(32);
+    let lines = lines.iter().cycle().take(count).cloned().collect();
     Ok(Batch::new(lines))
 }
 
@@ -170,8 +177,8 @@ fn bench(precision: Precision, start: &str, lines: &str, threads: &str, seconds:
     } = steps(&mut trainer, &batch, seconds);
     parts.print(best);
     println!(
-        "Rust {} {:?} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s (krokov {count}), \
-         vlákno volajúceho na procesore {:.0} ms",
+        "Rust {} {:?} vlákna {}: najlepší krok {:.0} ms, priemer {:.0} ms, {:.2} krokov/s, {:.1} riadkov/s, \
+         priemerne {:.1} riadkov/s (dávka {}, krokov {count}), vlákno volajúceho na procesore {:.0} ms",
         trainer.network().path().name(),
         trainer.network().precision(),
         trainer.threads(),
@@ -179,6 +186,8 @@ fn bench(precision: Precision, start: &str, lines: &str, threads: &str, seconds:
         mean * 1e3,
         1.0 / best,
         batch.len() as f64 / best,
+        batch.len() as f64 / mean,
+        batch.len(),
         processor * 1e3
     );
     Ok(())
