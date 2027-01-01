@@ -75,7 +75,7 @@ public sealed record UpdateManifest(string Version, string Commit, DateTimeOffse
             }
 
             // only a plain name: it becomes the name of a file in a folder
-            if (name.Length is 0 or > 120 || !char.IsAsciiLetterOrDigit(name[0]) || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'))
+            if (name.Length is 0 or > 128 || !char.IsAsciiLetterOrDigit(name[0]) || !name.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'))
             {
                 throw new FormatException("a file of the manifest has a strange name");
             }

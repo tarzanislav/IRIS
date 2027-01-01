@@ -49,7 +49,15 @@ try {
     Check ($LASTEXITCODE -eq 0 -and (Get-Service IRIS-Lab).Status -eq 'Running' -and (Test-Path "$data\agent.key")) 'version 0.6.3 runs here'
     Set-Content "$program\stary-subor.txt" 'x'
 
+    # an optional folder goes to the desktop of the one who installs, before anything else and only by a double click
+    $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'IRIS meranie'
+    New-Item -ItemType Directory "$package\meranie" | Out-Null
+    Set-Content "$package\meranie\subor.txt" 'x'
     Run 1 'server.txt' 'no address of the server'
+    Check (-not (Test-Path $desktop)) 'nothing on the desktop in the silent mode'
+    foreach ($i in 1, 2) { Run 1 'server.txt' 'the same by a double click' @(' ') }
+    Check ((Get-ChildItem -Recurse $desktop).Name -join ' ' -eq 'subor.txt') 'the measuring on the desktop, once'
+    Remove-Item -Recurse $desktop, "$package\meranie"
     Set-Content -Encoding ascii "$package\server.txt" '127.0.0.1'
     Run 1 'Server neodpovedá' 'no server'
     $run = Start-Process $Hub -ArgumentList 'run', '--folder', "`"$server`"", '--wake', 'no' -PassThru -NoNewWindow -RedirectStandardOutput "$work\hub.txt"

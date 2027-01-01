@@ -720,7 +720,10 @@ internal static partial class HubFiles
         // struct passwd: two pointers (name, password), then uid and gid; the C library changes all threads at once
         var uid = (uint)System.Runtime.InteropServices.Marshal.ReadInt32(entry, 2 * IntPtr.Size);
         var gid = (uint)System.Runtime.InteropServices.Marshal.ReadInt32(entry, (2 * IntPtr.Size) + 4);
-        if (SetEffectiveGroup(gid) != 0 || SetEffectiveUser(uid) != 0)
+        var groups = new uint[256];
+        var count = Groups(groups.Length, groups);
+        // the further groups of root go as well
+        if (count < 0 || SetGroups(0, []) != 0 || SetEffectiveGroup(gid) != 0 || SetEffectiveUser(uid) != 0)
         {
             throw new IOException($"the rights of {user} could not be taken");
         }
@@ -731,7 +734,7 @@ internal static partial class HubFiles
         }
         finally
         {
-            if (SetEffectiveUser(0) != 0 || SetEffectiveGroup(0) != 0)
+            if (SetEffectiveUser(0) != 0 || SetEffectiveGroup(0) != 0 || SetGroups((nuint)count, groups) != 0)
             {
                 Environment.FailFast("the rights of root did not come back");
             }
@@ -749,4 +752,10 @@ internal static partial class HubFiles
 
     [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "setegid")]
     private static partial int SetEffectiveGroup(uint group);
+
+    [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "getgroups")]
+    private static partial int Groups(int size, [System.Runtime.InteropServices.Out] uint[] groups);
+
+    [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "setgroups")]
+    private static partial int SetGroups(nuint count, uint[] groups);
 }

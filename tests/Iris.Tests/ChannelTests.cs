@@ -508,6 +508,9 @@ public static class ChannelTests
         };
         Assert.True(JsonNode.DeepEquals(WithoutNulls(mine), LabReports.Inventory(mine)), $"a real inventory as it is:\n{WithoutNulls(mine)}\n{LabReports.Inventory(mine)}");
 
+        mine = JsonNode.Parse(Diagnosis.Take(DateTime.Now).ToJsonString())!.AsObject();
+        Assert.True(JsonNode.DeepEquals(WithoutNulls(mine), LabReports.Diagnosis(mine)), "a real diagnosis as it is");
+
         var said = JsonNode.Parse("""
             {"model":5,"maker":{"a":1},"serial":"A\u0000\u001bB","cpu":7,"memory_gb":"16","gpu":["x",3,{"y":1}],"network":{"mac":"x"},"os":{"name":["Windows"],"build":"1"},"more":[[[[1]]]]}
             """);
@@ -683,10 +686,60 @@ public static class ChannelTests
             var result = Close(25, bad, lines);
             Assert.True(result.Weights is not null, $"{what}: {result.Refused}");
             var (along, all) = Moved(result);
-            Assert.True(along > 0.5 && all < 1.3 * goodAll, $"{what}: the way of the honest ones stays ({along:0.00} of it, {all:0.00} in all)");
+            Assert.True(along > 0.4 && all < 1.4 * goodAll, $"{what}: the way of the honest ones stays ({along:0.00} of it, {all:0.00} in all)");
             foreach (var (mine, theirs) in result.Weights!.Statistics().Zip(clean.Weights!.Statistics()))
             {
                 Assert.True(mine.Values.Zip(theirs.Values).All(v => Math.Abs(v.First - v.Second) < 0.02), $"{what}: the statistics as without it");
+            }
+        }
+
+        // honest computers that are faster than the others, and the first to come after a start: the round counts,
+        // with three times the change of the others as it is
+        foreach (var times in new[] { 3, 10 })
+        {
+            var parts = new RoundParts(weights);
+            var plain = new RoundAverage(weights);
+            for (var n = 0; n < 26; n++)
+            {
+                var change = Like((i, k) => (n < 4 ? times * 0.99f : 1) * (i < learnable ? 0.01f * way[i][k] : -0.01f));
+                Add(parts, $"PC-{n}", change, n < 4 ? times * 1000 : 1000);
+                plain.Add(change, n < 4 ? times * 1000 : 1000);
+            }
+
+            var result = parts.Apply(weights, scratch, null, false);
+            var mean = weights.Copy();
+            plain.ApplyTo(mean);
+            var (along, all) = Moved(result);
+            Assert.True(along > 1.3, $"the faster ones move it further ({along:0.00})");
+            if (times == 3)
+            {
+                Assert.Equal(0, result.Held.Count, "nothing made smaller");
+                Assert.True(result.Weights!.Learnable().Zip(mean.Learnable()).All(t => t.First.Values.AsSpan().SequenceEqual(t.Second.Values)), "the plain mean, to the bit");
+            }
+        }
+
+        // round after round, the bad one first or last, also in the first round of a hub that just started
+        foreach (var bad in new[] { Like((i, k) => i < learnable ? -2.9f * tensors[i].Values[k] : 0), Like((i, _) => i < learnable ? 0 : -1e4f), Like((i, _) => i < learnable ? 0 : 1e4f) })
+        {
+            foreach (var first in new[] { true, false })
+            {
+                var model = weights;
+                for (var round = 0; round < 4; round++)
+                {
+                    var parts = new RoundParts(model);
+                    for (var n = first ? 0 : 25; n is >= 0 and < 26; n += first ? 1 : -1)
+                    {
+                        Add(parts, $"PC-{n}", n == 0 ? bad : Honest(n), n == 0 ? 1_000_000_000 : 1000);
+                    }
+
+                    var next = parts.Apply(model, scratch, null, false);
+                    Assert.True(next.Weights is not null, $"round {round}: the honest ones are never held up ({next.Refused})");
+                    Assert.True(next.Weights!.Convs.All(c => c.Variance.All(v => v is > 0 and < 1e3f)), "the variances");
+                    model = next.Weights;
+                }
+
+                var went = Math.Sqrt(model.Learnable().Zip(weights.Learnable()).Sum(t => t.First.Values.Zip(t.Second.Values).Sum(v => Math.Pow(v.First - v.Second, 2))));
+                Assert.True(went < 4 * 1.4 * goodAll * 0.01 * Math.Sqrt(way.Take(learnable).Sum(t => t.Sum(v => (double)v * v))), "no further than the honest ones go");
             }
         }
 

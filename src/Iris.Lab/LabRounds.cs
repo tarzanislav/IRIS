@@ -7,7 +7,7 @@ internal sealed record RoundResult(OcrWeights? Weights, string? Refused, double 
 
 /// <summary>
 /// The changes of one round until it closes, and the new model made of them so that no single computer decides it:
-/// the lines of a computer count at most four times the middle one of the others; a change larger than twice the usual
+/// the lines of a computer count at most four times the middle one of the others; a change larger than three times the usual
 /// one of the round is made that size; the running statistics are the middle ones of the computers and move only within
 /// bounds, a variance never to nothing; and a model that comes out with a number that is none, or suddenly of another
 /// size, is not taken.
@@ -15,7 +15,7 @@ internal sealed record RoundResult(OcrWeights? Weights, string? Refused, double 
 internal sealed class RoundParts(OcrWeights shape)
 {
     private const double TimesOthersLines = 4;
-    private const double TimesUsualNorm = 2;
+    private const double TimesUsualNorm = 3;
     private const double TimesEarlierNorm = 3;          // one or two computers: against the rounds before
     private const double LargestChange = 0.5;           // of the model, when nothing else is known of a learned model
     private const double LargestFirstChange = 3;        // of a model that only begins

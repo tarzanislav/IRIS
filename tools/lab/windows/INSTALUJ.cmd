@@ -5,12 +5,17 @@ rem IRIS 0.7.0: dvojklik = okno s vysledkom; INSTALUJ.cmd /ticho = bez okna a ot
 rem (0 hotovo, 1 chyba, 5 bez prav spravcu) a zapis v C:\Windows\Logs\IRIS-instalacia.log
 set "TICHO="
 if /i "%~1"=="/ticho" set "TICHO=1"
+set "PLOCHA="
+if /i "%~1"=="/plocha-hotova" set "PLOCHA=1"
 set "JA=%~f0"
 set "BALIK=%~dp0"
 set "SYS=%SystemRoot%\System32"
 rem 32-bitovy program na dialku vidi spravny priecinok len ako Sysnative
 if exist "%SystemRoot%\Sysnative\cmd.exe" set "SYS=%SystemRoot%\Sysnative"
 cd /d "%SYS%"
+
+rem --- nepovinny priecinok meranie ide na plochu toho, kto instaluje (bez prav spravcu; nic z neho sa nespusta)
+if exist "%BALIK%meranie\" if not defined TICHO if not defined PLOCHA "%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$d = [Environment]::GetFolderPath('Desktop'); $c = Join-Path $d 'IRIS meranie'; if ($d -and -not (Test-Path -LiteralPath $c)) { Copy-Item -Recurse -LiteralPath (Join-Path $env:BALIK 'meranie') -Destination $c; 'Meranie je na ploche v priecinku IRIS meranie.' }"
 
 "%SYS%\fltmc.exe" >nul 2>&1
 if not errorlevel 1 goto spravca
@@ -20,7 +25,7 @@ if "%BALIK:~0,2%"=="\\" set "CHYBA=Skopirujte cely priecinok na disk tohto pocit
 "%SYS%\net.exe" use %~d0 >nul 2>&1
 if not errorlevel 1 set "CHYBA=Skopirujte cely priecinok na disk tohto pocitaca (napr. na Plochu) a spustite ho odtial." & goto chyba
 echo Potvrdte okno Windows tlacidlom Ano...
-"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Start-Process -FilePath $env:JA -Verb RunAs"
+"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Start-Process -FilePath $env:JA -ArgumentList '/plocha-hotova' -Verb RunAs"
 exit /b
 
 :spravca
