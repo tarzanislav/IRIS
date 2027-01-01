@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
-title IRIS - instalacia na pocitac v ucebni
+title IRIS - instalacia na pocitac vypoctovej siete
 rem IRIS 0.7.0: dvojklik = okno s vysledkom; INSTALUJ.cmd /ticho = bez okna a otazok, vysledok je navratovy kod
 rem (0 hotovo, 1 chyba, 5 bez prav spravcu) a zapis v C:\Windows\Logs\IRIS-instalacia.log
 set "TICHO="
@@ -21,7 +21,7 @@ exit /b
 
 :spravca
 echo.
-echo  IRIS - instalacia na pocitac v ucebni
+echo  IRIS - instalacia na pocitac vypoctovej siete
 echo  ===========================================
 echo.
 if not exist "%BALIK%iris-agent.exe" set "CHYBA=Chyba subor iris-agent.exe. Skopirujte cely priecinok." & goto chyba

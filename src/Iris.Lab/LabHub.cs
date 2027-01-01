@@ -744,6 +744,7 @@ public sealed class LabHub
         var remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
         var address = (remote is { IsIPv4MappedToIPv6: true } ? remote.MapToIPv4() : remote)?.ToString() ?? "";
         LabChannel channel;
+        byte[] usedKey = []; // what this connection proved to know: everything after is bound to it
         if (!_door.Enter(address))
         {
             return; // too many connections that have not said who they are
@@ -751,7 +752,12 @@ public sealed class LabHub
 
         try
         {
-            channel = await LabChannel.AcceptAsync(client.GetStream(), KeyOf, cancel);
+            channel = await LabChannel.AcceptAsync(client.GetStream(), (role, name) =>
+            {
+                var key = KeyOf(role, name);
+                usedKey = key ?? [];
+                return key;
+            }, cancel);
         }
         catch (Exception e) when (e is IOException or LabProtocolException or OperationCanceledException or JsonException)
         {
@@ -777,13 +783,13 @@ public sealed class LabHub
         {
             if (channel.PeerRole == LabRole.Enroll)
             {
-                await Enrol(channel, address, cancel);
+                await Enrol(channel, usedKey, address, cancel);
                 return;
             }
 
             if (channel.PeerRole == LabRole.Console)
             {
-                _consoles[channel] = (channel.PeerName, LabKeys.ConsoleKey(_options.Folder, _consoleKey, channel.PeerName) ?? []);
+                _consoles[channel] = (channel.PeerName, usedKey);
                 Note($"console {ConsoleName(channel)} connected from {address}");
                 try
                 {
@@ -809,14 +815,18 @@ public sealed class LabHub
                 return;
             }
 
-            if (LabNodes.Key(_options.Folder, agent.Name) is null && LabNodes.First(_options.Folder, agent.Name, _options.Now())?.Offered is { } offered
-                && LabNodes.Take(_options.Folder, agent.Name, offered, _options.Now(), address))
+            if (LabNodes.Key(_options.Folder, channel.PeerName) is null && LabNodes.Take(_options.Folder, channel.PeerName, usedKey, _options.Now(), address))
             {
                 // its confirmation did not come, but it uses the key it was offered: that is the confirmation
                 Note($"{agent.Name} enrolled from {address} (by using its new key)");
             }
 
-            var ownKey = LabNodes.Key(_options.Folder, channel.PeerName) ?? [];
+            bool StillItsKey() => LabNodes.Key(_options.Folder, channel.PeerName) is { } current && CryptographicOperations.FixedTimeEquals(current, usedKey);
+            if (!StillItsKey())
+            {
+                return; // released, or another key offered, just while it was logging in
+            }
+
             var messages = new Allowance(MessagesAtOnce, MessagesPerSecond);
             channel.ReceiveLimit = SmallMessage; // a large one only after it got a model to learn from
             lock (_gate)
@@ -880,7 +890,7 @@ public sealed class LabHub
                         break;
                     }
 
-                    if (LabNodes.Key(_options.Folder, channel.PeerName) is not { } current || !CryptographicOperations.FixedTimeEquals(current, ownKey))
+                    if (!StillItsKey())
                     {
                         Note($"{agent.Name}: its key was released – it is let go");
                         break;
@@ -1361,7 +1371,7 @@ public sealed class LabHub
     };
 
     // gives a computer its own key: made here, kept by the computer first, valid only after it said so or used it
-    private async Task Enrol(LabChannel channel, string address, CancellationToken cancel)
+    private async Task Enrol(LabChannel channel, byte[] firstKey, string address, CancellationToken cancel)
     {
         channel.ReceiveLimit = 4096;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
@@ -1403,7 +1413,7 @@ public sealed class LabHub
                 return;
             }
 
-            if (LabNodes.First(_options.Folder, name, _options.Now()) is not { } open)
+            if (LabNodes.First(_options.Folder, name, _options.Now()) is not { } open || !CryptographicOperations.FixedTimeEquals(open.First.Key, firstKey))
             {
                 await Refuse("late", "the first key is not valid any more");
                 return;

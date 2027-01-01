@@ -1,4 +1,4 @@
-IRIS – inštalácia na počítače v učebni (od verzie 0.7.0)
+IRIS – inštalácia na počítače výpočtovej siete (od verzie 0.7.0)
 
 ČO JE V BALÍKU (rovnaký pre všetky počítače)
   INSTALUJ.cmd        inštalácia na dvojklik
