@@ -355,7 +355,7 @@ public sealed class SchedulesPage : ConsolePage
         panel.Children.Add(Ui.Text($"Kým sa server neaktualizuje, počítače sa učia podľa jeho časov: od {schedule?["from"]} do {schedule?["until"]}" +
                                    (Ui.Bool(schedule?["weekends"]) == true ? ", cez víkend celý deň." : "."), 13, brush: "TextMuted"));
         var buttons = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-        buttons.Children.Add(Ui.Button("Aktualizovať server teraz", () => _ = Actions?.UpdateServer(), primary: true));
+        buttons.Children.Add(Ui.Button("Aktualizovať server…", () => _ = Actions?.UpdateServer(), primary: true));
         panel.Children.Add(buttons);
         return panel;
     }

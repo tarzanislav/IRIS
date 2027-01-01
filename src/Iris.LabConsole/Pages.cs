@@ -68,8 +68,20 @@ public sealed class ConsoleData
 /// <summary>What the pages may ask the window to do (with the hub).</summary>
 public interface IConsoleActions
 {
-    /// <summary>One of the fixed commands for a computer ("*" = all).</summary>
-    Task Command(string target, string command, bool now = false, bool force = false);
+    /// <summary>One of the fixed commands for a computer ("*" = all); not for a shutdown, restart or uninstall.</summary>
+    Task Command(string target, string command);
+
+    /// <summary>
+    /// A shutdown, restart or uninstall: the server says for which computers it is, the user confirms exactly those, and
+    /// only then it goes. Returns to how many it went; null when the user said no or it could not be sent.
+    /// </summary>
+    Task<int?> Confirmed(IReadOnlyList<string> targets, string command, string question, bool now = false, bool force = false);
+
+    /// <summary>Takes the key of an enrolled computer away; its name may then be enrolled again.</summary>
+    Task<bool> ReleaseNode(string name);
+
+    /// <summary>The refused enrolments were seen.</summary>
+    Task<bool> NodeAlertsSeen();
 
     /// <summary>A change of names, groups or settings; true when the hub took it.</summary>
     Task<bool> Configure(JsonObject change);
@@ -149,6 +161,16 @@ public abstract class ConsolePage : UserControl
 
     protected async void Ask(string target, string command, string? question = null)
     {
+        if (Iris.Lab.LabCommands.Confirmed.Contains(command))
+        {
+            if (Actions is { } confirming)
+            {
+                await confirming.Confirmed([target], command, question ?? $"Naozaj: {command}?");
+            }
+
+            return;
+        }
+
         if (question is not null && MessageBox.Show(question, "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;

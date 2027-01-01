@@ -10,10 +10,11 @@
   <ItemGroup>
     <ProjectReference Include="..\Iris.Vision\Iris.Vision.csproj" />
     <InternalsVisibleTo Include="Iris.Tests" />
+    <InternalsVisibleTo Include="iris-hub" />
   </ItemGroup>
   <ItemGroup>
-    <!-- the public key of the IRIS releases: only manifests signed by its private part (a secret of the release
-         workflow) are installed; without the file the programs never update themselves -->
-    <EmbeddedResource Include="..\..\tools\lab\update-key.pub" LogicalName="update-key.pub" Condition="Exists('..\..\tools\lab\update-key.pub')" />
+    <!-- the public keys of the IRIS releases (two pairs of ECDSA P-384 and SLH-DSA-SHA2-128s): only a manifest signed
+         by both keys of a pair is believed; with empty values the programs never update themselves -->
+    <EmbeddedResource Include="..\..\tools\lab\release-keys.txt" LogicalName="release-keys.txt" />
   </ItemGroup>
 </Project>

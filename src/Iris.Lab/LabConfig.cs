@@ -25,10 +25,9 @@ public sealed class LabConfig
     };
 
     /// <summary>
-    /// The switches: the moving load, the efficiency mode, taking part in the learning, being woken by the server,
-    /// getting new programs by itself.
+    /// The switches: the moving load, the efficiency mode, taking part in the learning, being woken by the server.
     /// </summary>
-    public static readonly IReadOnlySet<string> Switches = new HashSet<string>(StringComparer.Ordinal) { "moving", "eco", "learn", "wake", "update" };
+    public static readonly IReadOnlySet<string> Switches = new HashSet<string>(StringComparer.Ordinal) { "moving", "eco", "learn", "wake" };
 
     public Dictionary<string, string> Aliases { get; } = new(StringComparer.OrdinalIgnoreCase);
 

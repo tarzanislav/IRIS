@@ -401,9 +401,8 @@ public static partial class LabTests
                 await Task.Delay(50);
             }
 
-            var key = LabKeys.Read(Path.Combine(folder, "agent.key"));
-            using var c = await FakeAgent.Connect(hub.Port, key, "PC-C", stop.Token);
-            using var d = await FakeAgent.Connect(hub.Port, key, "PC-D", stop.Token);
+            using var c = await FakeAgent.Connect(hub.Port, ChannelTests.Enrolled(folder, "PC-C"), "PC-C", stop.Token);
+            using var d = await FakeAgent.Connect(hub.Port, ChannelTests.Enrolled(folder, "PC-D"), "PC-D", stop.Token);
             using var console = await LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, LabKeys.Read(Path.Combine(folder, "console.key")), stop.Token);
 
             // the console reads the schedules; a newer hub still gives the old fields
@@ -432,7 +431,7 @@ public static partial class LabTests
             // 15:01: the time of learning of all begins – only PC-A is off, so only it is woken
             clock = Monday.AddHours(15).AddMinutes(1);
             await Until(() => { lock (woken) { return woken.Count > 0; } }, stop.Token);
-            using var a = await FakeAgent.Connect(hub.Port, key, "PC-A", stop.Token);
+            using var a = await FakeAgent.Connect(hub.Port, ChannelTests.Enrolled(folder, "PC-A"), "PC-A", stop.Token);
             await a.Next(m => m.Kind == MessageKind.Settings, stop.Token);
             await Task.Delay(2500, stop.Token);
 
