@@ -234,7 +234,9 @@ public static class ChannelTests
             (await console.SnapshotAsync(hub.Stop))["nodes"]!["alerts"]!.AsArray().SingleOrDefault(a => a!["name"]!.GetValue<string>() == name)?["reason"]?.GetValue<string>() ?? "";
 
         await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", new byte[20]), "no first key for it");
-        Assert.Equal("none", await Alert("PC-01"), "the console sees it");
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("STRANGER", new byte[20]), "a name nobody waits for");
+        Assert.Equal("", await Alert("PC-01") + await Alert("STRANGER"), "no alert for names that wait for nobody");
+        Assert.Equal(2L, (await console.SnapshotAsync(hub.Stop))["nodes"]!["strangers"]!.GetValue<long>(), "only counted");
         var first = First("PC-01");
         var second = First("PC-02");
         await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", new byte[20]), "a foreign key");
@@ -408,25 +410,6 @@ public static class ChannelTests
         await AssertEnds(() => channel.SendAsync(new LabMessage(MessageKind.Status, [], new byte[2 << 20]), hub.Stop), channel, hub.Stop, "a large message");
         client.Dispose();
 
-        // what has another form than it should is left out: the hub and the console go on, also after a start
-        (client, channel) = await Connect();
-        await channel.SendAsync(new LabMessage(MessageKind.Inventory, JsonNode.Parse("""{"model":5,"maker":"Example","cpu":{"name":[1]}}""")!.AsObject()), hub.Stop);
-        await channel.SendAsync(new LabMessage(MessageKind.Status, JsonNode.Parse("""{"version":7,"state":"idle","too_hot":"x"}""")!.AsObject()), hub.Stop);
-        using (var look = await hub.Console())
-        {
-            JsonNode? told = null;
-            for (var i = 0; i < 100 && told?["status"] is null; i++)
-            {
-                await Task.Delay(50);
-                told = (await look.SnapshotAsync(hub.Stop))["agents"]![0];
-            }
-
-            Assert.Equal("""{"maker":"Example","cpu":{}}""", told!["inventory"]!.ToJsonString(), "the inventory");
-            Assert.Equal("""{"state":"idle"}""", told["status"]!.ToJsonString(), "the state");
-        }
-
-        client.Dispose();
-
         // again and again: after some tries only now and then; the console works all the time
         var refused = false;
         for (var i = 0; i < 20 && !refused; i++)
@@ -514,110 +497,38 @@ public static class ChannelTests
     }
 
     [Test]
-    public static void OneComputerCannotPullTheModel()
+    public static void ReportsKeepOnlyWhatTheHubKnows()
     {
-        var limits = new RoundLimits();
-        Assert.Equal(60_000L, limits.Lines("PC-X", long.MaxValue, 60), "not more than a computer can learn in the time");
-        limits = new RoundLimits();
-        Assert.Equal(0L, limits.Lines("PC-X", -5, 60), "never less than nothing");
-        limits.Lines("PC-1", 1000, 600);
-        limits.Lines("PC-2", 1200, 600);
-        limits.Lines("PC-3", 4000, 600);
-        Assert.Equal(4000L, limits.Lines("PC-3", 4000, 600), "two others say too little about the rest");
-        Assert.Equal(4800L, limits.Lines("PC-4", 500_000, 600), "four times the middle one of the others");
-        Assert.Equal(900L, limits.Lines("PC-4", 900, 600), "an honest one as it is");
+        var mine = JsonNode.Parse(Inventory.Collect().ToJsonString())!.AsObject();
+        static JsonNode? WithoutNulls(JsonNode? node) => node switch
+        {
+            JsonObject o => new JsonObject(o.Where(p => p.Value is not null).Select(p => KeyValuePair.Create(p.Key, WithoutNulls(p.Value)))),
+            JsonArray a => new JsonArray([.. a.Where(i => i is not null).Select(WithoutNulls)]),
+            _ => node?.DeepClone(),
+        };
+        Assert.True(JsonNode.DeepEquals(WithoutNulls(mine), LabReports.Inventory(mine)), $"a real inventory as it is:\n{WithoutNulls(mine)}\n{LabReports.Inventory(mine)}");
 
-        var weights = OcrWeights.Create(OcrTrainingTests.Tiny(), 1);
-        var change = TensorPack.Tensors(weights).Select(t => new float[t.Values.Length]).ToList();
-        change[0][0] = 0.01f;
-        Assert.True(limits.Take("PC-1", 1, change, weights), "a usual change");
-        change[0][0] = float.NaN;
-        Assert.True(!limits.Take("PC-1", 1, change, weights), "not a number");
-        change[0][0] = 1e6f;
-        Assert.True(!limits.Take("PC-1", 1, change, weights), "a change larger than the model");
+        var said = JsonNode.Parse("""
+            {"model":5,"maker":{"a":1},"serial":"A\u0000\u001bB","cpu":7,"memory_gb":"16","gpu":["x",3,{"y":1}],"network":{"mac":"x"},"os":{"name":["Windows"],"build":"1"},"more":[[[[1]]]]}
+            """);
+        Assert.Equal("""{"serial":"AB","gpu":["x"],"os":{"build":"1"}}""", LabReports.Inventory(said).ToJsonString(), "what is of its kind");
+        Assert.Equal("{}", LabReports.Inventory(JsonNode.Parse("[1]")).ToJsonString(), "not an object at all");
+        Assert.Equal(160, LabReports.TextOf(LabReports.Inventory(new JsonObject { ["model"] = new string('x', 5000) })["model"])!.Length, "a text of a limited length");
+        var disks = new JsonArray([.. Enumerable.Range(0, 1000).Select(i => (JsonNode?)new JsonObject { ["size_gb"] = i })]);
+        Assert.Equal(32, LabReports.Inventory(new JsonObject { ["disks"] = disks })["disks"]!.AsArray().Count, "a list of a limited number");
+
+        var status = LabReports.Status(JsonNode.Parse("""
+            {"state":"learning","version":[1],"threads":8,"duty":7,"mac":"00-11-22-33-44-55","machine":{"cpu":1e999,"memory":41.5,"temperature":-9000,"agent_mb":"1"},"last":{"lines":12.7,"loss":1e300},"strain":{"level":"2"}}
+            """));
+        Assert.Equal("""{"state":"learning","threads":8,"mac":"00-11-22-33-44-55","machine":{"memory":41.5},"strain":{},"last":{"lines":12}}""", status.ToJsonString(), "numbers within their bounds");
+        Assert.Equal(8, status["threads"]!.GetValue<int>(), "a number as the kind it is asked for");
+        Assert.Equal(8.0, status["threads"]!.GetValue<double>(), "or the other one");
+        Assert.Equal("{}", LabReports.Status(new JsonObject { ["state"] = "x", ["mac"] = "FF-FF-FF-FF-FF-FF" }).ToJsonString(), "an unknown state, and an address of all cards");
     }
 
     [Test]
-    public static void AModelStaysGoodWhateverOneComputerSends()
+    public static void WhatThisComputerReallyTellsIsAllKept()
     {
-        var weights = OcrWeights.Create(OcrTrainingTests.Tiny(), 1);
-        var learnable = weights.Learnable().Count();
-        static double Size(IEnumerable<float[]> tensors) => Math.Sqrt(tensors.Sum(t => t.Sum(v => (double)v * v)));
-        // a change that goes a part of the size of the model, and statistics that move a little
-        List<float[]> Change(Func<int, int, float, float> value) =>
-            [.. TensorPack.Tensors(weights).Select((t, i) => t.Values.Select((v, k) => value(i, k, v)).ToArray())];
-        float Honest(int computer, int i, int k, float v) => i < learnable ? 1e-3f * MathF.Sin((computer * 7) + (i * 3) + k) : -0.02f * MathF.Abs(MathF.Cos(computer + k));
-
-        // the bad one comes first or last, in the first round of a hub that just started or in a later one
-        foreach (var (what, bad) in new (string, Func<int, int, float, float>)[]
-                 {
-                     ("the weights turned around", (i, k, v) => i < learnable ? -2.9f * v : 0),
-                     ("statistics far below zero", (i, k, v) => i < learnable ? 0 : -1e4f),
-                     ("statistics far above", (i, k, v) => i < learnable ? 0 : 1e4f),
-                 })
-        {
-            foreach (var first in new[] { true, false })
-            {
-                var limits = new RoundLimits();
-                var model = weights;
-                for (var round = 1; round <= 4; round++)
-                {
-                    var average = new RoundAverage(model);
-                    for (var n = 0; n < 26; n++)
-                    {
-                        var computer = first ? n : 25 - n;
-                        var change = computer == 0 ? Change(bad) : Change((i, k, v) => Honest(computer, i, k, v));
-                        var lines = limits.Lines($"PC-{computer:00}", computer == 0 ? 1_000_000_000 : 1000, 600, round);
-                        if (limits.Take($"PC-{computer:00}", round, change, model))
-                        {
-                            average.Add(change, lines);
-                        }
-                    }
-
-                    var next = limits.Settle(round, model, average);
-                    Assert.True(next is not null || (round == 1 && first), $"{what}, round {round}: the honest ones are never held up for long");
-                    model = next ?? model;
-                }
-
-                var moved = Size(TensorPack.Difference(model, weights).Take(learnable).Select(d => d.Values));
-                var honest = Size(Change((i, k, v) => i < learnable ? Honest(1, i, k, v) : 0));
-                Assert.True(moved < 4 * 3 * honest, $"{what}: the weights moved {moved / honest:0.0} times what an honest computer changes in a round");
-                foreach (var t in model.Statistics().Where(t => t.Name.EndsWith(".var", StringComparison.Ordinal)))
-                {
-                    Assert.True(t.Values.All(v => v > 0 && v < 1e3f), $"{what}: {t.Name}");
-                }
-            }
-        }
-
-        // honest computers alone: the plain mean, to the bit
-        var plain = new RoundAverage(weights);
-        var same = new RoundLimits();
-        for (var n = 1; n <= 25; n++)
-        {
-            var change = Change((i, k, v) => Honest(n, i, k, v));
-            var before = change.Select(c => (float[])c.Clone()).ToList();
-            Assert.True(same.Take($"PC-{n:00}", 1, change, weights), "taken");
-            Assert.True(change.Zip(before).All(c => c.First.AsSpan().SequenceEqual(c.Second)), "an honest change as it is");
-            plain.Add(change, 1000);
-        }
-
-        var mean = weights.Copy();
-        plain.ApplyTo(mean);
-        var settled = same.Settle(1, weights, plain)!;
-        Assert.True(TensorPack.Tensors(mean).Zip(TensorPack.Tensors(settled)).All(t => t.First.Values.AsSpan().SequenceEqual(t.Second.Values)), "the same model");
-    }
-
-    [Test]
-    public static void WhatAComputerTellsIsReadInItsKnownFormOnly()
-    {
-        var odd = JsonNode.Parse("""{"model":5,"maker":["x"],"cpu":{"name":{"a":1},"cores":6},"disks":"none","gpu":["card",7],"more":{"deep":true}}""")!.AsObject();
-        Assert.Equal("""{"cpu":{"cores":6},"gpu":["card"]}""", Told.Inventory(odd).ToJsonString(), "the rest is left out");
-        odd = JsonNode.Parse("""{"state":"learning","too_hot":"x","round":"y","strain":{"level":1.5,"reasons":[{"code":"cpu","value":3}]},"machine":{"cpu":1e300}}""")!.AsObject();
-        Assert.Equal("""{"state":"learning","machine":{},"strain":{"reasons":[{"code":"cpu","value":3}]}}""", Told.Status(odd).ToJsonString(), "a status");
-        var longText = Told.Status(new JsonObject { ["state"] = new string('a', 900_000) + "\n" });
-        Assert.Equal(200, longText["state"]!.GetValue<string>().Length, "a text has an end");
-
-        // what this computer really tells is all known
         static string Without(JsonNode? node) => node switch
         {
             JsonObject o => "{" + string.Join(',', o.Where(p => p.Value is not null).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + ":" + Without(p.Value))) + "}",
@@ -625,9 +536,222 @@ public static class ChannelTests
             _ => node?.ToJsonString() ?? "",
         };
         var real = JsonNode.Parse(Iris.Lab.Inventory.Collect().ToJsonString())!.AsObject();
-        Assert.Equal(Without(real), Without(Told.Inventory(real)), "the inventory");
+        Assert.Equal(Without(real), Without(LabReports.Inventory(real)), "the inventory");
         real = JsonNode.Parse(Iris.Lab.Diagnosis.Take(DateTime.Now).ToJsonString())!.AsObject();
-        Assert.Equal(Without(real), Without(Told.Diagnosis(real)), "the diagnosis");
+        Assert.Equal(Without(real), Without(LabReports.Diagnosis(real)), "the diagnosis");
+    }
+
+    [Test]
+    public static async Task WhateverAComputerSaysTheRoundsGoOn()
+    {
+        using var folder = new Folder("reports");
+        string[] reports = ["""{"model":5}""", """{"model":{"a":1},"cpu":"x","network":7}""", """{"cpu":{"name":4}}""", "[]"];
+        string[] states = ["""{"state":4,"machine":[1],"last":"x"}""", """{"version":{},"mac":5,"signals":{"others":3}}"""];
+
+        // what a hub before may have kept: it starts, and keeps of it what it knows
+        File.WriteAllText(Path.Combine(folder.Path, "computers.json"), """
+            {"computers":[{"name":"PC-BAD","inventory":{"model":5,"cpu":"x"},"mac":7,"leaving":"yes"},{"name":3},5,{"name":"PC-OLD","inventory":{"model":"Example 1"}}],"woken":[1,"PC-OLD"]}
+            """);
+        for (var start = 0; start < 2; start++)
+        {
+            var log = new List<string>();
+            var failures = 2; // the steps of the rounds fail twice
+            await using var hub = await RunningHub.Start(folder.Path, () => failures > 0 && Environment.StackTrace.Contains("LabHub.Step(", StringComparison.Ordinal) && Interlocked.Decrement(ref failures) >= 0
+                ? throw new InvalidOperationException("a clock that fails") : DateTime.Now, log, learning: true, small: true);
+            async Task<LabChannel> Login(string name)
+            {
+                var tcp = new TcpClient();
+                await tcp.ConnectAsync("127.0.0.1", hub.Port, hub.Stop);
+                return await LabChannel.ConnectAsync(tcp.GetStream(), LabRole.Agent, name, Enrolled(folder.Path, name), hub.Stop);
+            }
+
+            using var bad = await Login("PC-BAD");
+            foreach (var r in reports)
+            {
+                await bad.SendAsync(new LabMessage(MessageKind.Inventory, JsonNode.Parse(r) as JsonObject ?? []), hub.Stop);
+            }
+
+            foreach (var r in states)
+            {
+                await bad.SendAsync(new LabMessage(MessageKind.Status, JsonNode.Parse(r)!.AsObject()), hub.Stop);
+            }
+
+            await bad.SendAsync(new LabMessage(MessageKind.Diagnosis, JsonNode.Parse("""{"agent":[],"programs":{"a":1}}""")!.AsObject()), hub.Stop);
+            using var good = await Login("PC-GOOD");
+            for (var rounds = 0; rounds < 2;)
+            {
+                var message = await good.ReceiveAsync(hub.Stop);
+                if (message.Kind == MessageKind.Model)
+                {
+                    rounds++;
+                    var header = new JsonObject { ["round"] = message.Header["round"]!.DeepClone(), ["lines"] = 100, ["layout"] = message.Header["layout"]!.DeepClone() };
+                    await good.SendAsync(new LabMessage(MessageKind.Delta, header, new byte[message.Data.Length]), hub.Stop);
+                }
+            }
+
+            // the console: everything readable, and a request that fails does not end it
+            using var console = await hub.Console();
+            var snapshot = await console.SnapshotAsync(hub.Stop);
+            Assert.True(snapshot["agents"]!.AsArray().Any(a => a!["name"]!.GetValue<string>() == "PC-BAD" && a["model"] is null), "nothing of the wrong kind is kept");
+            Assert.True(snapshot["agents"]!.AsArray().Any(a => a!["name"]!.GetValue<string>() == "PC-OLD" && a["model"]?.GetValue<string>() == "Example 1"), "what was right stays");
+            await console.DiagnosesAsync(null, hub.Stop);
+            await console.HistoryAsync(DateTime.Now.AddHours(-1), DateTime.Now.AddMinutes(1), null, 5, hub.Stop);
+            Assert.True((await console.ConfigureAsync(new JsonObject { ["forget"] = new JsonObject { ["computer"] = 5 } }, hub.Stop))["error"] is not null, "a request that fails is answered");
+            Assert.True((await console.SnapshotAsync(hub.Stop))["agents"] is not null, "and the next one too");
+            lock (log)
+            {
+                Assert.True(log.Any(l => l.Contains("a clock that fails", StringComparison.Ordinal)), "a step that failed is in the log");
+            }
+        }
+    }
+
+    [Test]
+    public static async Task AChangedConsoleKeyCountsAtOnce()
+    {
+        using var folder = new Folder("console");
+        await using var hub = await RunningHub.Start(folder.Path, () => DateTime.Now, []);
+        using var before = await hub.Console();
+        await before.SnapshotAsync(hub.Stop);
+        var old = LabKeys.Read(Path.Combine(folder.Path, "console.key"));
+        File.Delete(Path.Combine(folder.Path, "console.key"));
+        await Assert.ThrowsAsync<LabRefusedException>(() => LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, old, hub.Stop), "a key that was taken away");
+        LabKeys.ReadOrCreate(Path.Combine(folder.Path, "console.key"));
+        await Assert.ThrowsAsync<LabRefusedException>(() => LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, old, hub.Stop), "the key before");
+        await Assert.ThrowsAsync<IOException>(() => before.SnapshotAsync(hub.Stop), "a console that is connected with it");
+        using var now = await hub.Console();
+        await now.SnapshotAsync(hub.Stop);
+    }
+
+    [Test]
+    public static void OneComputerCannotSpoilTheModel()
+    {
+        var weights = OcrWeights.Create(OcrTrainingTests.Tiny(), 1);
+        var tensors = TensorPack.Tensors(weights).ToList();
+        var learnable = weights.Learnable().Count();
+        var scratch = tensors.Select(t => new float[t.Values.Length]).ToList();
+        var random = new Random(3);
+        var way = tensors.Select(t => t.Values.Select(_ => (float)((random.NextDouble() * 2) - 1)).ToArray()).ToList();
+
+        // an honest change goes the common way with a little of its own
+        List<float[]> Honest(int seed, double size = 0.01)
+        {
+            var own = new Random(seed);
+            return [.. way.Select((t, i) => t.Select(v => (float)(i < learnable ? size * (v + (0.3 * own.NextDouble())) : 0.02 * own.NextDouble())).ToArray())];
+        }
+
+        void Add(RoundParts parts, string name, List<float[]> change, long lines)
+        {
+            if (parts.Measure(change) is { } norm)
+            {
+                parts.Add(name, TensorPack.Pack(tensors.Select((t, i) => (t.Name, change[i]))).Data, change, lines, norm);
+            }
+        }
+
+        var rounds = 0;
+        RoundResult Close(int honest, List<float[]>? bad, long badLines = 1000, double? earlier = null, bool begins = false)
+        {
+            // every other time the changes wait in files
+            using var files = new Folder("parts");
+            var parts = new RoundParts(weights, ++rounds % 2 == 0 ? files.Path : null);
+            for (var i = 0; i < honest; i++)
+            {
+                Add(parts, $"PC-{i}", Honest(i), 900 + (10 * i));
+            }
+
+            if (bad is not null)
+            {
+                Add(parts, "BAD", bad, badLines);
+            }
+
+            var closed = parts.Apply(weights, scratch, earlier, begins);
+            Assert.Equal(0, Directory.GetFiles(files.Path).Length, "nothing left of the round");
+            return closed;
+        }
+
+        // how far the model went the common way, in the steps of the honest ones, and how far in all
+        (double Along, double All) Moved(RoundResult result)
+        {
+            double along = 0, all = 0, one = 0;
+            for (var i = 0; i < learnable; i++)
+            {
+                for (var k = 0; k < way[i].Length; k++)
+                {
+                    var d = result.Weights!.Learnable().ElementAt(i).Values[k] - tensors[i].Values[k];
+                    along += d * way[i][k];
+                    all += d * d;
+                    one += way[i][k] * way[i][k];
+                }
+            }
+
+            return (along / one / 0.01, Math.Sqrt(all / one) / 0.01);
+        }
+
+        var clean = Close(25, null);
+        Assert.Equal(0, clean.Held.Count, "honest ones are taken as they are");
+        var (good, goodAll) = Moved(clean);
+        Assert.True(good is > 0.95 and < 1.05, $"the way of all ({good:0.00})");
+        List<float[]> Like(Func<int, int, float> value) => [.. tensors.Select((t, i) => t.Values.Select((_, k) => value(i, k)).ToArray())];
+        foreach (var (what, bad, lines) in new (string, List<float[]>, long)[]
+        {
+            ("a large change the other way", Like((i, k) => i < learnable ? -100 * way[i][k] : 0), 1000),
+            ("with lines without end", Like((i, k) => i < learnable ? -100 * way[i][k] : 0), long.MaxValue / 4),
+            ("a huge number", Like((i, k) => i == 0 && k == 0 ? 1e30f : 0), 1000),
+            ("statistics without sense", Like((i, k) => i < learnable ? 0 : -1e6f), 1000),
+            ("statistics without bounds", Like((i, k) => i < learnable ? 0 : 3e38f), 1000),
+        })
+        {
+            var result = Close(25, bad, lines);
+            Assert.True(result.Weights is not null, $"{what}: {result.Refused}");
+            var (along, all) = Moved(result);
+            Assert.True(along > 0.5 && all < 1.3 * goodAll, $"{what}: the way of the honest ones stays ({along:0.00} of it, {all:0.00} in all)");
+            foreach (var (mine, theirs) in result.Weights!.Statistics().Zip(clean.Weights!.Statistics()))
+            {
+                Assert.True(mine.Values.Zip(theirs.Values).All(v => Math.Abs(v.First - v.Second) < 0.02), $"{what}: the statistics as without it");
+            }
+        }
+
+        var none = Like((_, _) => 0);
+        none[1][0] = float.NaN;
+        Assert.True(new RoundParts(weights).Measure(none) is null, "a number that is none");
+
+        // alone or two: against the rounds before, or a part of the model itself
+        var size = RoundParts.Norm(weights);
+        var far = Like((i, k) => i < learnable ? 50 * way[i][k] : -1e6f);
+        double Went(RoundResult r) => Math.Sqrt(r.Weights!.Learnable().Zip(weights.Learnable()).Sum(t => t.First.Values.Zip(t.Second.Values).Sum(v => Math.Pow(v.First - v.Second, 2))));
+        Assert.True(Went(Close(0, far, earlier: 0.01 * size)) < 0.031 * size, "one computer: three times the usual change at most");
+        Assert.True(Went(Close(1, far)) < 0.51 * size, "two, and no round before: a part of the model");
+        var alone = Close(0, far, earlier: 0.01 * size).Weights!;
+        Assert.True(RoundParts.IsSound(alone) && alone.Convs.All(c => c.Variance.All(v => v >= 0.0999f)), "a variance goes down by steps and never to nothing");
+        Assert.True(Close(0, Honest(1), earlier: 1).Held.Count == 0, "an honest one alone as it is");
+
+        // a model that would be of another size at once is not taken
+        var away = Like((i, k) => i < learnable ? 3 * tensors[i].Values[k] : 0);
+        Assert.True(Close(0, away, begins: true) is { Weights: null, Refused: not null }, "another size at once");
+        Assert.Equal(0, new RoundParts(weights).Apply(weights, scratch, null, false).Held.Count, "a round without changes");
+    }
+
+    [Test]
+    public static async Task TheModelOfEveryDayStaysForAWeek()
+    {
+        using var folder = new Folder("days");
+        var day = new DateTime(2027, 1, 4, 10, 0, 0);
+        await using var hub = await RunningHub.Start(folder.Path, () => day, []);
+        using var console = await hub.Console();
+        async Task Save(double rate) => Assert.True((await console.NewPlanAsync(rate, 300, hub.Stop))["ok"] is not null, "saved");
+        await Save(1e-4); // the first model of all
+        byte[] yesterday = [];
+        for (var i = 0; i < 9; i++)
+        {
+            day = day.AddDays(1);
+            yesterday = File.ReadAllBytes(LabHub.ModelPath(folder.Path));
+            await Save(1e-4 + (i * 1e-6));
+            await Save(2e-4);
+        }
+
+        var days = Directory.GetFiles(folder.Path, "lab-model-day-*.iris").Order(StringComparer.Ordinal).ToList();
+        Assert.Equal(7, days.Count, "a week of days");
+        Assert.Equal(LabHub.DayPath(folder.Path, day), days[^1], "the last one is of today");
+        Assert.Sequence(yesterday, File.ReadAllBytes(days[^1]), "the model as it was before today, however often it was saved since");
     }
 
     private static LabMessage Say(string text, byte[]? data = null) => new(MessageKind.Status, new JsonObject { ["text"] = text }, data ?? []);
@@ -701,7 +825,7 @@ public static class ChannelTests
         private readonly string _folder;
         private readonly Task _task;
 
-        private RunningHub(string folder, Func<DateTime> now, List<string> log, bool learning)
+        private RunningHub(string folder, Func<DateTime> now, List<string> log, bool learning, bool small)
         {
             _folder = folder;
             _hub = new LabHub(new LabHubOptions
@@ -715,7 +839,7 @@ public static class ChannelTests
                 Now = now,
                 IsOn = (_, _) => Task.FromResult(false),
                 Log = line => { lock (log) { log.Add(line); } },
-            }, OcrWeights.Create(learning ? OcrShape.Default : OcrTrainingTests.Tiny(), 1), new OcrLearningState());
+            }, OcrWeights.Create(learning && !small ? OcrShape.Default : OcrTrainingTests.Tiny(), 1), new OcrLearningState());
             _task = _hub.RunAsync(_stop.Token);
         }
 
@@ -723,9 +847,9 @@ public static class ChannelTests
 
         public CancellationToken Stop => _stop.Token;
 
-        public static async Task<RunningHub> Start(string folder, Func<DateTime> now, List<string> log, bool learning = false)
+        public static async Task<RunningHub> Start(string folder, Func<DateTime> now, List<string> log, bool learning = false, bool small = false)
         {
-            var hub = new RunningHub(folder, now, log, learning);
+            var hub = new RunningHub(folder, now, log, learning, small);
             while (hub.Port == 0)
             {
                 await Task.Delay(20);
