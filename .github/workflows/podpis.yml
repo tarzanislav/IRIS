@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
-      DEBIAN: debian:trixie-slim
+      DEBIAN: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 # trixie-slim
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -28,7 +28,6 @@ jobs:
       - name: Debian 13 with its OpenSSL and Python
         run: |
           docker pull -q "$DEBIAN"
-          echo "::notice title=image::$(docker inspect --format '{{index .RepoDigests 0}}' "$DEBIAN")"
           printf 'FROM %s\nRUN apt-get update -q && apt-get install -y -q --no-install-recommends openssl python3 dosfstools\n' "$DEBIAN" | docker build -q -t podpis -
           docker run --rm --network none podpis sh -c 'openssl version; python3 --version'
       - name: The scripts refuse a computer in the network
@@ -49,6 +48,7 @@ jobs:
           done
           docker run --rm --network none --privileged -v /dev:/dev -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska.py --usb
       - name: ONCE – what the live image of Debian 13 holds
+        if: always()
         continue-on-error: true
         run: |
           base=https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid

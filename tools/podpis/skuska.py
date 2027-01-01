@@ -230,7 +230,7 @@ def usb():
     shutil.copy(HERE / "nacvik-manifest.json", transfer)
 
     def owner(script, *arguments, lines):
-        if podpis.Sticks(None).find(podpis.TRANSFER)["mountpoints"] == [None]:
+        if not any(podpis.Sticks(None).find(podpis.TRANSFER)["mountpoints"]):
             subprocess.run(["mount", podpis.Sticks(None).find(podpis.TRANSFER)["path"], transfer], check=True)
         result = subprocess.run(["bash", str(transfer / script), *arguments], input="\n".join(lines) + "\n", capture_output=True, text=True)
         print(result.stdout, result.stderr)
