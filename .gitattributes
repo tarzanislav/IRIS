@@ -3,6 +3,9 @@
 tools/lab/windows/* -text
 # golden files and models, compared to the byte
 native/testdata/** -text
-# the keys of the releases and the vectors of signatures, compared to the byte
-tools/lab/release-keys.txt -text
+# the vectors of signatures, compared to the byte
 tests/Iris.Tests/testdata/signature/** -text
+# signed or compared to the byte, and read on Linux
+tools/podpis/** text eol=lf
+tools/podpis/vzory/** -text
+tools/lab/release-keys.txt text eol=lf
