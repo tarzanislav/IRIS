@@ -15,6 +15,10 @@ cd /d "%SYS%"
 "%SYS%\fltmc.exe" >nul 2>&1
 if not errorlevel 1 goto spravca
 if defined TICHO echo CHYBA: spustite ako spravca.& exit /b 5
+rem po potvrdeni spravcu sietovy disk ani disk zo vzdialenej spravy nevidno: balik musi lezat na tomto pocitaci
+if "%BALIK:~0,2%"=="\\" set "CHYBA=Skopirujte cely priecinok na disk tohto pocitaca (napr. na Plochu) a spustite ho odtial." & goto chyba
+"%SYS%\net.exe" use %~d0 >nul 2>&1
+if not errorlevel 1 set "CHYBA=Skopirujte cely priecinok na disk tohto pocitaca (napr. na Plochu) a spustite ho odtial." & goto chyba
 echo Potvrdte okno Windows tlacidlom Ano...
 "%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Start-Process -FilePath $env:JA -Verb RunAs"
 exit /b

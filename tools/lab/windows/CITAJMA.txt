@@ -10,7 +10,7 @@ alebo kód. Vytvorí ho server (iris-hub enroll start, pre jeden počítač iris
 Platí na jedno použitie a najviac 24 hodín.
 
 NA KAŽDOM POČÍTAČI (asi minúta, aj cez vzdialenú správu)
-1. Skopírujte naň balík a pridajte súbor .prvotny tohto počítača. Len jeho – s kľúčom iného
+1. Skopírujte balík na jeho disk (napr. na Plochu) a pridajte súbor .prvotny tohto počítača. Len jeho – s kľúčom iného
    počítača inštalácia skončí chybou.
 2. Dvakrát kliknite na INSTALUJ.cmd a potvrďte „Áno“.
    Bez súboru .prvotny sa inštalácia spýta na kód (na serveri iris-hub enroll show <názov>).

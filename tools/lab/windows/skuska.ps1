@@ -68,6 +68,16 @@ try {
     Copy-Item "$work\agent.exe" "$package\iris-agent.exe" -Force
     Check ((Get-Service IRIS-Lab).Status -eq 'Running' -and (Test-Path "$data\agent.key") -and (Test-Path "$program\stary-subor.txt")) 'after every error the version before is as it was'
 
+    # the folder of the version before belongs to another administrator of this computer, as after an installation by him
+    Write-Host "  the folder of 0.6.3 is owned by $((Get-Acl $data).Owner)"
+    $password = ConvertTo-SecureString "$([guid]::NewGuid())aA1!" -AsPlainText -Force
+    foreach ($who in 'iris-spravca', 'iris-ziak') { New-LocalUser $who -Password $password | Out-Null }
+    Add-LocalGroupMember -SID 'S-1-5-32-544' -Member 'iris-spravca'
+    icacls $data /setowner iris-ziak | Out-Null
+    Run 1 'nezaložila inštalácia IRIS' 'a folder whose owner is no administrator'
+    icacls $data /setowner iris-spravca | Out-Null
+    Check ((Get-Acl $data).Owner -like '*\iris-spravca') 'owned by another administrator'
+
     Run 0 'HOTOVO' 'over version 0.6.3'
     Check (-not (Test-Path "$data\agent.key") -and -not (Test-Path "$program\stary-subor.txt")) 'the version before is gone with its key'
     Check ((Test-Path "$data\node.key") -and -not (Test-Path $first) -and -not (Test-Path "$server\enroll\$me.prvotny")) 'its own key, the first key gone on both sides'
@@ -136,6 +146,7 @@ catch {
     exit 1
 }
 finally {
+    foreach ($who in 'iris-spravca', 'iris-ziak') { Remove-LocalUser $who -ErrorAction Ignore }
     if ($run) { Stop-Process -Id $run.Id -Force -ErrorAction Ignore }
     if (Test-Path "$program\iris-agent.exe") { & "$program\iris-agent.exe" uninstall }
 }

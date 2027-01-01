@@ -443,6 +443,63 @@ public static class ChannelTests
     }
 
     [Test]
+    public static async Task AWholeClassroomComesAtOnceAndOneStuckComputerHoldsNobody()
+    {
+        const int Count = 26;
+        using var folder = new Folder("many");
+        var log = new List<string>();
+        var port = 0;
+        var keys = new byte[Count][];
+        var first = Enumerable.Range(0, Count).Select(i => LabNodes.MakeFirst(folder.Path, $"PC-{i:00}", 24, DateTime.Now)!).ToArray();
+        // every computer from an address of its own, as in a real network
+        static IPAddress Address(int i) => IPAddress.Parse($"127.0.1.{i + 1}");
+        async Task<LabChannel> Login(int i, LabRole role, byte[] key, CancellationToken cancel)
+        {
+            var tcp = new TcpClient(new IPEndPoint(Address(i), 0)) { NoDelay = true };
+            await tcp.ConnectAsync("127.0.0.1", port, cancel);
+            return await LabChannel.ConnectAsync(tcp.GetStream(), role, $"PC-{i:00}", key, cancel);
+        }
+
+        for (var start = 0; start < 2; start++)
+        {
+            // the first time they are all enrolled at once; then the hub starts again and all come back at once
+            await using var hub = await RunningHub.Start(folder.Path, () => DateTime.Now, log, learning: true);
+            port = hub.Port;
+            if (start == 0)
+            {
+                await Task.WhenAll(Enumerable.Range(0, Count).Select(i => Task.Run(async () =>
+                {
+                    using var channel = await Login(i, LabRole.Enroll, first[i].Key, hub.Stop);
+                    await channel.SendAsync(LabEnrolment.Step("ask"), hub.Stop);
+                    keys[i] = Convert.FromBase64String((await channel.ReceiveAsync(hub.Stop)).Header["key"]!.GetValue<string>());
+                    await channel.SendAsync(LabEnrolment.Step("saved"), hub.Stop);
+                    Assert.Equal("done", (await channel.ReceiveAsync(hub.Stop)).Header["step"]!.GetValue<string>(), $"PC-{i:00}");
+                })));
+                Assert.Equal(Count, LabNodes.List(folder.Path).Count, "all enrolled");
+            }
+
+            // the first one logs in and then takes nothing at all from the network
+            using var stuck = await Login(0, LabRole.Agent, keys[0], hub.Stop);
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            await Task.WhenAll(Enumerable.Range(1, Count - 1).Select(i => Task.Run(async () =>
+            {
+                using var channel = await Login(i, LabRole.Agent, keys[i], hub.Stop);
+                for (var rounds = 0; rounds < 2;)
+                {
+                    var message = await channel.ReceiveAsync(hub.Stop);
+                    if (message.Kind == MessageKind.Model)
+                    {
+                        rounds++;
+                        var header = new JsonObject { ["round"] = message.Header["round"]!.DeepClone(), ["lines"] = 100, ["layout"] = message.Header["layout"]!.DeepClone() };
+                        await channel.SendAsync(new LabMessage(MessageKind.Delta, header, new byte[message.Data.Length]), hub.Stop);
+                    }
+                }
+            })));
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(25), $"two rounds of the others took {watch.Elapsed.TotalSeconds:0} s");
+        }
+    }
+
+    [Test]
     public static void OneComputerCannotPullTheModel()
     {
         var limits = new RoundLimits();
@@ -513,7 +570,21 @@ public static class ChannelTests
 
         public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"iris-channel-{Guid.NewGuid():N}");
 
-        public void Dispose() => Directory.Delete(Path, recursive: true);
+        public void Dispose()
+        {
+            for (var i = 0; ; i++)
+            {
+                try
+                {
+                    Directory.Delete(Path, recursive: true);
+                    return;
+                }
+                catch (IOException) when (i < 20)
+                {
+                    Thread.Sleep(100); // a hub that ended just now still wrote its last line
+                }
+            }
+        }
     }
 
     private sealed class RunningHub : IAsyncDisposable
@@ -523,19 +594,21 @@ public static class ChannelTests
         private readonly string _folder;
         private readonly Task _task;
 
-        private RunningHub(string folder, Func<DateTime> now, List<string> log)
+        private RunningHub(string folder, Func<DateTime> now, List<string> log, bool learning)
         {
             _folder = folder;
             _hub = new LabHub(new LabHubOptions
             {
                 Folder = folder,
                 Port = 0,
-                Schedule = new LabSchedule(new TimeOnly(9, 0), new TimeOnly(9, 0), false),
+                Schedule = new LabSchedule(new TimeOnly(9, 0), new TimeOnly(9, 0), learning),
+                RoundMinutes = learning ? 0.1 : 10,
+                GraceMinutes = learning ? 0.05 : 3,
                 AutoWake = false,
                 Now = now,
                 IsOn = (_, _) => Task.FromResult(false),
                 Log = line => { lock (log) { log.Add(line); } },
-            }, OcrWeights.Create(OcrTrainingTests.Tiny(), 1), new OcrLearningState());
+            }, OcrWeights.Create(learning ? OcrShape.Default : OcrTrainingTests.Tiny(), 1), new OcrLearningState());
             _task = _hub.RunAsync(_stop.Token);
         }
 
@@ -543,9 +616,9 @@ public static class ChannelTests
 
         public CancellationToken Stop => _stop.Token;
 
-        public static async Task<RunningHub> Start(string folder, Func<DateTime> now, List<string> log)
+        public static async Task<RunningHub> Start(string folder, Func<DateTime> now, List<string> log, bool learning = false)
         {
-            var hub = new RunningHub(folder, now, log);
+            var hub = new RunningHub(folder, now, log, learning);
             while (hub.Port == 0)
             {
                 await Task.Delay(20);
