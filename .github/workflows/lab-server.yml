@@ -102,7 +102,7 @@ jobs:
           sudo /opt/iris-hub/iris-hub console-key remove notebook-c
           ! sudo test -e /var/lib/iris-hub/consoles/notebook-c.key || fail "the console key was not removed"
           sudo /opt/iris-hub/iris-hub enroll add skuska-01 --out /root/keys
-          [ "$(sudo stat -c '%U %a' /root/keys/skuska-01.prvotny)" = "root 600" ] || fail "the first key is open to others"
+          [ "$(sudo stat -c '%U %a' /root/keys/SKUSKA-01.prvotny)" = "root 600" ] || fail "the first key is open to others"
           sudo /opt/iris-hub/iris-hub enroll list | tee /dev/stderr | grep skuska-01 >/dev/null
           sudo /opt/iris-hub/iris-hub enroll stop
           [ -z "$(sudo find /var/lib/iris-hub -user root)" ] || fail "root owns something in the folder of the hub"
