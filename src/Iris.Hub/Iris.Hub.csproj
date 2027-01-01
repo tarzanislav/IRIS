@@ -8,6 +8,10 @@
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
+    <!-- the changes of a round come from all computers at once: give their memory back soon (a small server) -->
+    <RuntimeHostConfigurationOption Include="System.GC.ConserveMemory" Value="5" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Iris.Lab\Iris.Lab.csproj" />
   </ItemGroup>
 </Project>

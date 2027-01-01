@@ -105,6 +105,7 @@ public sealed class LabHub
     private readonly ConcurrentDictionary<string, AgentEntry> _agents = new(StringComparer.OrdinalIgnoreCase);
     private readonly LabDoor _door = new();
     private readonly RoundLimits _limits = new();
+    private readonly SemaphoreSlim _largeSends = new(8); // models and programs at once: each needs its size in memory
     private readonly Dictionary<string, PendingCommand> _pending = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
     private readonly List<JsonObject> _rounds = [];
@@ -128,6 +129,7 @@ public sealed class LabHub
     private readonly Lazy<int> _fontFiles;
     private CancellationTokenSource? _stop;
     private TestRun? _test;
+    private List<float[]>? _change;
     private int _enrolling;
     private readonly HashSet<string> _enrolments = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, JsonObject> _alerts = new(StringComparer.OrdinalIgnoreCase);
@@ -624,7 +626,10 @@ public sealed class LabHub
             await Send(a, new LabMessage(MessageKind.Command, new JsonObject { ["command"] = LabCommands.Shutdown }), cancel);
         }
 
-        await Task.WhenAll(toStart.Select(a => SendModel(a, cancel)));
+        foreach (var a in toStart)
+        {
+            await SendModel(a, cancel);
+        }
 
         foreach (var (a, next) in toWait)
         {
@@ -829,11 +834,12 @@ public sealed class LabHub
 
             var messages = new Allowance(MessagesAtOnce, MessagesPerSecond);
             channel.ReceiveLimit = SmallMessage; // a large one only after it got a model to learn from
+            var outbox = new LabOutbox(channel, SmallMessage, _largeSends, cancel);
             lock (_gate)
             {
                 agent.Channel?.Dispose(); // the same computer again: its connection before is over
                 agent.Channel = channel;
-                agent.Owes = 0;
+                agent.Outbox = outbox;
                 agent.Address = address;
                 agent.Seen = _options.Now();
                 agent.State = "idle";
@@ -882,7 +888,8 @@ public sealed class LabHub
                     LabMessage message;
                     try
                     {
-                        message = await channel.ReceiveAsync(silence.Token);
+                        // a large message over a slow network is no silence: every part that comes counts
+                        message = await channel.ReceiveAsync(silence.Token, () => silence.CancelAfter(_options.AgentSilence));
                     }
                     catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
                     {
@@ -947,11 +954,7 @@ public sealed class LabHub
 
                             break;
                         case MessageKind.Delta:
-                            if (agent.Owes is not 0 && Interlocked.Decrement(ref agent.Owes) == 0)
-                            {
-                                channel.ReceiveLimit = SmallMessage;
-                            }
-
+                            outbox.Answered();
                             Receive(agent, message);
                             break;
                         case MessageKind.Diagnosis:
@@ -985,11 +988,13 @@ public sealed class LabHub
             }
             finally
             {
+                outbox.Close();
                 lock (_gate)
                 {
                     if (agent.Channel == channel)
                     {
                         agent.Channel = null;
+                        agent.Outbox = null;
                         agent.State = "gone";
                         agent.On = null; // looked at in a minute: a computer that shuts down is still on for a while
                         agent.Looked = _options.Now();
@@ -1018,7 +1023,8 @@ public sealed class LabHub
                 message.Header["lines"] = lines;
             }
 
-            var change = TensorPack.Tensors(_weights).Select(t => new float[t.Values.Length]).ToList();
+            // one for all computers (under the gate): the average takes the numbers, not the arrays
+            var change = _change ??= TensorPack.Tensors(_weights).Select(t => new float[t.Values.Length]).ToList();
             TensorPack.Unpack(message.Header["layout"]!.AsArray(), message.Data,
                 TensorPack.Tensors(_weights).Select((t, i) => (t.Name, change[i])));
             var broken = !RoundLimits.Fits(change, _weights);
@@ -2356,34 +2362,15 @@ public sealed class LabHub
         }
     }
 
-    private static async Task Send(AgentEntry agent, LabMessage message, CancellationToken cancel)
+    // never waits for the computer: what it gets goes out behind its own back (see LabOutbox)
+    private static Task Send(AgentEntry agent, LabMessage message, CancellationToken cancel)
     {
-        var channel = agent.Channel;
-        if (channel is null)
+        if (!cancel.IsCancellationRequested)
         {
-            return;
+            agent.Outbox?.Add(message);
         }
 
-        // a computer that does not take what it gets is let go, so it never holds up the others
-        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        patience.CancelAfter(TimeSpan.FromSeconds(20 + (message.Data.Length / 250_000.0)));
-        try
-        {
-            if (message.Kind == MessageKind.Model)
-            {
-                Interlocked.Increment(ref agent.Owes);
-                channel.ReceiveLimit = message.Data.Length + SmallMessage; // the change is as large as the model
-            }
-
-            await channel.SendAsync(message, patience.Token);
-        }
-        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
-        {
-            channel.Dispose();
-        }
-        catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException)
-        {
-        }
+        return Task.CompletedTask;
     }
 
     private sealed record PendingCommand(LabChannel Channel, string Command, IReadOnlyList<string> Computers, bool Now, bool Force, DateTime Until);
@@ -2392,10 +2379,10 @@ public sealed class LabHub
     {
         public string Name { get; } = name;
 
-        /// <summary>The models it got and did not answer with a change yet.</summary>
-        public int Owes;
-
         public LabChannel? Channel { get; set; }
+
+        /// <summary>What goes out to it, while it is connected.</summary>
+        public LabOutbox? Outbox { get; set; }
 
         /// <summary>How often it may connect: ten times at once, then every half a minute.</summary>
         public Allowance Connects { get; } = new(10, 1 / 30.0);

@@ -481,6 +481,92 @@ internal sealed class LabDoor(int fromOne = 16, int together = 128)
 }
 
 /// <summary>
+/// What the hub sends to one connected computer, in order and without anybody waiting for it: a computer that does not
+/// take what it gets is let go after a while and never holds up the others. Large messages go to a few computers at once.
+/// </summary>
+internal sealed class LabOutbox
+{
+    private const int Waiting = 64;
+    private const double SlowestBytesPerSecond = 50_000;
+    private readonly System.Threading.Channels.Channel<LabMessage> _messages = System.Threading.Channels.Channel.CreateBounded<LabMessage>(Waiting);
+    private readonly LabChannel _channel;
+    private readonly int _smallMessage;
+    private int _owed; // models it got and did not answer with a change yet
+
+    public LabOutbox(LabChannel channel, int smallMessage, SemaphoreSlim large, CancellationToken cancel)
+    {
+        (_channel, _smallMessage) = (channel, smallMessage);
+        _ = Task.Run(() => Run(large, cancel), CancellationToken.None);
+    }
+
+    public void Add(LabMessage message)
+    {
+        if (!_messages.Writer.TryWrite(message))
+        {
+            _channel.Dispose(); // over, or it has taken nothing for a long time
+        }
+    }
+
+    /// <summary>A change came; when none is owed any more, only small messages are taken again.</summary>
+    public void Answered()
+    {
+        lock (_messages)
+        {
+            if (_owed > 0 && --_owed == 0)
+            {
+                _channel.ReceiveLimit = _smallMessage;
+            }
+        }
+    }
+
+    public void Close() => _messages.Writer.TryComplete();
+
+    private async Task Run(SemaphoreSlim large, CancellationToken cancel)
+    {
+        try
+        {
+            await foreach (var message in _messages.Reader.ReadAllAsync(cancel))
+            {
+                var isLarge = message.Data.Length > _smallMessage;
+                if (isLarge)
+                {
+                    await large.WaitAsync(cancel);
+                }
+
+                try
+                {
+                    if (message.Kind == MessageKind.Model)
+                    {
+                        lock (_messages)
+                        {
+                            _owed++;
+                            _channel.ReceiveLimit = message.Data.Length + _smallMessage; // the change is as large as the model
+                        }
+                    }
+
+                    using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                    patience.CancelAfter(TimeSpan.FromSeconds(30 + (message.Data.Length / SlowestBytesPerSecond)));
+                    await _channel.SendAsync(message, patience.Token);
+                }
+                finally
+                {
+                    if (isLarge)
+                    {
+                        large.Release();
+                    }
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or OperationCanceledException or LabProtocolException)
+        {
+            _channel.Dispose();
+        }
+
+        _messages.Writer.TryComplete();
+    }
+}
+
+/// <summary>
 /// What a round takes from one computer: the lines it says it learned count at most as many as a computer can learn in
 /// that time, and at most four times the middle one of the others; a change larger than the model itself is left out.
 /// One computer cannot pull the model its way, whatever it sends.
