@@ -454,6 +454,7 @@ def make_keys(options):
     text = public_text(public).encode()
     parse_public(text)
 
+    program = [(name, (Path(__file__).resolve().parent / name).read_bytes()) for name in ("podpisat.sh", "podpis.py")]
     written = []
     try:
         for label, pairs in plan:
@@ -465,7 +466,8 @@ def make_keys(options):
                     path = key_path(folder, pair, algorithm)
                     write_new(path, secret[pair][algorithm])
                     written.append((label, path.name))
-            for name, data in ((RECORD, b"version=0.0.0\nsha256=" + b"0" * 64 + b"\n"), (public_name, text)):
+            # the signing program stays with the keys: the stick IRIS-PRENOS also visits computers in the network
+            for name, data in (*program, (RECORD, b"version=0.0.0\nsha256=" + b"0" * 64 + b"\n"), (public_name, text)):
                 write_new(folder / name, data)
                 written.append((label, name))
             sticks.close(label, tell=False)
@@ -532,6 +534,7 @@ def sign_release(options):
             raise Problem("Spusti to ako root: najprv napíš  sudo -i")
     pair = "backup" if options.zalozny else "main"
     label = COPY if options.kopia else BACKUP if options.zalozny else MAIN
+    sticks.close(label, tell=False)  # this program came from it and runs from memory
     transfer = sticks.open(TRANSFER)
     path = transfer / options.manifest
     if not path.is_file():
@@ -656,6 +659,8 @@ def check_release(options):
 
 def main():
     os.umask(0o077)
+    for stream in (sys.stdin, sys.stdout, sys.stderr):  # the live system may run without a locale
+        stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="podpis.py", add_help=True)
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("vytvorit", "podpisat"):

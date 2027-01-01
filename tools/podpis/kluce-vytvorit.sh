@@ -9,6 +9,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 command -v python3 >/dev/null || { echo "CHYBA: chýba python3 (použi Debian 13)." >&2; exit 1; }
 # the program runs from memory, so that the stick it came on can be pulled out
 work=$(mktemp -d /dev/shm/iris-podpis.XXXXXX)
-cp "$here/podpis.py" "$work/"
+cp "$here/podpis.py" "$here/podpisat.sh" "$work/"
 cd /
+# a font with Slovak letters on the plain console
+if [ "${TERM:-}" = linux ]; then setfont Lat2-Terminus16 2>/dev/null || true; fi
 exec python3 -I "$work/podpis.py" vytvorit "$@"
