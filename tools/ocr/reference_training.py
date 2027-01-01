@@ -133,7 +133,7 @@ def main():
 
     model = Reader(len(CHARS) + 1)
     if args.checkpoint:
-        model.load_state_dict(torch.load(args.checkpoint, weights_only=False)["model"])
+        model.load_state_dict(torch.load(args.checkpoint, weights_only=True)["model"])
     model.train()
     start = {k: numpy(v) for k, v in tensors(model).items()}
     start.update({k: numpy(v) for k, v in statistics(model).items()})

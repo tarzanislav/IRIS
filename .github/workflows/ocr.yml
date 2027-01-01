@@ -67,7 +67,7 @@ jobs:
         run: |
           bash tools/reference/prepare-opus.sh /tmp en-sk
           bash tools/reference/prepare-opus.sh /tmp en-cs
-          /tmp/venv/bin/pip install -q -r tools/ocr/requirements.txt
+          /tmp/venv/bin/pip install -q --require-hashes --only-binary=:all: -r tools/ocr/requirements.txt
       - name: Sentences (invented English, translated by IRIS's models)
         # the first round as always, the later ones each on other sentences
         run: |

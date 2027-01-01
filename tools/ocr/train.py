@@ -168,7 +168,7 @@ def main():
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.rate, weight_decay=1e-4)
     step, spent, plan = 0, 0.0, None
     if args.resume and args.resume.exists():
-        state = torch.load(args.resume, weights_only=False)
+        state = torch.load(args.resume, weights_only=True)
         model.load_state_dict(state["model"])
         optimizer.load_state_dict(state["optimizer"])
         step, spent, plan = state["step"], state["minutes"], state.get("plan")

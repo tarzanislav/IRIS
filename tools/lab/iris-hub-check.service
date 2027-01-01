@@ -1,0 +1,24 @@
+# Once a day (iris-hub-update.timer): asks GitHub for the newest release, checks its signatures and writes what it
+# found for the console (update-check.json). It only looks – it has no rights of root and installs nothing.
+[Unit]
+Description=IRIS hub – look for a new signed version
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=iris-hub
+Group=iris-hub
+ExecStart=/opt/iris-hub/iris-hub update --check --folder /var/lib/iris-hub
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/iris-hub
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

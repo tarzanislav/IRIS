@@ -2,7 +2,7 @@
 
 IRIS má mať jedno prekladové jadro, ktoré používa aj Kometa. Toto je jeho základ v Ruste. **Zatiaľ je na
 skúšku** – IRIS prekladá jadrom v C# (`src/Iris.Core`), ktoré je vzorom, kým nové jadro nesplní všetky brány. Aplikácia,
-učebňa, učenie a čítanie z obrázkov ostávajú v C#.
+výpočtová sieť, učenie a čítanie z obrázkov ostávajú v C#.
 
 ## Zásady
 - **Len štandardná knižnica Rustu**, žiadne crates – ani na zostavenie, ani na testy (kontroluje to CI).

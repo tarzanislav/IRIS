@@ -19,7 +19,7 @@ from reference_training import numpy, statistics, tensors  # noqa: E402
 
 def main():
     source, target = Path(sys.argv[1]), Path(sys.argv[2])
-    state = torch.load(source, weights_only=False)
+    state = torch.load(source, weights_only=True)
     model = Reader(len(CHARS) + 1)
     model.load_state_dict(state["model"])
     named = tensors(model)
