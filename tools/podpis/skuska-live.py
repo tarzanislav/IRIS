@@ -2,6 +2,7 @@
 commands typed on its console, four USB sticks with the labels of the guide. Only in CI (qemu).
 
   python3 -I skuska-live.py KERNEL INITRD ISO FOLDER_WITH_THE_IMAGES_OF_THE_STICKS"""
+import codecs
 import os
 import re
 import selectors
@@ -18,6 +19,7 @@ class Console:
         self.selector = selectors.DefaultSelector()
         self.selector.register(self.process.stdout, selectors.EVENT_READ)
         self.text, self.read = "", 0
+        self.decoder = codecs.getincrementaldecoder("utf-8")("replace")  # a letter may come in two pieces
 
     def wait(self, pattern, seconds):
         """Waits for a text after the last one found."""
@@ -32,7 +34,7 @@ class Console:
                 self.process.kill()
                 raise SystemExit(1)
             if self.selector.select(1):
-                piece = os.read(self.process.stdout.fileno(), 65536).decode(errors="replace")
+                piece = self.decoder.decode(os.read(self.process.stdout.fileno(), 65536))
                 self.text += piece
                 sys.stdout.write(piece)
                 sys.stdout.flush()
