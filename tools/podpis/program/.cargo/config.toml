@@ -1,0 +1,4 @@
+# The program must run on a Windows with nothing installed, and it lies in an ordinary folder: no runtime library
+# beside it, and the libraries of Windows only from System32.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]
