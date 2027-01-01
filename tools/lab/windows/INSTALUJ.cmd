@@ -4,6 +4,7 @@ title IRIS - instalacia na pocitac vypoctovej siete
 rem IRIS 0.7.0: dvojklik = okno s vysledkom; INSTALUJ.cmd /ticho = bez okna a otazok, vysledok je navratovy kod
 rem (0 hotovo, 1 chyba, 5 bez prav spravcu) a zapis v C:\Windows\Logs\IRIS-instalacia.log
 set "TICHO="
+set "PRIPRAVA="
 if /i "%~1"=="/ticho" set "TICHO=1"
 set "PLOCHA="
 if /i "%~1"=="/plocha-hotova" set "PLOCHA=1"
@@ -38,7 +39,7 @@ if not exist "%BALIK%iris-agent.sha256" set "CHYBA=Chyba subor iris-agent.sha256
 
 rem --- program sa kontroluje az v priecinku, kam pise len spravca, a odtial sa aj spusti
 set "PRIPRAVA=%ProgramFiles%\IRIS Lab instalacia"
-if exist "%PRIPRAVA%" rd /s /q "%PRIPRAVA%"
+call :uprac
 if exist "%PRIPRAVA%" set "CHYBA=Ina instalacia IRIS prave bezi. Pockajte, kym skonci." & goto chyba
 md "%PRIPRAVA%" >nul 2>&1
 copy /b /y "%BALIK%iris-agent.exe" "%PRIPRAVA%\iris-agent.exe" >nul
@@ -53,7 +54,7 @@ set "OTAZKY=no"
 if defined TICHO set "OTAZKY=yes"
 "%PRIPRAVA%\iris-agent.exe" install --package "%BALIK%." --quiet %OTAZKY%
 set "KOD=%ERRORLEVEL%"
-rd /s /q "%PRIPRAVA%" >nul 2>&1
+call :uprac
 if not "%KOD%"=="0" goto koniec_chyba
 if defined TICHO exit /b 0
 color 2F
@@ -64,10 +65,19 @@ exit /b 0
 :chyba
 echo.
 echo CHYBA: %CHYBA%
-if exist "%PRIPRAVA%" rd /s /q "%PRIPRAVA%" >nul 2>&1
+call :uprac
 :koniec_chyba
 if defined TICHO exit /b 1
 color 4F
 echo.
 pause
 exit /b 1
+
+rem --- priecinok instalacie prec; program v nom este chvilu moze drzat antivirus, preto do desat pokusov
+:uprac
+if not defined PRIPRAVA exit /b 0
+for /l %%i in (1,1,10) do if exist "%PRIPRAVA%" (
+  rd /s /q "%PRIPRAVA%" >nul 2>&1
+  if exist "%PRIPRAVA%" "%SYS%\ping.exe" -n 2 127.0.0.1 >nul
+)
+exit /b 0
