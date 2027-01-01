@@ -65,6 +65,15 @@ public partial class App : Application
                 ["processors"] = 4,
                 ["fonts"] = 0,
                 ["update_waiting"] = false,
+                ["last_check"] = new JsonObject
+                {
+                    ["time"] = DateTimeOffset.Now.AddHours(-2).ToString("o", CultureInfo.InvariantCulture),
+                    ["last_ok"] = DateTimeOffset.Now.AddHours(-2).ToString("o", CultureInfo.InvariantCulture),
+                    ["ok"] = true,
+                    ["newest"] = "99.0.0",
+                    ["newer"] = true,
+                    ["message"] = "version 99.0.0 is ready (the console installs it)",
+                },
                 ["last_update"] = new JsonObject
                 {
                     ["time"] = DateTimeOffset.Now.AddHours(-3).ToString("o", CultureInfo.InvariantCulture),
@@ -246,7 +255,6 @@ public partial class App : Application
                     ["hot"] = 90.0,
                     ["learn"] = true,
                     ["wake"] = true,
-                    ["update"] = true,
                     ["moving"] = i <= 6,
                     ["duty_max"] = i <= 6 ? 0.75 : 1.0,
                     ["cores_max"] = i <= 6 ? 0.7 : 1.0,
@@ -393,7 +401,7 @@ public partial class App : Application
                     ["address"] = $"10.0.0.{100 + i}",
                 })]),
             },
-            ["update"] = new JsonObject { ["version"] = "0.4.1", ["auto"] = true, ["agent"] = true, ["console"] = true },
+            ["update"] = new JsonObject { ["version"] = "0.4.1", ["agent"] = true, ["console"] = true },
             ["config"] = new JsonObject
             {
                 ["aliases"] = new JsonObject { ["PC-03"] = "Miesto pri okne" },
@@ -412,7 +420,7 @@ public partial class App : Application
                         ["PC-07"] = new JsonObject { ["moving"] = false },
                     },
                 },
-                ["defaults"] = new JsonObject { ["duty"] = 0.5, ["cores"] = 0.5, ["eco"] = true, ["hot"] = 90.0, ["learn"] = true, ["wake"] = true, ["update"] = true },
+                ["defaults"] = new JsonObject { ["duty"] = 0.5, ["cores"] = 0.5, ["eco"] = true, ["hot"] = 90.0, ["learn"] = true, ["wake"] = true },
             },
         };
         data.History = new JsonObject { ["series"] = series, ["bucket"] = 5 };

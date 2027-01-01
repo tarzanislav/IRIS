@@ -1,0 +1,19 @@
+{
+ "format": 2,
+ "product": "iris-network",
+ "version": "0.7.0",
+ "commit": "0123456789abcdef0123456789abcdef01234567",
+ "created": "2027-01-01T10:00:00Z",
+ "files": [
+  {
+   "name": "a.txt",
+   "size": 4,
+   "sha256": "7a195e16cf913f2c189e116328cbb015cb4e0360f12f3658bc072cca44f80645"
+  },
+  {
+   "name": "b-2.bin",
+   "size": 1000,
+   "sha256": "541b3e9daa09b20bf85fa273e5cbd3e80185aa4ec298e765db87742b70138a53"
+  }
+ ]
+}

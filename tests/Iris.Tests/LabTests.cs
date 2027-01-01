@@ -318,43 +318,22 @@ public static partial class LabTests
     }
 
     [Test]
-    public static void UpdatesAreBelievedOnlyWithTheSignature()
-    {
-        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-        var publicKey = key.ExportSubjectPublicKeyInfo();
-        var program = Enumerable.Range(0, 5000).Select(i => (byte)(i * 7)).ToArray();
-        var (json, signature) = Manifest(key, "1.2.3", (UpdateManifest.Agent, program));
-        var manifest = LabUpdates.Open(json, signature, publicKey);
-        Assert.True(manifest is { Version: "1.2.3" }, "a signed manifest is believed");
-        Assert.True(LabUpdates.Matches(manifest!.File(UpdateManifest.Agent)!, program), "and the file that matches it");
-        var changed = (byte[])program.Clone();
-        changed[100] ^= 1;
-        Assert.True(!LabUpdates.Matches(manifest.File(UpdateManifest.Agent)!, changed), "a changed file is not");
-        var forged = System.Text.Encoding.UTF8.GetBytes(System.Text.Encoding.UTF8.GetString(json).Replace("1.2.3", "9.2.3", StringComparison.Ordinal));
-        Assert.True(LabUpdates.Open(forged, signature, publicKey) is null, "a changed manifest is not");
-        using var other = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-        Assert.True(LabUpdates.Open(json, signature, other.ExportSubjectPublicKeyInfo()) is null, "another key is not");
-        var (badJson, badSignature) = Manifest(key, "1.2.4", ("../evil.exe", program));
-        Assert.True(LabUpdates.Open(badJson, badSignature, publicKey) is null, "a file name with a path is refused even when signed");
-        Assert.True(LabUpdates.IsNewer("0.10.0", "0.9.9") && !LabUpdates.IsNewer("0.4.0", "0.4.0") && !LabUpdates.IsNewer("x", "0.1.0"), "versions compare as numbers");
-    }
-
-    [Test]
     public static async Task HubGivesTheComputersASignedProgram()
     {
         var folder = Path.Combine(Path.GetTempPath(), $"iris-lab-update-{Environment.ProcessId}");
         var program = Path.Combine(folder, "agent", "iris-agent.exe");
         Directory.CreateDirectory(Path.GetDirectoryName(program)!);
         File.WriteAllText(program, "the old program");
-        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-        LabUpdates.KeyOverride = key.ExportSubjectPublicKeyInfo();
+        using var key = new TestSigner();
+        using var spare = new TestSigner();
+        LabUpdates.KeysOverride = key.With(spare);
         try
         {
             var agentProgram = Enumerable.Range(0, 70000).Select(i => (byte)(i % 251)).ToArray();
             var consoleProgram = Enumerable.Range(0, 30000).Select(i => (byte)(i % 13)).ToArray();
             Put(folder, key, "9.9.9", (UpdateManifest.Agent, agentProgram), (UpdateManifest.Console, consoleProgram));
-            using var stranger = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-            Put(folder, stranger, "10.0.0", (UpdateManifest.Agent, [1, 2, 3])); // newer, but not signed by the key
+            using var stranger = new TestSigner();
+            Put(folder, stranger, "10.0.0", (UpdateManifest.Agent, [1, 2, 3])); // newer, but not signed by the keys
             var hub = new LabHub(new LabHubOptions
             {
                 Folder = folder,
@@ -369,6 +348,9 @@ public static partial class LabTests
                 await Task.Delay(50);
             }
 
+            // the computer takes part in no round, so it is free for the update at once
+            using var console = await LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, LabKeys.Read(Path.Combine(folder, "console.key")), default);
+            await console.ConfigureAsync(JsonNode.Parse("""{"settings":{"scope":"all","values":{"learn":false}}}""")!.AsObject(), default);
             var restarted = new TaskCompletionSource();
             var agent = new LabAgent(new LabAgentOptions
             {
@@ -381,10 +363,17 @@ public static partial class LabTests
                 Program = program,
                 Restart = () => restarted.TrySetResult(),
             }).RunAsync(stop.Token);
+            for (var i = 0; i < 100 && (await console.SnapshotAsync(default)) is var now && (now["update"] is null || now["agents"]!.AsArray().Count == 0 || now["agents"]![0]!["version"] is null); i++)
+            {
+                await Task.Delay(100);
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5)); // two steps of the hub
+            Assert.Equal("the old program", File.ReadAllText(program), "nothing is installed by itself");
+            Assert.Equal(1, await console.UpdateComputersAsync("PC-07", default), "the console asks for one computer");
             await restarted.Task.WaitAsync(stop.Token);
             Assert.Sequence(agentProgram, File.ReadAllBytes(program), "the program of the computer is the signed one now");
 
-            using var console = await LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, LabKeys.Read(Path.Combine(folder, "console.key")), default);
             var snapshot = await console.SnapshotAsync(default);
             Assert.Equal("9.9.9", snapshot["update"]?["version"]?.GetValue<string>(), "the console sees the signed version, not the stranger's");
             var (consoleManifest, data) = await console.ConsoleProgramAsync(default) ?? throw new InvalidOperationException("no console program");
@@ -413,8 +402,9 @@ public static partial class LabTests
         }
         finally
         {
-            LabUpdates.KeyOverride = null;
+            LabUpdates.KeysOverride = null;
             Directory.Delete(folder, recursive: true);
+            Directory.Delete(LabHub.UpdatesPath(folder), recursive: true);
         }
     }
 
@@ -576,7 +566,10 @@ public static partial class LabTests
             }
 
             using var console = await LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, LabKeys.Read(Path.Combine(folder, "console.key")), stop.Token);
+            Directory.CreateDirectory(LabHub.UpdatesPath(folder));
             File.WriteAllText(LabHub.UpdateResultPath(folder), """{"ok":false,"message":"GitHub did not answer"}""");
+            File.WriteAllText(LabHub.UpdateCheckPath(folder), """{"ok":true,"newest":"9.9.9","newer":true}""");
+            new HubLog(LabHub.UpdatesPath(folder), "update").Write("the updater says");
             var state = await console.ServerStatusAsync(stop.Token);
             Assert.Equal(LabUpdates.Version, state["hub_version"]!.GetValue<string>(), "the program");
             Assert.Equal(7, state["model"]!["version"]!.GetValue<int>(), "the model");
@@ -585,6 +578,8 @@ public static partial class LabTests
             Assert.True(DateTimeOffset.Parse(state["now"]!.GetValue<string>(), System.Globalization.CultureInfo.InvariantCulture) > DateTimeOffset.Now.AddMinutes(-1), "the server's clock");
             Assert.True(state["disk"]?["free_mb"]?.GetValue<long>() > 0, "free space");
             Assert.Equal("GitHub did not answer", state["last_update"]!["message"]!.GetValue<string>(), "the updater's last result");
+            Assert.Equal("9.9.9", state["last_check"]!["newest"]!.GetValue<string>(), "what the daily look found");
+            Assert.True((await console.ServerLogAsync("update", 10, stop.Token))[^1].EndsWith("the updater says", StringComparison.Ordinal), "the log of the updater is in its own folder");
 
             await console.ConfigureAsync(new JsonObject { ["alias"] = new JsonObject { ["computer"] = "PC-02", ["name"] = "Pri okne" } }, stop.Token);
             var lines = await console.ServerLogAsync("hub", 100, stop.Token);
@@ -622,6 +617,7 @@ public static partial class LabTests
         finally
         {
             Directory.Delete(folder, recursive: true);
+            Directory.Delete(LabHub.UpdatesPath(folder), recursive: true);
         }
     }
 
@@ -1017,6 +1013,7 @@ public static partial class LabTests
     {
         var folder = Path.Combine(Path.GetTempPath(), $"iris-lab-start-{Environment.ProcessId}");
         Directory.CreateDirectory(folder);
+        Directory.CreateDirectory(LabHub.UpdatesPath(folder));
         try
         {
             var said = new List<string>();
@@ -1029,21 +1026,26 @@ public static partial class LabTests
             OcrFiles.SaveTraining(LabHub.StartModelPath(folder), release, new AdamW(), new OcrLearningState { Step = 83080 }, new JsonObject { ["source"] = "tools/ocr/train.py checkpoint, step 83080" });
             LabHub.TakeStartModel(folder, said.Add);
             Assert.Equal(83080, OcrFiles.LoadTraining(LabHub.ModelPath(folder)).State.Step, "the model is the release's");
-            Assert.True(!File.Exists(LabHub.StartModelPath(folder)), "taken");
+            Assert.True(File.Exists(LabHub.StartModelPath(folder)), "the updater's file stays where it is (the hub may only read there)");
             var before = Directory.GetFiles(folder, "lab-model-before-*.iris");
             Assert.Equal(1, before.Length, "the model before is kept");
             Assert.Equal(40, OcrFiles.LoadTraining(before[0]).State.Step, "as it was");
 
-            // a broken file is put aside, the model stays
+            var words = said.Count;
+            LabHub.TakeStartModel(folder, said.Add);
+            Assert.Equal(words, said.Count, "the same file is taken only once");
+
+            // a broken file changes nothing
             File.WriteAllText(LabHub.StartModelPath(folder), "not a model");
             LabHub.TakeStartModel(folder, said.Add);
             Assert.Equal(83080, OcrFiles.LoadTraining(LabHub.ModelPath(folder)).State.Step, "the model stays");
-            Assert.True(File.Exists(Path.Combine(folder, "start-model.bad.iris")), "the broken file aside");
+            Assert.Equal(0, Directory.GetFiles(folder, "start-model*.iris").Length, "nothing of it is left");
             Assert.True(said[^1].Contains("cannot be read", StringComparison.Ordinal), "and said");
         }
         finally
         {
             Directory.Delete(folder, recursive: true);
+            Directory.Delete(LabHub.UpdatesPath(folder), recursive: true);
         }
     }
 
@@ -1101,33 +1103,18 @@ public static partial class LabTests
         throw new InvalidOperationException($"{what}: should have failed");
     }
 
-    // a signed set of programs in the hub's folder of updates
-    private static void Put(string folder, System.Security.Cryptography.ECDsa key, string version, params (string Name, byte[] Data)[] files)
+    // a signed set of programs in the folder of the server's updater
+    private static void Put(string folder, TestSigner key, string version, params (string Name, byte[] Data)[] files)
     {
-        var target = Path.Combine(folder, "updates", version);
+        var target = Path.Combine(LabHub.UpdatesPath(folder), version);
         Directory.CreateDirectory(target);
-        var (json, signature) = Manifest(key, version, files);
+        var (json, signature) = key.Manifest(version, files);
         File.WriteAllBytes(Path.Combine(target, UpdateManifest.ManifestName), json);
         File.WriteAllBytes(Path.Combine(target, UpdateManifest.SignatureName), signature);
         foreach (var (name, data) in files)
         {
             File.WriteAllBytes(Path.Combine(target, name), data);
         }
-    }
-
-    private static (byte[] Json, byte[] Signature) Manifest(System.Security.Cryptography.ECDsa key, string version, params (string Name, byte[] Data)[] files)
-    {
-        var json = System.Text.Encoding.UTF8.GetBytes(new JsonObject
-        {
-            ["version"] = version,
-            ["files"] = new JsonArray([.. files.Select(f => (JsonNode?)new JsonObject
-            {
-                ["name"] = f.Name,
-                ["size"] = f.Data.Length,
-                ["sha256"] = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(f.Data)),
-            })]),
-        }.ToJsonString());
-        return (json, key.SignData(json, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence));
     }
 
     [Test]

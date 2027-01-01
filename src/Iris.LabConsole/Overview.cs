@@ -284,7 +284,7 @@ public sealed class OverviewPage : ConsolePage
 
         if (older > 0)
         {
-            // one line for all of them: the update goes between rounds by itself, or at once from Settings
+            // one line for all of them: they are updated from Settings, or one by one from Computers
             notes.Add(($"{older} {Computers(older)} so starším programom – server má {data.Available}", "Lilac", "LilacDeep", null));
         }
 
