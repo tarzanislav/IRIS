@@ -37,18 +37,23 @@ internal static class KeyFolder
         var folder = Default;
         try
         {
-            if (!Directory.Exists(folder))
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(folder)!);
-                new DirectoryInfo(folder).Create(OnlyMe());
-            }
-
+            Make(folder);
             settings.KeyFolder = folder;
             settings.Save();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             // no folder: the key can still be chosen by hand
+        }
+    }
+
+    /// <summary>Makes a key folder, when there is none, open only for the signed-in user and the system.</summary>
+    public static void Make(string folder)
+    {
+        if (!Directory.Exists(folder))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(folder)!);
+            new DirectoryInfo(folder).Create(OnlyMe());
         }
     }
 

@@ -1357,17 +1357,19 @@ public sealed class LabHub
             await channel.SendAsync(new LabMessage(MessageKind.Enroll, new JsonObject { ["step"] = "refused", ["code"] = code, ["error"] = error }), timeout.Token);
         }
 
-        bool first;
-        lock (_gate)
-        {
-            first = _enrolments.Add(name);
-        }
-
+        var asked = false;
+        var first = false;
         try
         {
             if (!await Said("ask"))
             {
                 return;
+            }
+
+            asked = true;
+            lock (_gate)
+            {
+                first = _enrolments.Add(name);
             }
 
             if (!first)
@@ -1409,7 +1411,7 @@ public sealed class LabHub
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or LabProtocolException or OperationCanceledException or InvalidOperationException or SocketException)
         {
-            if (!cancel.IsCancellationRequested)
+            if (asked && !cancel.IsCancellationRequested) // else it only asked whether its first key is valid
             {
                 Note($"enrolment of {name} from {address} did not finish ({e.Message}); its first key stays valid");
             }
