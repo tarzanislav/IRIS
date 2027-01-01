@@ -547,15 +547,13 @@ public sealed class LabAgent
     {
         try
         {
-            var manifest = LabUpdates.Open(Convert.FromBase64String(message.Header["manifest"]?.GetValue<string>() ?? ""),
-                Convert.FromBase64String(message.Header["signature"]?.GetValue<string>() ?? ""));
-            if (manifest is null || manifest.File(UpdateManifest.Agent) is not { } file || !LabUpdates.Matches(file, message.Data))
+            if (Accepted(message) is not { } manifest)
             {
-                _options.Log?.Invoke("update refused: the signature or the file is not right");
+                _options.Log?.Invoke("update refused: the signatures or the file are not right, or the version is not newer");
                 return;
             }
 
-            if (!LabUpdates.IsNewer(manifest.Version, LabUpdates.Version) || _options.Program is not { } program)
+            if (_options.Program is not { } program)
             {
                 return;
             }
@@ -569,6 +567,17 @@ public sealed class LabAgent
         {
             _options.Log?.Invoke($"update failed: {e.Message}");
         }
+    }
+
+    // what a hub offers is taken only when both signatures and the file are right and it is newer: even a hub in strange
+    // hands cannot bring back an older program that was signed once
+    internal static UpdateManifest? Accepted(LabMessage message)
+    {
+        var manifest = LabUpdates.Open(Convert.FromBase64String(message.Header["manifest"]?.GetValue<string>() ?? ""),
+            Convert.FromBase64String(message.Header["signature"]?.GetValue<string>() ?? ""));
+        return manifest?.File(UpdateManifest.Agent) is { } file && LabUpdates.Matches(file, message.Data) && LabUpdates.IsNewer(manifest.Version, LabUpdates.Version)
+            ? manifest
+            : null;
     }
 
     private async Task Command(LabChannel channel, string command, CancellationToken cancel, bool now = false, bool force = false)

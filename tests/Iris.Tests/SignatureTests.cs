@@ -242,6 +242,35 @@ internal static class SignatureTests
         Assert.Throws<FormatException>(() => UpdateManifest.Parse(Encoding.UTF8.GetBytes(text.Replace("\"files\":[", "\"files\":[" + text[(text.IndexOf("\"files\":[", StringComparison.Ordinal) + 9)..^2] + ",", StringComparison.Ordinal))), "a file twice");
     }
 
+    [Test]
+    public static void AnOlderProgramIsNotTakenEvenWhenItIsSigned()
+    {
+        using var main = new TestSigner();
+        using var spare = new TestSigner();
+        LabUpdates.KeysOverride = main.With(spare);
+        try
+        {
+            byte[] program = [1, 2, 3, 4, 5];
+            LabMessage Offer(TestSigner signer, string version, byte[]? data = null)
+            {
+                var (json, signature) = signer.Manifest(version, (UpdateManifest.Agent, program));
+                return new LabMessage(MessageKind.Update, new JsonObject { ["manifest"] = Convert.ToBase64String(json), ["signature"] = Convert.ToBase64String(signature) }, data ?? program);
+            }
+
+            Assert.True(LabAgent.Accepted(Offer(main, "99.0.0")) is not null, "a newer one is taken");
+            Assert.True(LabAgent.Accepted(Offer(spare, "99.0.0")) is not null, "also with the spare pair");
+            Assert.True(LabAgent.Accepted(Offer(main, "0.0.1")) is null, "an older one is not");
+            Assert.True(LabAgent.Accepted(Offer(main, LabUpdates.Version)) is null, "nor the same one");
+            Assert.True(LabAgent.Accepted(Offer(main, "99.0.0", [1, 2, 3, 4, 6])) is null, "nor another file");
+            using var stranger = new TestSigner();
+            Assert.True(LabAgent.Accepted(Offer(stranger, "99.0.0")) is null, "nor one signed by somebody else");
+        }
+        finally
+        {
+            LabUpdates.KeysOverride = null;
+        }
+    }
+
     private static JsonObject Read(string name) => JsonNode.Parse(File.ReadAllText(Path.Combine(Folder, name)))!.AsObject();
 
     private static byte[] Bytes(JsonObject test, string name) => Convert.FromHexString(test[name]?.GetValue<string>() ?? "");
