@@ -207,7 +207,7 @@ public sealed class ServerPage : ConsolePage
             var old = new StackPanel();
             old.Children.Add(Ui.Heading($"Server má verziu {hub}", $"stav, denník, reštart a model z vydania vie server až od verzie {FirstVersion}"));
             var buttons = new WrapPanel();
-            buttons.Children.Add(Ui.Button("Aktualizovať server teraz", () => _ = Actions?.UpdateServer(), primary: true));
+            buttons.Children.Add(Ui.Button("Aktualizovať server…", () => _ = Actions?.UpdateServer(), primary: true));
             old.Children.Add(buttons);
             old.Children.Add(Ui.Text("Po aktualizácii zo starej verzie sa server niekedy sám nereštartuje (chyba verzií 0.4.1 a 0.4.2): vtedy raz na serveri „systemctl restart iris-hub“. Od 0.4.3 to už netreba.", 12.5, brush: "TextMuted"));
             _top.Children.Add(Ui.Card(old));
@@ -397,7 +397,7 @@ public sealed class ServerPage : ConsolePage
         buttons.Children.Add(Ui.Button("Obnoviť", () => _ = LoadState()));
         if (connected)
         {
-            buttons.Children.Add(Ui.Button("Aktualizovať server teraz", () => _ = Actions?.UpdateServer(), primary: true));
+            buttons.Children.Add(Ui.Button("Aktualizovať server…", () => _ = Actions?.UpdateServer(), primary: true));
             buttons.Children.Add(Ui.Button("Model z vydania…", () => _ = ModelFromRelease()));
             if (_state?["model"]?["best"] is JsonObject)
             {
@@ -410,7 +410,7 @@ public sealed class ServerPage : ConsolePage
         panel.Children.Add(buttons);
         foreach (var note in new[]
                  {
-                     "Aktualizovať: server sa pozrie na najnovšie vydanie IRIS a nainštaluje ho, ak je novšie a jeho podpis sedí (inak to robí sám raz denne).",
+                     "Aktualizovať: server stiahne najnovšie vydanie IRIS a nainštaluje ho, ak je novšie a oba jeho podpisy sú platné. Sám od seba neinštaluje nič, raz denne sa len pozrie.",
                      "Model z vydania: učebňa bude ďalej učiť od učiaceho súboru najnovšieho podpísaného vydania; doterajší model sa odloží vedľa (tri posledné ostávajú).",
                      "Najlepší model: server po každom kole posunie priemer posledných verzií modelu a pri meraní CER číta model aj priemer; najlepší, aký kedy nameral, si odloží – uložíte ho ako súbor čítačky IRIS.",
                      "Reštart: server sa ukončí a systém ho o pol minúty spustí znova; počítače sa pripoja samy.",
@@ -427,7 +427,9 @@ public sealed class ServerPage : ConsolePage
     private StackPanel LastUpdate()
     {
         var panel = new StackPanel();
-        panel.Children.Add(Ui.Heading("Posledná aktualizácia", "čo naposledy urobil aktualizátor servera (raz denne, alebo keď ho požiada konzola)"));
+        panel.Children.Add(Ui.Heading("Nová verzia", "server sa raz denne pozrie na najnovšie vydanie IRIS a overí oba jeho podpisy; nič pritom neinštaluje"));
+        Look(panel);
+        panel.Children.Add(Ui.Heading("Posledná aktualizácia", "čo naposledy urobil aktualizátor servera, keď ho požiadala konzola"));
         if (_state?["update_waiting"]?.GetValue<bool>() == true)
         {
             panel.Children.Add(Ui.Text("Žiadosť čaká na aktualizátor – spustí sa do niekoľkých sekúnd.", 13, bold: true, brush: "Accent"));
@@ -435,7 +437,7 @@ public sealed class ServerPage : ConsolePage
 
         if (_state?["last_update"] is not JsonObject last)
         {
-            panel.Children.Add(Ui.Text("Zatiaľ nič (zapisuje sa od verzie 0.4.3).", 13, brush: "TextMuted"));
+            panel.Children.Add(Ui.Text("Zatiaľ nič.", 13, brush: "TextMuted"));
             return panel;
         }
 
@@ -453,10 +455,39 @@ public sealed class ServerPage : ConsolePage
         return panel;
     }
 
+    /// <summary>After so many days without a good look at GitHub the console warns: a new version could stay unnoticed.</summary>
+    private const int SilentDays = 4;
+
+    private void Look(StackPanel panel)
+    {
+        if (_state?["last_check"] is not JsonObject check)
+        {
+            panel.Children.Add(Warn(Ui.Fact("posledný pohľad", "ešte nebol"), true));
+            return;
+        }
+
+        static DateTime? Time(JsonNode? value) =>
+            DateTimeOffset.TryParse(Ui.String(value), CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t.LocalDateTime : null;
+        var good = Time(check["last_ok"]);
+        var silent = good is null || DateTime.Now - good > TimeSpan.FromDays(SilentDays);
+        var newest = Ui.String(check["newest"]);
+        panel.Children.Add(Ui.Fact("posledný pohľad", Time(check["time"]) is { } time ? $"{time:d. M. yyyy HH:mm}" : null));
+        if (silent)
+        {
+            panel.Children.Add(Warn(Ui.Fact("pozor", good is null ? "server sa ešte ani raz nedozvedel, aké je najnovšie vydanie" : $"naposledy sa to podarilo {good:d. M. yyyy} – nová verzia by mohla ostať nepovšimnutá"), true));
+        }
+
+        panel.Children.Add(Ui.Fact("najnovšie vydanie", newest is null ? "–" : check["newer"]?.GetValue<bool>() == true ? $"{newest} – novšie než server" : $"{newest} – server ho má"));
+        if (check["ok"]?.GetValue<bool>() != true)
+        {
+            panel.Children.Add(Warn(Ui.Fact("výsledok", Ui.String(check["message"])), true));
+        }
+    }
+
     private async Task ModelFromRelease()
     {
         if (MessageBox.Show(
-                "Server stiahne učiaci súbor čítačky z najnovšieho podpísaného vydania IRIS, overí jeho podpis a SHA-256 a učebňa bude ďalej učiť od neho.\n\n" +
+                "Server stiahne učiaci súbor čítačky z najnovšieho podpísaného vydania IRIS, overí oba jeho podpisy a SHA-256 a učebňa bude ďalej učiť od neho.\n\n" +
                 "Doterajší model učebne sa odloží vedľa (lab-model-before-…, tri posledné ostávajú), kolo, ktoré práve beží, sa preruší a server sa reštartuje.\n\nPokračovať?",
                 "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes || Actions is null)
         {

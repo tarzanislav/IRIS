@@ -3,3 +3,6 @@
 tools/lab/windows/* -text
 # golden files and models, compared to the byte
 native/testdata/** -text
+# the keys of the releases and the vectors of signatures, compared to the byte
+tools/lab/release-keys.txt -text
+tests/Iris.Tests/testdata/signature/** -text

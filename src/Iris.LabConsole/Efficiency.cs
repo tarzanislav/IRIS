@@ -57,7 +57,7 @@ public sealed class EfficiencyPage : ConsolePage
             var old = new StackPanel();
             old.Children.Add(Ui.Heading($"Server má verziu {hub}", $"denník efektivity vedie server od verzie {FirstVersion}"));
             var buttons = new WrapPanel();
-            buttons.Children.Add(Ui.Button("Aktualizovať server teraz", () => _ = Actions?.UpdateServer(), primary: true));
+            buttons.Children.Add(Ui.Button("Aktualizovať server…", () => _ = Actions?.UpdateServer(), primary: true));
             old.Children.Add(buttons);
             _root.Children.Add(Ui.Card(old));
             return;

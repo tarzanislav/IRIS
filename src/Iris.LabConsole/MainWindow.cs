@@ -516,6 +516,15 @@ public sealed class MainWindow : Window, IConsoleActions
             return;
         }
 
+        // a program that would not start again could not be replaced from here: first one or two, then the others
+        if (target == "*" && MessageBox.Show(
+                $"Všetky počítače dostanú medzi kolami verziu {_data.Available}.\n\nVyskúšali ste ju už na jednom alebo dvoch počítačoch (Počítače → Aktualizovať)? " +
+                "Staršiu verziu potom na diaľku vrátiť nejde.\n\nAktualizovať všetky?",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -532,7 +541,10 @@ public sealed class MainWindow : Window, IConsoleActions
 
     public async Task UpdateServer()
     {
-        if (_client is null)
+        if (_client is null || MessageBox.Show(
+                "Server stiahne najnovšie vydanie IRIS. Nainštaluje ho, len ak je novšie a oba jeho podpisy sú platné; kolo, ktoré práve beží, sa preruší a server sa na chvíľu reštartuje.\n\n" +
+                "Počítače a konzola sa tým ešte nemenia – potom ich aktualizujete zvlášť.\n\nPokračovať?",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -542,7 +554,7 @@ public sealed class MainWindow : Window, IConsoleActions
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var asked = await _client.UpdateServerAsync(timeout.Token);
             MessageBox.Show(asked
-                ? "Server sa teraz pozrie na novú verziu IRIS; ak ju nájde a jej podpis sedí, nainštaluje ju a na chvíľu sa reštartuje."
+                ? "Žiadosť je odoslaná. Výsledok bude o chvíľu na stránke Server v časti „Posledná aktualizácia“."
                 : "Server žiadosť neprijal (jeho priečinok nie je zapisovateľný).", Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception e) when (e is IOException or SocketException or LabProtocolException or OperationCanceledException)
@@ -551,7 +563,7 @@ public sealed class MainWindow : Window, IConsoleActions
         }
     }
 
-    // the console's own new program: from the server, checked (signature and SHA-256), put in place, started anew
+    // the console's own new program: from the server, checked (both signatures and SHA-256), put in place, started anew
     public async Task UpdateConsole()
     {
         if (_client is null || Environment.ProcessPath is not { } path)

@@ -59,12 +59,6 @@ public sealed record LabHubOptions
     /// </summary>
     public bool AutoWake { get; init; } = true;
 
-    /// <summary>
-    /// Gives the computers a newer signed program by itself (between rounds) as soon as the server has one; without
-    /// it only when the console asks.
-    /// </summary>
-    public bool AutoUpdate { get; init; } = true;
-
     /// <summary>How a computer is woken (tests replace it; by default the magic packet).</summary>
     public Func<string, CancellationToken, Task> Wake { get; init; } = (mac, cancel) => NetworkScanner.WakeAsync(mac, cancel);
 
@@ -182,29 +176,54 @@ public sealed class LabHub
     /// <summary>Whether a console asked the hub to start again (it then ends; its service starts it again).</summary>
     public bool RestartAsked { get; private set; }
 
+    /// <summary>
+    /// The folder of the server's updater, beside the hub's (/var/lib/iris-hub-updates): the signed programs, a learning
+    /// file, the updater's log and result. Only root writes there, the hub only reads – and root writes nowhere in the
+    /// hub's own folder.
+    /// </summary>
+    public static string UpdatesPath(string folder) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + "-updates";
+
     /// <summary>The file the server's updater leaves for the hub: the learning file of a release to start from.</summary>
-    public static string StartModelPath(string folder) => Path.Combine(folder, "start-model.iris");
+    public static string StartModelPath(string folder) => Path.Combine(UpdatesPath(folder), "start-model.iris");
+
+    /// <summary>What the hub keeps about the learning file it took last, so that it takes each only once.</summary>
+    private static string TakenModelPath(string folder) => Path.Combine(folder, "start-model.taken");
 
     /// <summary>What the console asks the server's updater for (systemd watches for this file and runs it as root).</summary>
     public static string UpdateRequestPath(string folder) => Path.Combine(folder, "update-request");
 
     /// <summary>What the updater did last time (written by it, shown by the console).</summary>
-    public static string UpdateResultPath(string folder) => Path.Combine(folder, "update-result.json");
+    public static string UpdateResultPath(string folder) => Path.Combine(UpdatesPath(folder), "update-result.json");
+
+    /// <summary>What the daily look at GitHub found (written without the rights of root, shown by the console).</summary>
+    public static string UpdateCheckPath(string folder) => Path.Combine(folder, "update-check.json");
 
     /// <summary>The learning file the updater left (asked by the console): checked, the model before kept beside it (the
     /// three newest), then in place. Called by the hub before it loads its model.</summary>
     public static void TakeStartModel(string folder, Action<string> say)
     {
-        var pending = StartModelPath(folder);
-        if (!File.Exists(pending))
+        var given = StartModelPath(folder);
+        var file = new FileInfo(given);
+        if (!file.Exists)
         {
             return;
         }
 
+        // the file is the updater's (root's): the hub cannot take it away, so it notes which one it has taken
+        var mark = string.Create(CultureInfo.InvariantCulture, $"{file.Length} {file.LastWriteTimeUtc.Ticks}");
+        var taken = TakenModelPath(folder);
+        if (File.Exists(taken) && File.ReadAllText(taken).Trim() == mark)
+        {
+            return;
+        }
+
+        var pending = Path.Combine(folder, "start-model.new.iris");
+        File.Copy(given, pending, overwrite: true);
+        File.WriteAllText(taken, mark + "\n");
         if (Iris.Privacy.Vault.HoldsPrivate(pending))
         {
             // the wall of the vault: the classroom never learns from anything private
-            File.Move(pending, Path.ChangeExtension(pending, ".bad.iris"), overwrite: true);
+            File.Delete(pending);
             say("the start model holds private data – the classroom never learns from it; the model stays");
             return;
         }
@@ -215,7 +234,7 @@ public sealed class LabHub
         }
         catch (Exception e) when (e is IOException or FormatException or InvalidDataException or ArgumentException)
         {
-            File.Move(pending, Path.ChangeExtension(pending, ".bad.iris"), overwrite: true);
+            File.Delete(pending);
             say($"the learning file from the release cannot be read ({e.Message}) – the model stays");
             return;
         }
@@ -321,7 +340,6 @@ public sealed class LabHub
                 ["update"] = _update is { } u ? new JsonObject
                 {
                     ["version"] = u.Manifest.Version,
-                    ["auto"] = _options.AutoUpdate,
                     ["agent"] = u.Manifest.File(UpdateManifest.Agent) is not null,
                     ["console"] = u.Manifest.File(UpdateManifest.Console) is not null,
                 } : null,
@@ -393,11 +411,12 @@ public sealed class LabHub
                 FindUpdate();
             }
 
-            // a newer program for computers that are not in a round: a few at a time, each at most every 15 minutes
+            // a newer program for the computers the console chose, when they are not in a round: a few at a time, each at
+            // most every 15 minutes; never by itself
             if (_update is { } update && update.Manifest.File(UpdateManifest.Agent) is not null)
             {
                 foreach (var a in _agents.Values.Where(a => a.Channel is not null && a.Version is { } v && LabUpdates.IsNewer(update.Manifest.Version, v) &&
-                    (Switch(a, "update") || a.UpdateWanted) && a.State is "idle" or "waiting" && now - a.UpdateSent > TimeSpan.FromMinutes(15)).Take(3))
+                    a.UpdateWanted && a.State is "idle" or "waiting" && now - a.UpdateSent > TimeSpan.FromMinutes(15)).Take(3))
                 {
                     a.UpdateSent = now;
                     a.UpdateWanted = false;
@@ -1123,12 +1142,12 @@ public sealed class LabHub
         }
     }
 
-    // the newest set of programs in the folder of updates whose signature is right (the server's updater puts them there)
+    // the newest set of programs in the folder of updates whose signatures are right (the server's updater puts them there)
     private void FindUpdate()
     {
         try
         {
-            var root = Path.Combine(_options.Folder, "updates");
+            var root = UpdatesPath(_options.Folder);
             var previous = _update;
             _update = null;
             if (!Directory.Exists(root))
@@ -1266,7 +1285,7 @@ public sealed class LabHub
                     return new JsonObject
                     {
                         ["name"] = name,
-                        ["lines"] = new JsonArray([.. HubLog.Tail(_options.Folder, name, count).Select(l => (JsonNode?)l)]),
+                        ["lines"] = new JsonArray([.. HubLog.Tail(name == "update" ? UpdatesPath(_options.Folder) : _options.Folder, name, count).Select(l => (JsonNode?)l)]),
                     };
                 case "efficiency":
                     // what every computer and group did over the last days (1–60)
@@ -1473,16 +1492,8 @@ public sealed class LabHub
         {
         }
 
-        JsonNode? lastUpdate = null;
-        try
-        {
-            var result = UpdateResultPath(folder);
-            lastUpdate = File.Exists(result) ? JsonNode.Parse(File.ReadAllText(result)) : null;
-        }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
-        {
-        }
-
+        var lastUpdate = Written(UpdateResultPath(folder));
+        var lastCheck = Written(UpdateCheckPath(folder));
         var model = ModelPath(folder);
         lock (_gate)
         {
@@ -1510,7 +1521,21 @@ public sealed class LabHub
                 ["fonts"] = _fontFiles.Value,
                 ["update_waiting"] = File.Exists(UpdateRequestPath(folder)),
                 ["last_update"] = lastUpdate,
+                ["last_check"] = lastCheck,
             };
+        }
+    }
+
+    // what the updater or the daily look wrote, or null
+    private static JsonNode? Written(string path)
+    {
+        try
+        {
+            return File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) : null;
+        }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return null;
         }
     }
 
@@ -1895,7 +1920,6 @@ public sealed class LabHub
         ["hot"] = 90.0,
         ["learn"] = true,
         ["wake"] = _options.AutoWake,
-        ["update"] = _options.AutoUpdate,
     };
 
     private static string? Model(AgentEntry agent) => agent.Inventory?["model"]?.GetValue<string>();

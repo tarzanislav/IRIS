@@ -13,7 +13,7 @@ try
         ["keys", .. var rest] => Keys(LabArguments.Parse(rest)),
         ["update", "--check", .. var rest] => await Update(LabArguments.Parse(rest), check: true),
         ["update", .. var rest] => await Update(LabArguments.Parse(rest), check: false),
-        ["signing-key", .. var rest] => SigningKey(LabArguments.Parse(rest)),
+        ["verify", .. var rest] => Verify(LabArguments.Parse(rest)),
         ["console-key", "add", var name, .. var rest] => ConsoleKeyAdd(name, LabArguments.Parse(rest)),
         ["console-key", "remove", var name, .. var rest] => ConsoleKeyRemove(name, LabArguments.Parse(rest)),
         ["console-key", "list", .. var rest] => ConsoleKeyList(LabArguments.Parse(rest)),
@@ -100,7 +100,6 @@ static async Task<int> Run(LabArguments a)
         Schedule = schedule,
         Sentences = a.Value("--sentences"),
         AutoWake = (a.Value("--wake") ?? "yes") != "no",
-        AutoUpdate = (a.Value("--auto-update") ?? "yes") != "no",
         Fonts = a.Value("--fonts")?.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries) ?? ["/usr/share/fonts", "/usr/local/share/fonts"],
         Log = log.Write,
         ModelSource = source,
@@ -135,15 +134,74 @@ static string Source(string path)
 }
 
 
-// the updater (run by systemd as root once a day, or when the console asks): the newest release on GitHub, when it
-// brings newer signed classroom programs – the server's own program goes in place and the service starts again, the
-// programs of the computers and the console wait in the folder of the hub for them. When the console asked for it,
-// also the learning file of that release (checked against the signed manifest) is left for the hub to start from.
-// Everything it says goes also into logs/update.log, and its result into update-result.json (the console shows both).
+// The updater. "update --check" (systemd, once a day, as the hub's user) only looks: what the newest release on GitHub
+// is and whether its signatures are right, into update-check.json for the console. "update" (systemd, as root, when the
+// console asks for it) installs: the server's own program goes in place and the service starts again, the programs of
+// the computers and the console wait for them in the updater's own folder (LabHub.UpdatesPath), and when the console
+// asked for it also the learning file of the release. Root writes only there and into the folder of the program.
 static async Task<int> Update(LabArguments a, bool check)
 {
     var folder = a.Value("--folder") ?? "/var/lib/iris-hub";
-    var log = new HubLog(folder, "update");
+    return check ? await Check(a, folder) : await Install(a, folder);
+}
+
+static async Task<int> Check(LabArguments a, string folder)
+{
+    var path = LabHub.UpdateCheckPath(folder);
+    var now = DateTimeOffset.Now.ToString("o", CultureInfo.InvariantCulture);
+    var result = new System.Text.Json.Nodes.JsonObject { ["time"] = now, ["ok"] = false };
+    string message;
+    var code = 0;
+    try
+    {
+        using var http = LabUpdates.Http();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var latest = LabUpdates.CanVerify ? await LabUpdates.LatestAsync(http, timeout.Token) : null;
+        var newer = latest?.Manifest is { } m && LabUpdates.IsNewer(m.Version, LabUpdates.Version);
+        result["ok"] = LabUpdates.CanVerify && latest is null or { Manifest: not null };
+        result["last_ok"] = now;
+        result["newest"] = latest?.Manifest?.Version;
+        result["created"] = latest?.Manifest?.Created.ToString("o", CultureInfo.InvariantCulture);
+        result["newer"] = newer;
+        message = !LabUpdates.CanVerify ? "this build has no keys of the IRIS releases: it never updates itself"
+            : latest is null ? "the newest release has no programs of the network"
+            : latest.Manifest is null ? "the newest release does not have the right signatures – it is not used"
+            : newer ? $"version {latest.Manifest.Version} is ready (the console installs it)" : "up to date";
+    }
+    catch (Exception e) when (e is HttpRequestException or IOException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException)
+    {
+        message = $"GitHub could not be asked: {e.Message}";
+        code = 1;
+    }
+
+    result["message"] = message;
+    Console.WriteLine($"{LabUpdates.Version}: {message}");
+    HubFiles.AsHub(a, () =>
+    {
+        if (result["ok"]!.GetValue<bool>() != true)
+        {
+            // the console warns when the last good look is long ago
+            try
+            {
+                result["last_ok"] = File.Exists(path) ? System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path))?["last_ok"]?.GetValue<string>() : null;
+            }
+            catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException)
+            {
+                result["last_ok"] = null;
+            }
+        }
+
+        File.WriteAllText(path + ".new", result.ToJsonString());
+        File.Move(path + ".new", path, overwrite: true);
+    });
+    return code;
+}
+
+static async Task<int> Install(LabArguments a, string folder)
+{
+    var updates = LabHub.UpdatesPath(folder);
+    Directory.CreateDirectory(updates);
+    var log = new HubLog(updates, "update");
     var console = Console.Out;
     var errors = Console.Error;
     Console.SetOut(log.Tee(console));
@@ -155,8 +213,8 @@ static async Task<int> Update(LabArguments a, bool check)
     };
     try
     {
-        var code = await UpdateCore(a, folder, check, result);
-        result["ok"] = true;
+        var code = await UpdateCore(a, folder, updates, result);
+        result["ok"] = code == 0;
         return code;
     }
     catch (Exception e)
@@ -170,17 +228,12 @@ static async Task<int> Update(LabArguments a, bool check)
         Console.Out.Flush();
         Console.Error.Flush();
         result["message"] = log.Last;
-        if (!check)
+        try
         {
-            try
-            {
-                File.WriteAllText(LabHub.UpdateResultPath(folder), result.ToJsonString());
-                HubFiles.GiveToHub(log.Folder, "iris-hub");
-                HubFiles.GiveToHub(log.FilePath, "iris-hub");
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-            }
+            File.WriteAllText(LabHub.UpdateResultPath(folder), result.ToJsonString());
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
         }
 
         Console.SetOut(console);
@@ -188,43 +241,55 @@ static async Task<int> Update(LabArguments a, bool check)
     }
 }
 
-static async Task<int> UpdateCore(LabArguments a, string folder, bool check, System.Text.Json.Nodes.JsonObject result)
+static async Task<int> UpdateCore(LabArguments a, string folder, string updates, System.Text.Json.Nodes.JsonObject result)
 {
     var install = a.Value("--install") ?? Path.GetDirectoryName(Environment.ProcessPath) ?? "/opt/iris-hub";
     var service = a.Value("--service") ?? "iris-hub";
     var request = LabHub.UpdateRequestPath(folder);
     var wantModel = false;
-    if (File.Exists(request))
+
+    // the request lies in the hub's folder: read and taken away with the rights of the hub, not of root
+    HubFiles.AsHub(a, () =>
     {
+        if (!File.Exists(request))
+        {
+            return;
+        }
+
         try
         {
-            wantModel = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(request))?["model"]?.GetValue<bool>() == true;
+            wantModel = new FileInfo(request).Length < 4096 && System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(request))?["model"]?.GetValue<bool>() == true;
         }
         catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException)
         {
-            // an older hub wrote only the time
+            // a request with something else in it asks for the programs only
         }
 
         File.Delete(request);
-    }
+    });
 
     result["model_asked"] = wantModel;
     if (!LabUpdates.CanVerify)
     {
-        Console.WriteLine("this build has no key of the IRIS releases: it never updates itself");
+        Console.WriteLine("this build has no keys of the IRIS releases: it never updates itself");
         return 0;
     }
 
     using var http = LabUpdates.Http();
     using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(30));
-    var latest = await LabUpdates.LatestAsync(http, timeout.Token);
-    if (latest is not { } found)
+    if (await LabUpdates.LatestAsync(http, timeout.Token) is not { } found)
     {
-        Console.WriteLine($"{LabUpdates.Version}: the newest release has no signed classroom programs");
+        Console.WriteLine($"{LabUpdates.Version}: the newest release has no programs of the network");
         return 0;
     }
 
-    var version = found.Manifest.Version;
+    if (found.Manifest is not { } manifest)
+    {
+        Console.WriteLine("the newest release does not have the right signatures – nothing is installed");
+        return 1;
+    }
+
+    var version = manifest.Version;
     result["newest"] = version;
     var newer = LabUpdates.IsNewer(version, LabUpdates.Version);
     if (!newer && !wantModel)
@@ -233,31 +298,20 @@ static async Task<int> UpdateCore(LabArguments a, string folder, bool check, Sys
         return 0;
     }
 
-    if (check)
-    {
-        Console.WriteLine(newer ? $"{LabUpdates.Version}: version {version} is ready (iris-hub update installs it)" : $"{LabUpdates.Version}: up to date");
-        return 0;
-    }
-
     // every file checked against the signed manifest before anything is put in place
     byte[]? program = null;
     if (newer)
     {
-        var target = Path.Combine(folder, "updates", version);
+        var target = Path.Combine(updates, version);
         Directory.CreateDirectory(target);
         foreach (var name in new[] { UpdateManifest.Hub, UpdateManifest.Agent, UpdateManifest.Console })
         {
-            if (found.Manifest.File(name) is not { } file || !found.Files.TryGetValue(name, out var uri))
+            if (manifest.File(name) is not { } file || !found.Files.TryGetValue(name, out var uri))
             {
                 continue;
             }
 
-            var data = await http.GetByteArrayAsync(uri, timeout.Token);
-            if (!LabUpdates.Matches(file, data))
-            {
-                throw new IOException($"{name} of {version} does not match its signed manifest – nothing installed");
-            }
-
+            var data = await LabUpdates.DownloadAsync(http, file, uri, timeout.Token);
             if (name == UpdateManifest.Hub)
             {
                 program = data;
@@ -270,7 +324,7 @@ static async Task<int> UpdateCore(LabArguments a, string folder, bool check, Sys
 
         await File.WriteAllBytesAsync(Path.Combine(target, UpdateManifest.ManifestName), found.Json, timeout.Token);
         await File.WriteAllBytesAsync(Path.Combine(target, UpdateManifest.SignatureName), found.Signature, timeout.Token);
-        foreach (var old in Directory.EnumerateDirectories(Path.Combine(folder, "updates"))
+        foreach (var old in Directory.EnumerateDirectories(updates)
             .Where(d => LabUpdates.ParseVersion(Path.GetFileName(d)) is not null)
             .OrderByDescending(d => LabUpdates.ParseVersion(Path.GetFileName(d))).Skip(2))
         {
@@ -283,17 +337,13 @@ static async Task<int> UpdateCore(LabArguments a, string folder, bool check, Sys
     byte[]? model = null;
     if (wantModel)
     {
-        if (found.Manifest.File(UpdateManifest.Training) is not { } file || !found.Files.TryGetValue(UpdateManifest.Training, out var uri))
+        if (manifest.File(UpdateManifest.Training) is not { } file || !found.Files.TryGetValue(UpdateManifest.Training, out var uri))
         {
             Console.WriteLine($"the release {version} has no signed learning file ({UpdateManifest.Training}) – the model of the classroom stays");
         }
         else
         {
-            model = await http.GetByteArrayAsync(uri, timeout.Token);
-            if (!LabUpdates.Matches(file, model))
-            {
-                throw new IOException($"{UpdateManifest.Training} of {version} does not match its signed manifest – the model stays");
-            }
+            model = await LabUpdates.DownloadAsync(http, file, uri, timeout.Token);
         }
     }
 
@@ -322,7 +372,6 @@ static async Task<int> UpdateCore(LabArguments a, string folder, bool check, Sys
         {
             var pending = LabHub.StartModelPath(folder);
             await File.WriteAllBytesAsync(pending + ".new", model, timeout.Token);
-            HubFiles.GiveToHub(pending + ".new", "iris-hub");
             File.Move(pending + ".new", pending, overwrite: true);
             result["model"] = version;
             Console.WriteLine($"the learning file of {version} is ready: the hub starts from it (the model before is kept beside it)");
@@ -356,37 +405,45 @@ static async Task<int> UpdateCore(LabArguments a, string folder, bool check, Sys
     return 0;
 }
 
-// a new key for signing the releases: the private part to a file (it goes into the secret IRIS_UPDATE_KEY of the
-// repository and nowhere else), the public part printed (it goes into tools/lab/update-key.pub)
-static int SigningKey(LabArguments a)
+// the files of a release in a folder against its signed manifest (e.g. after they were carried here on a disk); --keys:
+// other public keys than the built-in ones, to try signatures made with test keys
+static int Verify(LabArguments a)
 {
-    var path = a.Value("--out") ?? "iris-update-key.pem";
-    if (File.Exists(path))
+    var folder = a.Required("--folder");
+    var keys = a.Value("--keys") is { } path ? ReleaseKeys.Parse(File.ReadAllText(path)) : LabUpdates.BuiltInKeys;
+    if (keys is null)
     {
-        throw new IOException($"{path} exists – a key is never overwritten");
+        Console.Error.WriteLine("iris-hub verify: there are no keys of the releases in order");
+        return 1;
     }
 
-    using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-    File.WriteAllText(path, key.ExportPkcs8PrivateKeyPem() + "\n");
-    if (!OperatingSystem.IsWindows())
+    var (json, signature) = (Path.Combine(folder, UpdateManifest.ManifestName), Path.Combine(folder, UpdateManifest.SignatureName));
+    if (LabUpdates.Open(File.ReadAllBytes(json), File.ReadAllBytes(signature), keys) is not { } manifest)
     {
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        Console.Error.WriteLine("iris-hub verify: WRONG – the manifest does not have the right signatures");
+        return 1;
     }
 
-    Console.WriteLine($"the private key is in {path}: put its whole text into the secret IRIS_UPDATE_KEY of the repository");
-    Console.WriteLine("(GitHub → Settings → Secrets and variables → Actions → New repository secret), then delete the file.");
-    Console.WriteLine("The public key, for tools/lab/update-key.pub:");
-    Console.WriteLine(key.ExportSubjectPublicKeyInfoPem());
-    return 0;
+    Console.WriteLine($"IRIS {manifest.Version}, built from {manifest.Commit}, {manifest.Created:yyyy-MM-dd HH:mm} UTC: both signatures are right");
+    var (right, missing, wrong) = (0, 0, 0);
+    foreach (var file in manifest.Files)
+    {
+        var at = Path.Combine(folder, file.Name);
+        var state = !File.Exists(at) ? "missing" : new FileInfo(at).Length == file.Size && LabUpdates.Matches(file, File.ReadAllBytes(at)) ? "right" : "WRONG";
+        _ = state switch { "right" => right++, "missing" => missing++, _ => wrong++ };
+        Console.WriteLine($"  {state,-8} {file.Name}");
+    }
+
+    Console.WriteLine($"{right} right, {missing} not here, {wrong} wrong");
+    return wrong == 0 && right > 0 ? 0 : 1;
 }
 
 // a key of its own for one console (one administrator's computer): taken away alone, without the others' keys
 static int ConsoleKeyAdd(string name, LabArguments a)
 {
     var folder = a.Value("--folder") ?? "/var/lib/iris-hub";
-    var path = LabKeys.CreateConsole(folder, name);
-    HubFiles.GiveToHub(LabKeys.ConsoleFolder(folder), a.Value("--user") ?? "iris-hub");
-    HubFiles.GiveToHub(path, a.Value("--user") ?? "iris-hub");
+    var path = "";
+    HubFiles.AsHub(a, () => path = LabKeys.CreateConsole(folder, name));
     Console.WriteLine($"the key of the console \"{name}\" is in {path}");
     if (a.Value("--out") is { } copy)
     {
@@ -415,7 +472,7 @@ static int ConsoleKeyRemove(string name, LabArguments a)
         throw new IOException($"there is no console key \"{name}\"");
     }
 
-    File.Delete(path);
+    HubFiles.AsHub(a, () => File.Delete(path));
     Console.WriteLine($"the key of the console \"{name}\" is gone: that console is let go at its next request and cannot connect again");
     return 0;
 }
@@ -464,13 +521,14 @@ static int Usage()
             --wake yes|no (yes)                 wakes the computers that are off when learning begins, and shuts them
                                                 down again when it ends (Wake-on-LAN must be on in their BIOS/UEFI)
             --fonts <dir:dir>                   fonts of the server for measuring the model (/usr/share/fonts)
-            --auto-update yes|no (yes)          gives the computers a newer signed program by itself (between rounds)
         iris-hub keys --folder <dir>            creates the keys (agent.key, console.key) and shows where they are
         iris-hub update [--check] [--folder <dir>] [--install <dir>] [--service <name>]
-                                                the newest signed classroom programs from the IRIS releases on GitHub
-                                                (as root, by the systemd timer once a day): the server's program is
-                                                put in place and the service restarted; --check only tells
-        iris-hub signing-key [--out <file>]     a new key for signing the releases (for the owner of the repository)
+                                                installs the programs of the newest IRIS release on GitHub, when both
+                                                its signatures are right (as root, by systemd when the console asks):
+                                                the server's program is put in place and the service restarted, the
+                                                others wait for the console; --check only looks (once a day, not as root)
+        iris-hub verify --folder <dir> [--keys <file>]
+                                                the files of a release in a folder against its signed manifest
         iris-hub console-key add <name> [--out <file or dir>] [--folder <dir>]
                                                 a key of its own for one console; taken away alone with
         iris-hub console-key remove <name>      (the console is let go at once)
@@ -481,37 +539,58 @@ static int Usage()
 }
 
 /// <summary>
-/// The files of the hub belong to its user: a console key made by root is given to iris-hub, so the service (which
-/// does not run as root) can read it.
+/// The folder of the hub belongs to its user, who is not root. What a command run by root does there is done with the
+/// rights of that user: the files are the hub's from the beginning, and nothing prepared in the folder (a link) can lead
+/// root anywhere else.
 /// </summary>
 internal static partial class HubFiles
 {
-    public static void GiveToHub(string path, string user)
+    /// <summary>Does the work as the user of the hub (--user, iris-hub) when this runs as root, otherwise as it is.</summary>
+    public static void AsHub(LabArguments a, Action work)
     {
-        if (!OperatingSystem.IsLinux() || Environment.UserName != "root")
+        var user = a.Value("--user") ?? "iris-hub";
+        if (!OperatingSystem.IsLinux() || EffectiveUser() != 0)
         {
+            work();
             return;
         }
 
         var entry = GetPasswordEntry(user);
         if (entry == IntPtr.Zero)
         {
-            Console.WriteLine($"  (there is no user {user}: {path} stays root's)");
-            return;
+            throw new IOException($"there is no user {user} – is the hub installed here?");
         }
 
-        // struct passwd: two pointers (name, password), then uid and gid
+        // struct passwd: two pointers (name, password), then uid and gid; the C library changes all threads at once
         var uid = (uint)System.Runtime.InteropServices.Marshal.ReadInt32(entry, 2 * IntPtr.Size);
         var gid = (uint)System.Runtime.InteropServices.Marshal.ReadInt32(entry, (2 * IntPtr.Size) + 4);
-        if (ChangeOwner(path, uid, gid) != 0)
+        if (SetEffectiveGroup(gid) != 0 || SetEffectiveUser(uid) != 0)
         {
-            throw new IOException($"{path} could not be given to {user}");
+            throw new IOException($"the rights of {user} could not be taken");
+        }
+
+        try
+        {
+            work();
+        }
+        finally
+        {
+            if (SetEffectiveUser(0) != 0 || SetEffectiveGroup(0) != 0)
+            {
+                Environment.FailFast("the rights of root did not come back");
+            }
         }
     }
 
     [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "getpwnam", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf8)]
     private static partial IntPtr GetPasswordEntry(string name);
 
-    [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "chown", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf8)]
-    private static partial int ChangeOwner(string path, uint owner, uint group);
+    [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "geteuid")]
+    private static partial uint EffectiveUser();
+
+    [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "seteuid")]
+    private static partial int SetEffectiveUser(uint user);
+
+    [System.Runtime.InteropServices.LibraryImport("libc", EntryPoint = "setegid")]
+    private static partial int SetEffectiveGroup(uint group);
 }

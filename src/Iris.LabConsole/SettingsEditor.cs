@@ -35,7 +35,6 @@ public sealed class SettingsEditor : StackPanel
         ("eco", "Úsporný režim Windows", "úsporné jadrá a frekvencia – menej tepla a hluku"),
         ("learn", "Učí sa", "vypnuté: počítač sa do kôl nezapája"),
         ("wake", "Budiť na začiatku učenia", "Wake-on-LAN o začiatku času učenia, potom ho vypne"),
-        ("update", "Aktualizovať samo", "nový podpísaný program dostane medzi kolami"),
     ];
 
     /// <summary>The basic values of the moving load: from half the time on half the cores up to all the time on all the cores.</summary>
