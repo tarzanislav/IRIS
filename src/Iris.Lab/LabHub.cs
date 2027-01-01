@@ -380,9 +380,9 @@ public sealed class LabHub
             {
                 await Step(cancel);
             }
-            catch (Exception e) when (e is IOException or LabProtocolException or ObjectDisposedException)
+            catch (Exception e) when (e is not OperationCanceledException || !cancel.IsCancellationRequested)
             {
-                // one computer failing does not stop the hub
+                // whatever it was, the rounds go on with the next step
                 Note($"a step of the rounds failed: {e.Message}");
             }
 
@@ -663,9 +663,16 @@ public sealed class LabHub
     // the mean of the changes into the model, saved; the next round starts with the next tick
     private void Close(Round round, DateTime now)
     {
-        var applied = round.Average.ApplyTo(_weights);
+        var settled = round.Average.Parts > 0 ? _limits.Settle(round.Number, _weights, round.Average) : null;
+        var applied = settled is not null;
+        if (round.Average.Parts > 0 && !applied)
+        {
+            Note($"round {round.Number}: what the computers learned does not fit together – the model stays as it was");
+        }
+
         if (applied)
         {
+            _weights = settled!;
             _state = _state with { Step = _state.Step + 1, Minutes = _state.Minutes + _options.RoundMinutes };
             Save();
             var version = _state.Step;
@@ -721,8 +728,36 @@ public sealed class LabHub
         _round = null;
     }
 
+    // the model as it was when the day began, for seven days: no round changes these
+    private void KeepOfTheDay(DateTime now)
+    {
+        var model = ModelPath(_options.Folder);
+        var folder = Path.Combine(_options.Folder, "models-of-days");
+        var copy = Path.Combine(folder, $"lab-model-{now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.iris");
+        if (!File.Exists(model) || File.Exists(copy))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.Copy(model, copy + ".new", overwrite: true);
+            File.Move(copy + ".new", copy);
+            foreach (var old in Directory.EnumerateFiles(folder, "lab-model-*.iris").OrderDescending(StringComparer.Ordinal).Skip(7).ToList())
+            {
+                File.Delete(old);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Note($"the model of the day was not kept: {e.Message}");
+        }
+    }
+
     private void Save()
     {
+        KeepOfTheDay(_options.Now());
         var provenance = new JsonObject { ["source"] = "IRIS lab: learned on the computers of a classroom", ["version"] = _state.Step };
         OcrFiles.SaveTraining(ModelPath(_options.Folder), _weights, new AdamW(), _state, provenance);
         OcrFiles.SaveReader(Path.Combine(_options.Folder, "iris-ocr.iris"), _weights, provenance);
@@ -918,11 +953,12 @@ public sealed class LabHub
                     switch (message.Kind)
                     {
                         case MessageKind.Status:
+                            var status = Told.Status(message.Header);
                             lock (_gate)
                             {
-                                agent.Status = message.Header;
-                                agent.Version = message.Header["version"]?.GetValue<string>();
-                                if (message.Header["state"]?.GetValue<string>() == "uninstalling" && !agent.Uninstalled)
+                                agent.Status = status;
+                                agent.Version = Told.Text(status["version"]);
+                                if (Told.Text(status["state"]) == "uninstalling" && !agent.Uninstalled)
                                 {
                                     if (agent.Leaving)
                                     {
@@ -939,14 +975,14 @@ public sealed class LabHub
                                 {
                                     agent.State = "idle"; // it did not take the program (it says why in its log)
                                 }
-                                if (message.Header["mac"]?.GetValue<string>() is { } mac && mac != agent.Mac)
+                                if (Told.Text(status["mac"]) is { } mac && mac != agent.Mac && NetworkScanner.ParseMac(mac) is not null)
                                 {
                                     agent.Mac = mac;
                                     SaveKnown();
                                 }
                             }
 
-                            _history.Record(agent.Name, message.Header, _options.Now());
+                            _history.Record(agent.Name, status, _options.Now());
                             if (leaving)
                             {
                                 return; // the last it had to say
@@ -958,12 +994,12 @@ public sealed class LabHub
                             Receive(agent, message);
                             break;
                         case MessageKind.Diagnosis:
-                            KeepDiagnosis(agent.Name, message.Header);
+                            KeepDiagnosis(agent.Name, Told.Diagnosis(message.Header));
                             break;
                         case MessageKind.Inventory:
                             lock (_gate)
                             {
-                                agent.Inventory = message.Header;
+                                agent.Inventory = Told.Inventory(message.Header);
                                 SaveKnown();
                             }
 
@@ -1016,7 +1052,7 @@ public sealed class LabHub
             }
 
             var said = message.Header["lines"]?.GetValue<long>() ?? 0;
-            var lines = _limits.Lines(agent.Name, said, (_options.RoundMinutes + _options.GraceMinutes) * 60);
+            var lines = _limits.Lines(agent.Name, said, (_options.RoundMinutes + _options.GraceMinutes) * 60, number);
             if (lines != said)
             {
                 Note($"{agent.Name}: {said} lines in round {number}, counted as {lines}");
@@ -1027,7 +1063,7 @@ public sealed class LabHub
             var change = _change ??= TensorPack.Tensors(_weights).Select(t => new float[t.Values.Length]).ToList();
             TensorPack.Unpack(message.Header["layout"]!.AsArray(), message.Data,
                 TensorPack.Tensors(_weights).Select((t, i) => (t.Name, change[i])));
-            var broken = !RoundLimits.Fits(change, _weights);
+            var broken = !_limits.Take(agent.Name, number, change, _weights);
             Account(agent, round, message.Header, used: !broken);
             if (broken)
             {
@@ -1053,8 +1089,8 @@ public sealed class LabHub
     // add their load and strain) with its group and hardware
     private void Account(AgentEntry agent, Round round, JsonObject header, bool used)
     {
-        var receipt = header["receipt"] as JsonObject;
-        double? Of(string key) => receipt?[key] is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
+        var receipt = Told.Receipt(header["receipt"]);
+        double? Of(string key) => receipt[key] is JsonValue v && v.TryGetValue<double>(out var d) ? d : null;
         var model = Model(agent);
         _efficiency.Add(new JsonObject
         {
@@ -1063,27 +1099,27 @@ public sealed class LabHub
             ["name"] = _config.Aliases.GetValueOrDefault(agent.Name),
             ["group"] = _config.GroupOf(agent.Name, model),
             ["model"] = model,
-            ["cpu"] = agent.Inventory?["cpu"]?["name"]?.GetValue<string>(),
+            ["cpu"] = Told.Text(agent.Inventory?["cpu"]?["name"]),
             ["logical"] = Of("logical") is { } logical ? (int)logical : null,
             ["lines"] = header["lines"]?.GetValue<long>() ?? 0,
             ["seconds"] = header["seconds"]?.GetValue<double>(),
             ["asked"] = Of("asked"),
-            ["stopped"] = receipt?["stopped"]?.GetValue<bool>(),
+            ["stopped"] = Told.Flag(receipt["stopped"]),
             ["used"] = used,
             ["threads"] = Of("threads"),
             ["duty"] = Of("duty"),
-            ["eco"] = receipt?["eco"]?.GetValue<bool>(),
-            ["moving"] = receipt?["moving"]?.GetValue<bool>(),
+            ["eco"] = Told.Flag(receipt["eco"]),
+            ["moving"] = Told.Flag(receipt["moving"]),
             ["moving_level"] = Of("moving_level"),
             ["moving_ups"] = Of("moving_ups"),
             ["moving_backs"] = Of("moving_backs"),
-            ["moving_held"] = receipt?["moving_held"]?.GetValue<string>(),
+            ["moving_held"] = Told.Text(receipt["moving_held"]),
             ["per_thread"] = Of("per_thread"),
             ["cpu_own"] = Of("cpu_own"),
             ["cpu_total"] = Of("cpu_total"),
             ["cpu_others"] = Of("cpu_others"),
             ["strain"] = Of("strain"),
-            ["reasons"] = receipt?["reasons"]?.GetValue<string>(),
+            ["reasons"] = Told.Text(receipt["reasons"]),
             ["loss"] = header["loss"]?.GetValue<double>() is { } loss && double.IsFinite(loss) ? Math.Round(loss, 4) : null,
         });
     }
@@ -1232,8 +1268,13 @@ public sealed class LabHub
                 }
             }
         }
-        catch (Exception e) when (e is IOException or LabProtocolException or OperationCanceledException or JsonException or SocketException)
+        catch (Exception e) when (e is IOException or LabProtocolException or OperationCanceledException or JsonException or SocketException or ObjectDisposedException)
         {
+        }
+        catch (Exception e)
+        {
+            // only this connection ends; the console connects again
+            Note($"console {ConsoleName(channel)}: its connection was ended – {e.Message}");
         }
     }
 
@@ -2001,21 +2042,25 @@ public sealed class LabHub
             return;
         }
 
-        foreach (var item in json["computers"]?.AsArray().OfType<JsonObject>() ?? [])
+        foreach (var item in (json["computers"] as JsonArray)?.OfType<JsonObject>() ?? [])
         {
-            var name = item["name"]!.GetValue<string>();
+            if (Told.Text(item["name"]) is not { } name)
+            {
+                continue;
+            }
+
             _agents[name] = new AgentEntry(name)
             {
-                Mac = item["mac"]?.GetValue<string>(),
-                Address = item["address"]?.GetValue<string>() ?? "",
+                Mac = Told.Text(item["mac"]),
+                Address = Told.Text(item["address"]) ?? "",
                 State = "gone",
-                Inventory = item["inventory"] as JsonObject is { } inventory ? (JsonObject)inventory.DeepClone() : null,
-                Leaving = item["leaving"]?.GetValue<bool>() ?? false,
-                Uninstalled = item["uninstalled"]?.GetValue<bool>() ?? false,
+                Inventory = item["inventory"] is JsonObject inventory ? Told.Inventory(inventory) : null,
+                Leaving = Told.Flag(item["leaving"]) ?? false,
+                Uninstalled = Told.Flag(item["uninstalled"]) ?? false,
             };
         }
 
-        foreach (var name in json["woken"]?.AsArray().Select(n => n!.GetValue<string>()) ?? [])
+        foreach (var name in (json["woken"] as JsonArray)?.Select(Told.Text).OfType<string>() ?? [])
         {
             _woken.Add(name);
         }
@@ -2282,7 +2327,7 @@ public sealed class LabHub
         ["wake"] = _options.AutoWake,
     };
 
-    private static string? Model(AgentEntry agent) => agent.Inventory?["model"]?.GetValue<string>();
+    private static string? Model(AgentEntry agent) => Told.Text(agent.Inventory?["model"]);
 
     private JsonObject SettingsOf(AgentEntry agent) => _config.Effective(Defaults(), agent.Name, Model(agent));
 

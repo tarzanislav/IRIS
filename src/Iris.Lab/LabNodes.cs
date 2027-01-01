@@ -568,58 +568,139 @@ internal sealed class LabOutbox
 
 /// <summary>
 /// What a round takes from one computer: the lines it says it learned count at most as many as a computer can learn in
-/// that time, and at most four times the middle one of the others; a change larger than the model itself is left out.
-/// One computer cannot pull the model its way, whatever it sends.
+/// that time, and at most four times the middle one of the others; a change larger than three times the middle one of
+/// the others is made that small, in the weights and in the statistics each for itself, and one larger than the model
+/// itself is left out. One computer cannot pull the model its way, whatever it sends. And what the model may become in
+/// one round: see <see cref="Settle"/>.
 /// </summary>
 internal sealed class RoundLimits
 {
     private const double LinesPerSecond = 1000;
     private const double TimesOthers = 4;
+    private const double TimesOthersMoved = 3;
     private const double LargestChange = 3;
     private const float LargestStatistic = 1e4f;
-    private readonly ConcurrentDictionary<string, long> _last = new(StringComparer.OrdinalIgnoreCase);
+    private const float SmallestVariance = 1e-6f;
+    private const float VarianceStep = 10; // in one round a variance goes to a tenth at the least, or to ten times
+    private const int Enough = 3; // so many others tell what is usual
+    private const int Remembered = 3; // rounds
+    private readonly Dictionary<string, (int Round, long Lines)> _lines = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (int Round, double Weights, double Statistics)> _moved = new(StringComparer.OrdinalIgnoreCase);
 
-    public long Lines(string name, long said, double seconds)
+    public long Lines(string name, long said, double seconds, int round = 0)
     {
         var lines = Math.Clamp(said, 0, (long)Math.Max(1, seconds * LinesPerSecond));
-        var others = _last.Where(l => !string.Equals(l.Key, name, StringComparison.OrdinalIgnoreCase) && l.Value > 0).Select(l => l.Value).Order().ToList();
-        if (others.Count >= 3)
+        if (Middle(_lines.Where(l => Other(l.Key, name) && round - l.Value.Round < Remembered).Select(l => (double)l.Value.Lines)) is { } usual)
         {
-            lines = Math.Min(lines, (long)(TimesOthers * others[others.Count / 2]));
+            lines = Math.Min(lines, (long)(TimesOthers * usual));
         }
 
-        _last[name] = lines;
+        _lines[name] = (round, lines);
         return lines;
     }
 
-    public static bool Fits(IReadOnlyList<float[]> change, Iris.Vision.Training.OcrWeights weights)
+    /// <summary>
+    /// Whether the change of a computer makes sense; one that is much larger than those of the others is made smaller here,
+    /// in place. The usual size comes from the others in this round and the two before.
+    /// </summary>
+    public bool Take(string name, int round, IReadOnlyList<float[]> change, Iris.Vision.Training.OcrWeights weights)
     {
-        var learnable = weights.Learnable().ToList();
-        double moved = 0, size = 0;
+        if (Sizes(change, weights) is not var (moved, statistics) || moved > LargestChange * Size(weights.Learnable().Select(t => t.Values)))
+        {
+            return false;
+        }
+
+        var others = _moved.Where(m => Other(m.Key, name) && round - m.Value.Round < Remembered).Select(m => m.Value).ToList();
+        _moved[name] = (round, moved, statistics);
+        var learnable = weights.Learnable().Count();
+        Shrink(change.Take(learnable), moved, Middle(others.Select(o => o.Weights)));
+        Shrink(change.Skip(learnable), statistics, Middle(others.Select(o => o.Statistics)));
+        return true;
+    }
+
+    /// <summary>
+    /// The model after a round, or null when it must stay as it was: a number that is none, or weights that moved further
+    /// than three times what the middle computer of the round changed. The variances stay above zero and change only so
+    /// much in one round.
+    /// </summary>
+    public Iris.Vision.Training.OcrWeights? Settle(int round, Iris.Vision.Training.OcrWeights before, RoundAverage average)
+    {
+        var after = before.Copy();
+        if (!average.ApplyTo(after))
+        {
+            return null;
+        }
+
+        foreach (var (now, was) in after.Statistics().Zip(before.Statistics()))
+        {
+            if (!now.Name.EndsWith(".var", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            for (var i = 0; i < now.Values.Length; i++)
+            {
+                var old = Math.Max(was.Values[i], SmallestVariance);
+                now.Values[i] = float.IsNaN(now.Values[i]) ? old : Math.Clamp(now.Values[i], Math.Max(old / VarianceStep, SmallestVariance), old * VarianceStep);
+            }
+        }
+
+        var change = TensorPack.Difference(after, before).Select(d => d.Values).ToList();
+        if (Sizes(change, before) is not var (moved, statistics))
+        {
+            return null;
+        }
+
+        var here = _moved.Values.Where(m => m.Round == round).ToList();
+        return moved > TimesOthersMoved * (Middle(here.Select(m => m.Weights)) ?? double.MaxValue)
+            || statistics > TimesOthersMoved * (Middle(here.Select(m => m.Statistics)) ?? double.MaxValue)
+                ? null
+                : after;
+    }
+
+    private static bool Other(string a, string b) => !string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+
+    // the middle one of those that did something, when there are enough of them
+    private static double? Middle(IEnumerable<double> values)
+    {
+        var some = values.Where(v => v > 0).Order().ToList();
+        return some.Count >= Enough ? some[some.Count / 2] : null;
+    }
+
+    private static void Shrink(IEnumerable<float[]> change, double size, double? usual)
+    {
+        if (usual is not { } u || size <= TimesOthersMoved * u)
+        {
+            return;
+        }
+
+        var part = (float)(TimesOthersMoved * u / size);
+        foreach (var values in change)
+        {
+            for (var i = 0; i < values.Length; i++)
+            {
+                values[i] *= part;
+            }
+        }
+    }
+
+    private static double Size(IEnumerable<float[]> tensors) => Math.Sqrt(tensors.Sum(t => t.Sum(v => (double)v * v)));
+
+    // how far a change goes, in the weights and in the statistics; null when a number in it is none or beyond all sense
+    private static (double Weights, double Statistics)? Sizes(IReadOnlyList<float[]> change, Iris.Vision.Training.OcrWeights weights)
+    {
+        var learnable = weights.Learnable().Count();
         for (var i = 0; i < change.Count; i++)
         {
             foreach (var v in change[i])
             {
-                if (!float.IsFinite(v) || (i >= learnable.Count && Math.Abs(v) > LargestStatistic))
+                if (!float.IsFinite(v) || (i >= learnable && Math.Abs(v) > LargestStatistic))
                 {
-                    return false;
-                }
-
-                if (i < learnable.Count)
-                {
-                    moved += (double)v * v;
-                }
-            }
-
-            if (i < learnable.Count)
-            {
-                foreach (var v in learnable[i].Values)
-                {
-                    size += (double)v * v;
+                    return null;
                 }
             }
         }
 
-        return moved <= LargestChange * LargestChange * size;
+        return (Size(change.Take(learnable)), Size(change.Skip(learnable)));
     }
 }

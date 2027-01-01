@@ -5,6 +5,7 @@ IRIS – inštalácia na počítače výpočtovej siete (od verzie 0.7.0)
   iris-agent.exe      program
   iris-agent.sha256   kontrolný súčet programu
   server.txt          adresa servera (jeden riadok)
+  meranie             nepovinný priečinok: pri dvojkliku sa skopíruje na plochu ako „IRIS meranie“, nič sa z neho nespustí
 Kľúč v balíku nie je. Každý počítač má vlastný prvotný kľúč: súbor <NÁZOV POČÍTAČA>.prvotny
 alebo kód. Vytvorí ho server (iris-hub enroll start, pre jeden počítač iris-hub enroll add <názov>).
 Platí na jedno použitie a najviac 24 hodín.
