@@ -85,7 +85,7 @@ static int Service()
         Hub = settings["hub"]!.GetValue<string>(),
         Port = settings["port"]?.GetValue<int>() ?? 47620,
         Name = settings["name"]?.GetValue<string>() ?? Environment.MachineName,
-        Key = LabKeys.Read(Path.Combine(data, "agent.key")),
+        Key = LabKeys.Read(Installer.KeyPath),
         Fonts = Fonts(null),
         Log = line => Log(log, line),
         Program = Environment.ProcessPath,
@@ -103,7 +103,7 @@ static int Install(LabArguments a)
         return 2;
     }
 
-    return Installer.Install(a.Required("--hub"), (int)(a.Number("--port") ?? 47620), a.Required("--key"), a.Value("--name"));
+    return Installer.Install(Path.GetFullPath(a.Required("--package")), a.Value("--name"), (a.Value("--quiet") ?? "no") == "yes");
 }
 
 // a trial without the hub: learns here for some minutes and shows every 10 s how busy and warm the computer is
@@ -230,10 +230,12 @@ static int Usage()
                                               a trial on this computer without the hub: learns M minutes (10) with a
                                               share of time D (0.5) and of cores F (0.5), in the efficiency mode of
                                               Windows (yes), shows load and temperature
-        iris-agent run --hub <server> --key <agent.key> [--port N] [--name N] [--fonts <dir;dir>]
+        iris-agent run --hub <server> --key <its key> [--port N] [--name N] [--fonts <dir;dir>]
                                               learns with the hub in this window (Ctrl+C ends it)
-        iris-agent install --hub <server> --key <agent.key> [--port N] [--name N]
-                                              (Windows, as administrator) installs the service "IRIS-Lab"
+        iris-agent install --package <dir> [--name N] [--quiet yes]
+                                              (Windows, as administrator; started by INSTALUJ.cmd) installs the
+                                              service "IRIS-Lab" from a package: server.txt and the first key of this
+                                              computer (<name>.prvotny, or its code asked for; quiet: never asks)
         iris-agent uninstall [--later]        (Windows, as administrator) removes the service and its files;
                                               --later: in the background, as the console's uninstall does
         """);

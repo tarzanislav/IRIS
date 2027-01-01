@@ -357,13 +357,20 @@ public static class LabEnrolment
     }
 
     /// <summary>Whether the hub takes this key for this computer (a login that ends at once).</summary>
-    public static async Task<bool> WorksAsync(string hub, int port, string name, byte[] key, CancellationToken cancel)
+    public static Task<bool> WorksAsync(string hub, int port, string name, byte[] key, CancellationToken cancel) =>
+        LoginAsync(hub, port, LabRole.Agent, name, key, cancel);
+
+    /// <summary>Whether the hub would enrol this computer with this first key; it stays unused.</summary>
+    public static Task<bool> TakesAsync(string hub, int port, string name, byte[] firstKey, CancellationToken cancel) =>
+        LoginAsync(hub, port, LabRole.Enroll, name, firstKey, cancel);
+
+    private static async Task<bool> LoginAsync(string hub, int port, LabRole role, string name, byte[] key, CancellationToken cancel)
     {
         using var client = new TcpClient { NoDelay = true };
         await client.ConnectAsync(hub, port, cancel);
         try
         {
-            using var channel = await LabChannel.ConnectAsync(client.GetStream(), LabRole.Agent, name, key, cancel);
+            using var channel = await LabChannel.ConnectAsync(client.GetStream(), role, name, key, cancel);
             return true;
         }
         catch (LabRefusedException)

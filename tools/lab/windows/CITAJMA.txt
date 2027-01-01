@@ -1,18 +1,31 @@
-IRIS – inštalácia na počítače v učebni
+IRIS – inštalácia na počítače v učebni (od verzie 0.7.0)
 
-PRÍPRAVA (raz)
-1. Celý priečinok skopírujte na USB kľúč.
-2. Zo servera doň pridajte súbor agent.key (na serveri je v /var/lib/iris-hub/agent.key).
-   Nie console.key – ten patrí len do konzoly.
+ČO JE V BALÍKU (rovnaký pre všetky počítače)
+  INSTALUJ.cmd        inštalácia na dvojklik
+  iris-agent.exe      program
+  iris-agent.sha256   kontrolný súčet programu
+  server.txt          adresa servera (jeden riadok)
+Kľúč v balíku nie je. Každý počítač má vlastný prvotný kľúč: súbor <NÁZOV POČÍTAČA>.prvotny
+alebo kód. Vytvorí ho server (iris-hub enroll start, pre jeden počítač iris-hub enroll add <názov>).
+Platí na jedno použitie a najviac 24 hodín.
 
-NA KAŽDOM POČÍTAČI (asi minúta)
-1. Zapojte USB kľúč a dvakrát kliknite na INSTALUJ.cmd.
-2. Ak sa ukáže modré okno Windows: Ďalšie informácie → Napriek tomu spustiť.
-3. Potvrďte „Áno“. Na prvom počítači zadajte adresu servera, potom si ju kľúč pamätá.
-4. Zelené okno HOTOVO = v poriadku. Červené okno povie, čo chýba.
+NA KAŽDOM POČÍTAČI (asi minúta, aj cez vzdialenú správu)
+1. Skopírujte naň balík a pridajte súbor .prvotny tohto počítača. Len jeho – s kľúčom iného
+   počítača inštalácia skončí chybou.
+2. Dvakrát kliknite na INSTALUJ.cmd a potvrďte „Áno“.
+   Bez súboru .prvotny sa inštalácia spýta na kód (na serveri iris-hub enroll show <názov>).
+3. Zelené okno HOTOVO = počítač je zapísaný a pripojený. Červené okno CHYBA povie, čo sa stalo.
+   Použitý prvotný kľúč inštalácia zmaže sama.
 
-PO SKONČENÍ
-Súbory agent.key a server.txt z USB kľúča zmažte.
+Stará verzia sa odstráni aj s nastaveniami a kľúčom. Opakované spustenie nevadí: počítač si svoj
+kľúč nechá a nový nepotrebuje.
 
-Čo inštalátor zmení vo Windows: pridá službu IRIS-Lab, vypne rýchle spustenie a povolí budenie po sieti.
-Odinštalovanie: konzola → Počítače → počítač → Odinštalovať…
+BEZ OKNA (hromadne, ako správca):  INSTALUJ.cmd /ticho
+Nič sa nepýta; návratový kód 0 = hotovo, 1 = chyba, 5 = chýbajú práva správcu.
+Denník: C:\Windows\Logs\IRIS-instalacia.log
+
+Čo sa vo Windows zmení: pribudne služba IRIS-Lab, vypne sa rýchle spustenie a povolí budenie po sieti.
+Odinštalovanie: konzola → Servis → Odinštalovať alebo odstrániť.
+
+KONZOLA (počítač správcu): INSTALUJ-KONZOLU.cmd, iris-console.exe, iris-console.sha256 a server.txt
+v jednom priečinku. Dvojklik, vyberte nový kľúč konzoly zo servera – nastavenia ostanú.

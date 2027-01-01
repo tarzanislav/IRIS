@@ -504,8 +504,11 @@ static int Version()
 static int Keys(LabArguments a)
 {
     var folder = a.Required("--folder");
-    LabKeys.ReadOrCreate(Path.Combine(folder, "console.key"));
-    File.Delete(Path.Combine(folder, "agent.key")); // the one key for all computers of versions before 0.7.0
+    HubFiles.AsHub(a, () =>
+    {
+        LabKeys.ReadOrCreate(Path.Combine(folder, "console.key"));
+        File.Delete(Path.Combine(folder, "agent.key")); // the one key for all computers of versions before 0.7.0
+    });
     Console.WriteLine($"the key of the console: {Path.Combine(folder, "console.key")} – copy it only to the console, nowhere else");
     Console.WriteLine("the computers get their own keys when they are installed: iris-hub enroll start");
     return 0;
@@ -516,17 +519,20 @@ static int EnrollStart(LabArguments a)
 {
     var folder = HubFolder(a);
     var made = new List<FirstKey>();
-    foreach (var name in LabNodes.Known(folder))
+    HubFiles.AsHub(a, () =>
     {
-        if (!LabNodes.IsName(name))
+        foreach (var name in LabNodes.Known(folder))
         {
-            Console.WriteLine($"  {name}: left out – a computer needs a name of letters without accents, digits, '-', '_' and '.'");
+            if (!LabNodes.IsName(name))
+            {
+                Console.WriteLine($"  {name}: left out – a computer needs a name of letters without accents, digits, '-', '_' and '.'");
+            }
+            else if (LabNodes.MakeFirst(folder, name, a.Number("--hours") ?? LabNodes.MaxHours, DateTime.Now) is { } first)
+            {
+                made.Add(first);
+            }
         }
-        else if (LabNodes.MakeFirst(folder, name, a.Number("--hours") ?? LabNodes.MaxHours, DateTime.Now) is { } first)
-        {
-            made.Add(first);
-        }
-    }
+    });
 
     return Hand(folder, made, a);
 }
@@ -535,11 +541,14 @@ static int EnrollStart(LabArguments a)
 static int EnrollAdd(string name, LabArguments a)
 {
     var folder = HubFolder(a);
-    var first = LabNodes.MakeFirst(folder, name, a.Number("--hours") ?? LabNodes.MaxHours, DateTime.Now)
-        ?? throw new IOException($"{name} has its own key; release it first: iris-hub enroll release {name}");
-    return Hand(folder, [first], a);
+    FirstKey? first = null;
+    HubFiles.AsHub(a, () => first = LabNodes.MakeFirst(folder, name, a.Number("--hours") ?? LabNodes.MaxHours, DateTime.Now));
+    return first is null
+        ? throw new IOException($"{name} has its own key; release it first: iris-hub enroll release {name}")
+        : Hand(folder, [first], a);
 }
 
+// the copies for the computers are written outside the hub's folder, by whoever runs the command
 static int Hand(string folder, IReadOnlyList<FirstKey> made, LabArguments a)
 {
     var target = a.Value("--out");
@@ -576,22 +585,35 @@ static int Hand(string folder, IReadOnlyList<FirstKey> made, LabArguments a)
 
 static int EnrollShow(string name, LabArguments a)
 {
-    var open = LabNodes.First(HubFolder(a), name, DateTime.Now) ?? throw new IOException($"{name} has no valid first key (iris-hub enroll add {name})");
-    Console.WriteLine($"{open.First.Name}, valid until {open.First.Until.ToLocalTime():d. M. yyyy HH:mm}:");
-    Console.WriteLine(open.First.Code);
+    var folder = HubFolder(a);
+    FirstKey? first = null;
+    HubFiles.AsHub(a, () => first = LabNodes.First(folder, name, DateTime.Now)?.First);
+    if (first is null)
+    {
+        throw new IOException($"{name} has no valid first key (iris-hub enroll add {name})");
+    }
+
+    Console.WriteLine($"{first.Name}, valid until {first.Until.ToLocalTime():d. M. yyyy HH:mm}:");
+    Console.WriteLine(first.Code);
     return 0;
 }
 
 static int EnrollStop(LabArguments a)
 {
     var folder = HubFolder(a);
-    Console.WriteLine($"{LabNodes.StopEnrolment(folder)} unused first keys are gone; {LabNodes.List(folder).Count} computers have their own key");
+    HubFiles.AsHub(a, () => Console.WriteLine($"{LabNodes.StopEnrolment(folder)} unused first keys are gone; {LabNodes.List(folder).Count} computers have their own key"));
     return 0;
 }
 
 static int EnrollList(LabArguments a)
 {
     var folder = HubFolder(a);
+    HubFiles.AsHub(a, () => Nodes(folder)); // looking deletes the first keys whose time is over
+    return 0;
+}
+
+static void Nodes(string folder)
+{
     var nodes = LabNodes.List(folder);
     foreach (var node in nodes)
     {
@@ -608,12 +630,14 @@ static int EnrollList(LabArguments a)
     }
 
     Console.WriteLine($"{nodes.Count} enrolled, {missing.Count} not enrolled");
-    return 0;
 }
 
 static int EnrollRelease(string name, LabArguments a)
 {
-    if (!LabNodes.Release(HubFolder(a), name))
+    var folder = HubFolder(a);
+    var released = false;
+    HubFiles.AsHub(a, () => released = LabNodes.Release(folder, name));
+    if (!released)
     {
         throw new IOException($"the computer \"{name}\" has no key");
     }
@@ -622,18 +646,10 @@ static int EnrollRelease(string name, LabArguments a)
     return 0;
 }
 
-// the hub's folder for a command that writes into it: as the hub's user, never as root
 static string HubFolder(LabArguments a)
 {
     var folder = a.Value("--folder") ?? "/var/lib/iris-hub";
-    if (!Directory.Exists(folder))
-    {
-        throw new IOException($"there is no folder {folder} (--folder)");
-    }
-
-    return OperatingSystem.IsLinux() && Environment.UserName == "root"
-        ? throw new UnauthorizedAccessException("run it as the user of the hub: runuser -u iris-hub -- iris-hub enroll …")
-        : folder;
+    return Directory.Exists(folder) ? folder : throw new IOException($"there is no folder {folder} (--folder)");
 }
 
 static int Usage()

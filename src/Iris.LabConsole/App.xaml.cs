@@ -19,6 +19,13 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args is ["--install", .. var install])
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown; // its windows are only questions
+            Shutdown(ConsoleInstall.Run(install));
+            return;
+        }
+
         Iris.Lab.LabUpdates.RemoveOld(Environment.ProcessPath); // what an update of the console left behind
         new MainWindow(ConsoleSettings.Load()).Show();
     }
