@@ -7,5 +7,6 @@ native/testdata/** -text
 tests/Iris.Tests/testdata/signature/** -text
 # signed or compared to the byte, and read on Linux
 tools/podpis/** text eol=lf
+tools/podpis/windows/*.bat text eol=crlf
 tools/podpis/vzory/** -text
 tools/lab/release-keys.txt text eol=lf

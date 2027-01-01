@@ -201,9 +201,9 @@ def parse_public(data):
 
 
 def fingerprint(data):
-    """24 digits to write on paper: the start of the SHA-256 of release-keys.txt."""
-    digits = hashlib.sha256(data).hexdigest()[:24]
-    return " ".join(digits[i:i + 4] for i in range(0, 24, 4))
+    """32 digits to write on paper: the start of the SHA-256 of release-keys.txt (ReleaseKeys.Fingerprint in C#)."""
+    digits = hashlib.sha256(data).hexdigest()[:32]
+    return " ".join(digits[i:i + 4] for i in range(0, 32, 4))
 
 
 # ---- the manifest ----------------------------------------------------------------------------------------------

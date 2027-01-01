@@ -1,7 +1,8 @@
 name: Signing tools
 
-# tools/podpis – the scripts with which the owner makes the keys of the releases and signs a manifest. Tried on the
-# system they are meant for: Debian 13 (its own OpenSSL and Python) without a network, with keys made for this run.
+# tools/podpis – the tools with which the owner makes the keys of the releases and signs a manifest: the scripts for
+# Debian 13 without a network, and the program iris-podpis for Windows. Each is tried on the system it is meant for, with
+# keys made for this run, and every signature of the program is checked by OpenSSL.
 on:
   push:
     branches: ['sec/**']
@@ -47,6 +48,90 @@ jobs:
             sudo losetup -f "$RUNNER_TEMP/$label.img"
           done
           docker run --rm --network none --privileged -v /dev:/dev -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska.py --usb
+
+  # the program for the owner's Windows; he gets it from the artifact iris-podpis-windows
+  program:
+    name: Signing program (Windows)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/podpis/program
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          rustc --version --verbose
+          cargo build --release --locked
+      - name: The program needs nothing installed
+        run: |
+          if grep -aqiE '(vcruntime|api-ms-win-crt|ucrtbase)[a-z0-9_-]*\.dll' target/release/iris-podpis.exe; then
+            echo "::error::the program needs the runtime library of Visual C++"; exit 1
+          fi
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests, also of the protection by Windows (DPAPI)
+        run: cargo test --locked
+      - name: The life of the keys by the owner's .bat files
+        run: python -I ../skuska-program.py target/release/iris-podpis.exe --bat --vystup "$RUNNER_TEMP/podpisy"
+      - name: The package for the owner
+        run: |
+          mkdir "$RUNNER_TEMP/balik"
+          cp target/release/iris-podpis.exe ../windows/*.bat "$RUNNER_TEMP/balik/"
+          cd "$RUNNER_TEMP/balik"
+          [ "$(ls | wc -l)" -eq 6 ]
+          sha256sum * | tee "$RUNNER_TEMP/SHA256SUMS.txt" "$GITHUB_STEP_SUMMARY"
+          mv "$RUNNER_TEMP/SHA256SUMS.txt" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iris-podpis-windows
+          path: ${{ runner.temp }}/balik/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iris-podpis-podpisy
+          path: ${{ runner.temp }}/podpisy/
+          if-no-files-found: error
+          retention-days: 3
+
+  # a second opinion on its signatures, those made on Windows too: the OpenSSL of Debian 13
+  program-openssl:
+    name: Signing program (checked by OpenSSL)
+    needs: program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    env:
+      DEBIAN: debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 # trixie-slim
+      CARGO_TERM_COLOR: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format, lints, tests and build on Linux
+        working-directory: tools/podpis/program
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+          cargo build --release --locked
+      - name: Signatures made on Windows
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" -n iris-podpis-podpisy -D podpisy
+      - name: OpenSSL checks them, and the same life of the keys on Linux
+        run: |
+          docker pull -q "$DEBIAN"
+          printf 'FROM %s\nRUN apt-get update -q && apt-get install -y -q --no-install-recommends openssl python3\n' "$DEBIAN" | docker build -q -t podpis -
+          docker run --rm --network none -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska-program.py --over /src/podpisy
+          docker run --rm --network none -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska-program.py /src/tools/podpis/program/target/release/iris-podpis
 
   # the guide of the owner on the very image it names: its commands on the console, no network card, four USB sticks
   live:
