@@ -80,6 +80,9 @@ public interface IConsoleActions
     /// <summary>Takes the key of an enrolled computer away; its name may then be enrolled again.</summary>
     Task<bool> ReleaseNode(string name);
 
+    /// <summary>The refused enrolments were seen.</summary>
+    Task<bool> NodeAlertsSeen();
+
     /// <summary>A change of names, groups or settings; true when the hub took it.</summary>
     Task<bool> Configure(JsonObject change);
 

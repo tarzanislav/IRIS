@@ -195,64 +195,103 @@ public static class ChannelTests
         Assert.True(LabNodes.Release(folder.Path, "pc-01") && LabNodes.Key(folder.Path, "PC-01") is null && !LabNodes.Release(folder.Path, "PC-01"), "released once");
 
         var now = new DateTime(2027, 1, 4, 10, 0, 0, DateTimeKind.Utc);
-        Assert.True(LabNodes.Enrolment(folder.Path, now) is null, "closed");
-        Assert.Throws<ArgumentException>(() => LabNodes.StartEnrolment(folder.Path, 0, now), "no time");
-        Assert.Throws<ArgumentException>(() => LabNodes.StartEnrolment(folder.Path, 25, now), "too long");
-        var (first, _) = LabNodes.StartEnrolment(folder.Path, 4, now);
-        var (second, until) = LabNodes.StartEnrolment(folder.Path, 4, now);
-        Assert.True(!first.SequenceEqual(second) && until == now.AddHours(4), "a new key every time");
-        Assert.Sequence(second, LabNodes.Enrolment(folder.Path, now.AddHours(3.9))!.Value.Key, "open");
-        Assert.True(LabNodes.Enrolment(folder.Path, now.AddHours(4)) is null && !File.Exists(LabNodes.EnrollPath(folder.Path)), "over: closed and the key deleted");
+        Assert.True(LabNodes.First(folder.Path, "PC-01", now) is null, "no first key");
+        Assert.Throws<ArgumentException>(() => LabNodes.MakeFirst(folder.Path, "PC-01", 0, now), "no time");
+        Assert.Throws<ArgumentException>(() => LabNodes.MakeFirst(folder.Path, "PC-01", 25, now), "more than a day");
+        Assert.Throws<ArgumentException>(() => LabNodes.MakeFirst(folder.Path, "../PC", 1, now), "not a name");
+        Assert.True(LabNodes.MakeFirst(folder.Path, "PC-02", 24, now) is null, "it has its own key");
+        var first = LabNodes.MakeFirst(folder.Path, "PC-01", 24, now)!;
+        Assert.Sequence(first.Key, LabNodes.MakeFirst(folder.Path, "pc-01", 24, now.AddHours(1))!.Key, "one that is valid stays");
+        Assert.True(first.Until == now.AddHours(24) && !first.Key.SequenceEqual(LabNodes.MakeFirst(folder.Path, "PC-03", 24, now)!.Key), "every computer another one");
+        Assert.Sequence(["PC-01", "PC-03"], LabNodes.FirstKeys(folder.Path, now.AddHours(23.9)).Select(f => f.Name), "waiting");
+        Assert.True(LabNodes.First(folder.Path, "PC-01", now.AddHours(24)) is null && !File.Exists(Path.Combine(folder.Path, "enroll", "PC-01.prvotny")), "over: deleted");
+        Assert.True(LabNodes.StopEnrolment(folder.Path) == 1 && LabNodes.FirstKeys(folder.Path, now).Count == 0, "the rest taken back");
+
+        // the code and the file
+        Assert.True(first.Code.Length == 39 && first.Code.Split('-').Length == 8, first.Code);
+        Assert.Sequence(first.Key, FirstKey.FromCode(first.Code), "the code");
+        Assert.Sequence(first.Key, FirstKey.FromCode("  " + first.Code.ToLowerInvariant().Replace('-', ' ') + "\r\n"), "as a person types it");
+        Assert.Throws<FormatException>(() => FirstKey.FromCode(first.Code[..^1]), "a letter short");
+        Assert.Throws<FormatException>(() => FirstKey.FromCode("1" + first.Code[1..]), "a letter that is none");
+        var read = FirstKey.Parse(first.ToText().Replace("\n", "\r\n", StringComparison.Ordinal));
+        Assert.True(read.Name == "PC-01" && read.Until == first.Until && read.Key.SequenceEqual(first.Key), "the file");
         LabKeys.ReadOrCreate(Path.Combine(folder.Path, "console.key"));
-        Assert.Throws<FormatException>(() => LabNodes.ReadEnrolment(Path.Combine(folder.Path, "console.key")), "another key is no enrolment key");
+        Assert.Throws<FormatException>(() => FirstKey.Parse(File.ReadAllText(Path.Combine(folder.Path, "console.key"))), "another key is no first key");
     }
 
     [Test]
-    public static async Task AComputerIsEnrolledOnceWhileTheEnrolmentIsOpen()
+    public static async Task AComputerIsEnrolledOnceWithItsFirstKey()
     {
         using var folder = new Folder("enrol");
         var log = new List<string>();
         var clock = new DateTime(2027, 1, 4, 10, 0, 0);
         await using var hub = await RunningHub.Start(folder.Path, () => clock, log);
         Task<byte[]> Enrol(string name, byte[] key, Action<byte[]>? keep = null) => LabEnrolment.EnrolAsync("127.0.0.1", hub.Port, name, key, keep ?? (_ => { }), hub.Stop);
+        Task<bool> Works(string name, byte[] key) => LabEnrolment.WorksAsync("127.0.0.1", hub.Port, name, key, hub.Stop);
+        FirstKey First(string name) => LabNodes.MakeFirst(folder.Path, name, 24, clock)!;
+        using var console = await hub.Console();
+        async Task<string> Alert(string name) =>
+            (await console.SnapshotAsync(hub.Stop))["nodes"]!["alerts"]!.AsArray().SingleOrDefault(a => a!["name"]!.GetValue<string>() == name)?["reason"]?.GetValue<string>() ?? "";
 
-        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", new byte[32]), "no enrolment is open");
-        var (enroll, _) = LabNodes.StartEnrolment(folder.Path, 4, clock);
-        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", new byte[32]), "a foreign enrolment key");
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", new byte[20]), "no first key for it");
+        Assert.Equal("none", await Alert("PC-01"), "the console sees it");
+        var first = First("PC-01");
+        var second = First("PC-02");
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", new byte[20]), "a foreign key");
+        Assert.Equal("key", await Alert("PC-01"), "the console sees it");
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-02", first.Key), "the first key of another computer");
         byte[] kept = [];
-        var key = await Enrol("PC-01", enroll, k => { Assert.True(LabNodes.Key(folder.Path, "PC-01") is null, "not valid before the computer has it"); kept = k; });
+        var key = await Enrol("PC-01", first.Key, k => { Assert.True(LabNodes.Key(folder.Path, "PC-01") is null, "not valid before the computer has it"); kept = k; });
         Assert.True(key.SequenceEqual(kept) && key.SequenceEqual(LabNodes.Key(folder.Path, "PC-01")!), "the same key on both sides");
-        Assert.True(await LabEnrolment.WorksAsync("127.0.0.1", hub.Port, "PC-01", key, hub.Stop), "it logs in with it");
-        Assert.True(!await LabEnrolment.WorksAsync("127.0.0.1", hub.Port, "PC-02", key, hub.Stop), "but not under another name");
-        Assert.True(!await LabEnrolment.WorksAsync("127.0.0.1", hub.Port, "PC-01", enroll, hub.Stop), "the enrolment key is no key of a computer");
+        Assert.True(!File.Exists(Path.Combine(folder.Path, "enroll", "PC-01.prvotny")), "the first key is gone");
+        Assert.True(await Works("PC-01", key), "it logs in with its own");
+        Assert.True(!await Works("PC-02", key), "but not under another name");
+        Assert.True(!await Works("PC-01", first.Key) && !await Works("PC-02", second.Key), "a first key is no key of a computer");
 
-        async Task Refused(string name, string code)
+        // the first key a second time
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", first.Key), "used");
+        Assert.Equal("used", await Alert("PC-01"), "the console sees that it was used twice");
+        Assert.True(await console.NodeAlertsSeenAsync(hub.Stop) && await Alert("PC-01") == "", "seen");
+
+        // two computers with the same first key at once: the second is refused, the first goes on
+        await Enrol("PC-02", second.Key, _ =>
         {
             try
             {
-                await Enrol(name, enroll);
-                throw new AssertionException($"{name} was enrolled");
+                Enrol("PC-02", second.Key).GetAwaiter().GetResult();
+                throw new AssertionException("both were taken");
             }
             catch (LabEnrolmentException e)
             {
-                Assert.Equal(code, e.Code, name);
+                Assert.Equal("busy", e.Code, "at once");
             }
-        }
+        });
+        Assert.Equal("busy", await Alert("PC-02"), "the console sees it");
 
-        await Refused("pc-01", "known");
-        await Refused("PC 9", "name");
-        await Refused("../PC-9", "name");
+        // the connection ends before the confirmation: nothing stored here – the first key works again
+        var third = First("PC-03");
+        byte[] lost = [];
+        await Assert.ThrowsAsync<IOException>(() => Enrol("PC-03", third.Key, k => { lost = k; throw new IOException("full"); }), "not stored");
+        Assert.True(LabNodes.Key(folder.Path, "PC-03") is null, "not valid");
+        await Until(() => LabNodes.First(folder.Path, "PC-03", clock)?.Offered is not null, "the offer is kept");
+        byte[] again = [];
+        await EnrolAgain(async () => again = await Enrol("PC-03", third.Key));
+        Assert.True(!again.SequenceEqual(lost) && !await Works("PC-03", lost), "with a new key, the lost one is none");
 
-        // the computer could not store its key: the hub did not take it either, and the name is still free
-        await Assert.ThrowsAsync<IOException>(() => Enrol("PC-02", enroll, _ => throw new IOException("full")), "not stored");
-        Assert.True(LabNodes.Key(folder.Path, "PC-02") is null, "not valid");
-        await Enrol("PC-02", enroll);
+        // … or stored here and only the confirmation got lost: the first use of the new key finishes it
+        var fourth = First("PC-04");
+        await Assert.ThrowsAsync<IOException>(() => Enrol("PC-04", fourth.Key, k => { lost = k; throw new IOException("the cable"); }), "broken off");
+        Assert.True(await Works("PC-04", lost), "its own key works");
+        await Until(() => LabNodes.Key(folder.Path, "PC-04")?.SequenceEqual(lost) == true && LabNodes.First(folder.Path, "PC-04", clock) is null, "enrolled by using it, the first key is gone");
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-04", fourth.Key), "and does not work any more");
 
-        // the console: who is enrolled, and a released computer is let go and may be enrolled again
-        using var console = await hub.Console();
+        // the console: who is enrolled and who is not, and a released computer is let go and may be enrolled again
+        First("PC-05");
         var nodes = (await console.SnapshotAsync(hub.Stop))["nodes"]!;
-        Assert.Sequence(["PC-01", "PC-02"], nodes["list"]!.AsArray().Select(n => n!["name"]!.GetValue<string>()), "the list of the console");
-        Assert.True(nodes["open_until"] is not null && nodes["list"]![0]!["enrolled"] is not null, "with the times");
+        Assert.Sequence(["PC-01", "PC-02", "PC-03", "PC-04"], nodes["list"]!.AsArray().Select(n => n!["name"]!.GetValue<string>()), "enrolled");
+        Assert.Sequence(["PC-05"], nodes["missing"]!.AsArray().Select(n => n!["name"]!.GetValue<string>()), "not enrolled");
+        Assert.True(nodes["list"]![0]!["enrolled"] is not null && nodes["missing"]![0]!["until"] is not null, "with the times");
+        Assert.True(!nodes.ToJsonString().Contains(LabNodes.First(folder.Path, "PC-05", clock)!.Value.First.Code, StringComparison.Ordinal), "never with a key");
         using (var tcp = new TcpClient())
         {
             await tcp.ConnectAsync("127.0.0.1", hub.Port, hub.Stop);
@@ -262,17 +301,36 @@ public static class ChannelTests
             await Ended(here, hub.Stop);
         }
 
-        Assert.True(!await LabEnrolment.WorksAsync("127.0.0.1", hub.Port, "PC-01", key, hub.Stop), "the released key is no key");
-        Assert.True(!(await Enrol("PC-01", enroll)).SequenceEqual(key), "enrolled again with a new key");
+        Assert.True(!await Works("PC-01", key), "the released key is no key");
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-01", first.Key), "nor is the old first key");
+        Assert.True(!(await Enrol("PC-01", First("PC-01").Key)).SequenceEqual(key), "enrolled again with a new first key");
 
         // the time is over
-        clock = clock.AddHours(4);
-        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-03", enroll), "after the time");
-        Assert.True(!File.Exists(LabNodes.EnrollPath(folder.Path)), "the enrolment key is deleted");
+        var fifth = First("PC-05");
+        clock = clock.AddHours(24);
+        await Assert.ThrowsAsync<LabRefusedException>(() => Enrol("PC-05", fifth.Key), "after a day");
+        Assert.True(!File.Exists(Path.Combine(folder.Path, "enroll", "PC-05.prvotny")), "it is deleted");
         lock (log)
         {
             Assert.True(log.Any(l => l.Contains("PC-01 enrolled from 127.0.0.1", StringComparison.Ordinal)), "the log says who was enrolled");
-            Assert.True(!log.Any(l => l.Contains(Convert.ToBase64String(key), StringComparison.Ordinal)), "never the key");
+            Assert.True(!log.Any(l => l.Contains(Convert.ToBase64String(key), StringComparison.Ordinal) || l.Contains(first.Code, StringComparison.Ordinal)), "never a key");
+        }
+
+        // the hub notices a broken connection a moment later than the computer
+        async Task EnrolAgain(Func<Task> action)
+        {
+            for (var i = 0; ; i++)
+            {
+                try
+                {
+                    await action();
+                    return;
+                }
+                catch (LabEnrolmentException e) when (e.Code == "busy" && i < 50)
+                {
+                    await Task.Delay(20);
+                }
+            }
         }
     }
 
@@ -409,6 +467,16 @@ public static class ChannelTests
     }
 
     private static LabMessage Say(string text, byte[]? data = null) => new(MessageKind.Status, new JsonObject { ["text"] = text }, data ?? []);
+
+    private static async Task Until(Func<bool> condition, string what)
+    {
+        for (var i = 0; i < 100 && !condition(); i++)
+        {
+            await Task.Delay(20);
+        }
+
+        Assert.True(condition(), what);
+    }
 
     private static async Task Ended(LabChannel channel, CancellationToken cancel)
     {

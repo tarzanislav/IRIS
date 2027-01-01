@@ -19,6 +19,8 @@ try
         ["console-key", "list", .. var rest] => ConsoleKeyList(LabArguments.Parse(rest)),
         ["enroll", "start", .. var rest] => EnrollStart(LabArguments.Parse(rest)),
         ["enroll", "stop", .. var rest] => EnrollStop(LabArguments.Parse(rest)),
+        ["enroll", "add", var name, .. var rest] => EnrollAdd(name, LabArguments.Parse(rest)),
+        ["enroll", "show", var name, .. var rest] => EnrollShow(name, LabArguments.Parse(rest)),
         ["enroll", "list", .. var rest] => EnrollList(LabArguments.Parse(rest)),
         ["enroll", "release", var name, .. var rest] => EnrollRelease(name, LabArguments.Parse(rest)),
         ["version"] => Version(),
@@ -452,31 +454,81 @@ static int Keys(LabArguments a)
     return 0;
 }
 
-// opens the enrolment: for some hours the computers installed with this key get a key of their own
+// a first key for every computer the hub knows that has no key of its own yet
 static int EnrollStart(LabArguments a)
 {
     var folder = HubFolder(a);
-    var (key, until) = LabNodes.StartEnrolment(folder, a.Number("--hours") ?? 4, DateTime.Now);
-    Console.WriteLine($"the enrolment of computers is open until {until.ToLocalTime():d. M. yyyy HH:mm}; an enrolment key made before is no longer valid");
-    if (a.Value("--out") is { } copy)
+    var made = new List<FirstKey>();
+    foreach (var name in LabNodes.Known(folder))
     {
-        copy = Directory.Exists(copy) ? Path.Combine(copy, LabNodes.EnrollFile) : copy;
-        LabKeys.WriteNew(copy, LabNodes.EnrollText(key, until));
-        Console.WriteLine($"the enrolment key for the package of the computers: {copy}");
-    }
-    else
-    {
-        Console.WriteLine($"copy {LabNodes.EnrollPath(folder)} into the package of the computers (beside INSTALUJ.cmd)");
+        if (!LabNodes.IsName(name))
+        {
+            Console.WriteLine($"  {name}: left out – a computer needs a name of letters without accents, digits, '-', '_' and '.'");
+        }
+        else if (LabNodes.MakeFirst(folder, name, a.Number("--hours") ?? LabNodes.MaxHours, DateTime.Now) is { } first)
+        {
+            made.Add(first);
+        }
     }
 
-    Console.WriteLine("when all are installed: iris-hub enroll stop, and delete the copies of the key");
+    return Hand(folder, made, a);
+}
+
+// a first key for one computer, also one the hub has not met yet
+static int EnrollAdd(string name, LabArguments a)
+{
+    var folder = HubFolder(a);
+    var first = LabNodes.MakeFirst(folder, name, a.Number("--hours") ?? LabNodes.MaxHours, DateTime.Now)
+        ?? throw new IOException($"{name} has its own key; release it first: iris-hub enroll release {name}");
+    return Hand(folder, [first], a);
+}
+
+static int Hand(string folder, IReadOnlyList<FirstKey> made, LabArguments a)
+{
+    var target = a.Value("--out");
+    if (target is not null)
+    {
+        if (!Directory.Exists(target))
+        {
+            throw new IOException($"there is no folder {target}");
+        }
+
+        foreach (var first in made)
+        {
+            var copy = Path.Combine(target, first.FileName);
+            if (File.Exists(copy))
+            {
+                FirstKey.Parse(File.ReadAllText(copy)); // only a first key made before is replaced, never another file
+                File.Delete(copy);
+            }
+
+            LabKeys.WriteNew(copy, first.ToText());
+        }
+    }
+
+    foreach (var first in made)
+    {
+        Console.WriteLine($"  {first.Name,-24} valid until {first.Until.ToLocalTime():d. M. yyyy HH:mm}");
+    }
+
+    Console.WriteLine($"{made.Count} computers have a first key, each in a file of its own ({target ?? LabNodes.EnrollFolder(folder)}/<name>{FirstKey.Extension}).");
+    Console.WriteLine("Give every computer only its own file, beside INSTALUJ.cmd – or paste its code: iris-hub enroll show <name>.");
+    Console.WriteLine("A first key works once. The ones left over: iris-hub enroll stop.");
+    return 0;
+}
+
+static int EnrollShow(string name, LabArguments a)
+{
+    var open = LabNodes.First(HubFolder(a), name, DateTime.Now) ?? throw new IOException($"{name} has no valid first key (iris-hub enroll add {name})");
+    Console.WriteLine($"{open.First.Name}, valid until {open.First.Until.ToLocalTime():d. M. yyyy HH:mm}:");
+    Console.WriteLine(open.First.Code);
     return 0;
 }
 
 static int EnrollStop(LabArguments a)
 {
     var folder = HubFolder(a);
-    Console.WriteLine((LabNodes.StopEnrolment(folder) ? "the enrolment is closed and its key deleted" : "no enrolment was open") + $"; {LabNodes.List(folder).Count} computers have a key");
+    Console.WriteLine($"{LabNodes.StopEnrolment(folder)} unused first keys are gone; {LabNodes.List(folder).Count} computers have their own key");
     return 0;
 }
 
@@ -486,10 +538,19 @@ static int EnrollList(LabArguments a)
     var nodes = LabNodes.List(folder);
     foreach (var node in nodes)
     {
-        Console.WriteLine($"{node.Name,-24} {node.Enrolled.ToLocalTime():yyyy-MM-dd HH:mm}  {node.Address}");
+        Console.WriteLine($"  {node.Name,-24} enrolled {node.Enrolled.ToLocalTime():yyyy-MM-dd HH:mm}  {node.Address}");
     }
 
-    Console.WriteLine($"{nodes.Count} computers have a key; the enrolment is {(LabNodes.Enrolment(folder, DateTime.Now) is { } open ? $"open until {open.Until.ToLocalTime():d. M. yyyy HH:mm}" : "closed")}");
+    var first = LabNodes.FirstKeys(folder, DateTime.Now);
+    var missing = LabNodes.Known(folder).Concat(first.Select(f => f.Name)).Distinct(StringComparer.OrdinalIgnoreCase)
+        .Where(n => !nodes.Any(e => string.Equals(e.Name, n, StringComparison.OrdinalIgnoreCase))).Order(StringComparer.OrdinalIgnoreCase).ToList();
+    foreach (var name in missing)
+    {
+        var until = first.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase))?.Until.ToLocalTime();
+        Console.WriteLine($"  {name,-24} not enrolled  {(until is { } u ? $"first key valid until {u:d. M. yyyy HH:mm}" : "no first key")}");
+    }
+
+    Console.WriteLine($"{nodes.Count} enrolled, {missing.Count} not enrolled");
     return 0;
 }
 
@@ -535,11 +596,15 @@ static int Usage()
             --fonts <dir:dir>                   fonts of the server for measuring the model (/usr/share/fonts)
             --auto-update yes|no (yes)          gives the computers a newer signed program by itself (between rounds)
         iris-hub keys --folder <dir>            creates the key of the console (console.key) and shows where it is
-        iris-hub enroll start [--hours H (4)] [--out <file or dir>] [--folder <dir>]
-                                                for H hours computers may be enrolled with the key enroll.key: each
-                                                gets a key of its own when it is installed
-        iris-hub enroll stop                    closes the enrolment and deletes its key
-        iris-hub enroll list                    the computers that have a key, since when and from which address
+        iris-hub enroll start [--hours H (24)] [--out <dir>] [--folder <dir>]
+                                                a first key for every computer the hub knows that is not enrolled:
+                                                a small file for that computer only, valid once and for H hours; with
+                                                it the computer gets a key of its own when it is installed
+        iris-hub enroll add <name> [...]        the same for one computer, also a new one
+        iris-hub enroll show <name>             its first key as a code to paste
+        iris-hub enroll stop                    takes back the first keys that were not used
+        iris-hub enroll list                    the computers with a key of their own (since when, from which
+                                                address) and the ones without
         iris-hub enroll release <name>          takes the key of a computer away; its name may be enrolled again
         iris-hub update [--check] [--folder <dir>] [--install <dir>] [--service <name>]
                                                 the newest signed classroom programs from the IRIS releases on GitHub

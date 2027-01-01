@@ -134,7 +134,9 @@ public sealed class LabHub
     private readonly Lazy<int> _fontFiles;
     private CancellationTokenSource? _stop;
     private TestRun? _test;
-    private bool _enrolling;
+    private int _enrolling;
+    private readonly HashSet<string> _enrolments = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, JsonObject> _alerts = new(StringComparer.OrdinalIgnoreCase);
     private readonly EfficiencyLog _efficiency;
     private readonly LabModels _models;
     private readonly StewardState _steward;
@@ -396,11 +398,11 @@ public sealed class LabHub
                 Note($"the test of {test.Console} is over");
             }
 
-            if (_enrolling != (LabNodes.Enrolment(_options.Folder, now) is not null))
+            var waiting = LabNodes.FirstKeys(_options.Folder, now).Count; // looking deletes the ones whose time is over
+            if (_enrolling != waiting)
             {
-                // looked at every step, so a key whose time is over is deleted also when nobody asks
-                _enrolling = !_enrolling;
-                Note(_enrolling ? "the enrolment of computers is open" : $"the enrolment of computers is closed ({LabNodes.List(_options.Folder).Count} have a key)");
+                Note($"{waiting} first keys wait for their computers ({LabNodes.List(_options.Folder).Count} computers have their own key)");
+                _enrolling = waiting;
             }
 
             if (now - _lastUpdateLook > TimeSpan.FromMinutes(5))
@@ -734,6 +736,12 @@ public sealed class LabHub
         }
         catch (Exception e) when (e is IOException or LabProtocolException or OperationCanceledException or JsonException)
         {
+            if (e is LabUnknownKeyException { Role: LabRole.Enroll } refused)
+            {
+                // also a first key that was used already: the name has its own key by then
+                AlertOf(refused.Name, address, LabNodes.Key(_options.Folder, refused.Name) is not null ? "used" : refused.Known ? "key" : "none");
+            }
+
             if (e is LabProtocolException && !cancel.IsCancellationRequested && _door.Tell(address, e.Message))
             {
                 Note($"a connection from {address} was refused: {e.Message}");
@@ -780,6 +788,13 @@ public sealed class LabHub
                 }
 
                 return;
+            }
+
+            if (LabNodes.Key(_options.Folder, agent.Name) is null && LabNodes.First(_options.Folder, agent.Name, _options.Now())?.Offered is { } offered
+                && LabNodes.Take(_options.Folder, agent.Name, offered, _options.Now(), address))
+            {
+                // its confirmation did not come, but it uses the key it was offered: that is the confirmation
+                Note($"{agent.Name} enrolled from {address} (by using its new key)");
             }
 
             var ownKey = LabNodes.Key(_options.Folder, channel.PeerName) ?? [];
@@ -1319,13 +1334,14 @@ public sealed class LabHub
 
     private byte[]? KeyOf(LabRole role, string name) => role switch
     {
-        LabRole.Agent => LabNodes.Key(_options.Folder, name),
+        // the key offered to a computer counts from the moment it has it, should its confirmation get lost
+        LabRole.Agent => LabNodes.Key(_options.Folder, name) ?? LabNodes.First(_options.Folder, name, _options.Now())?.Offered,
         LabRole.Console => LabKeys.ConsoleKey(_options.Folder, _consoleKey, name),
-        LabRole.Enroll => LabNodes.Enrolment(_options.Folder, _options.Now())?.Key,
+        LabRole.Enroll => LabNodes.Key(_options.Folder, name) is null ? LabNodes.First(_options.Folder, name, _options.Now())?.First.Key : null,
         _ => null,
     };
 
-    // gives a computer its own key: made here, kept by the computer first, valid only after it said so
+    // gives a computer its own key: made here, kept by the computer first, valid only after it said so or used it
     private async Task Enrol(LabChannel channel, string address, CancellationToken cancel)
     {
         channel.ReceiveLimit = 4096;
@@ -1336,8 +1352,15 @@ public sealed class LabHub
             await channel.ReceiveAsync(timeout.Token) is { Kind: MessageKind.Enroll } m && m.Header["step"]?.GetValue<string>() == step;
         async Task Refuse(string code, string error)
         {
+            AlertOf(name, address, code);
             Note($"enrolment of {name} from {address} refused: {error}");
             await channel.SendAsync(new LabMessage(MessageKind.Enroll, new JsonObject { ["step"] = "refused", ["code"] = code, ["error"] = error }), timeout.Token);
+        }
+
+        bool first;
+        lock (_gate)
+        {
+            first = _enrolments.Add(name);
         }
 
         try
@@ -1347,26 +1370,26 @@ public sealed class LabHub
                 return;
             }
 
-            if (!LabNodes.IsName(name))
+            if (!first)
             {
-                await Refuse("name", "the name of a computer has letters without accents, digits, '-', '_' and '.', at most 63");
+                await Refuse("busy", "another computer uses the same first key just now");
                 return;
             }
 
-            var all = LabNodes.List(_options.Folder);
-            if (all.Any(n => string.Equals(n.Name, name, StringComparison.OrdinalIgnoreCase)))
-            {
-                await Refuse("known", "this name has a key already; release it in the console first");
-                return;
-            }
-
-            if (all.Count >= MaxNodes)
+            if (LabNodes.List(_options.Folder).Count >= MaxNodes)
             {
                 await Refuse("full", $"the hub has {MaxNodes} computers");
                 return;
             }
 
+            if (LabNodes.First(_options.Folder, name, _options.Now()) is not { } open)
+            {
+                await Refuse("late", "the first key is not valid any more");
+                return;
+            }
+
             var key = RandomNumberGenerator.GetBytes(32);
+            LabNodes.SetOffer(_options.Folder, open.First, key);
             var answer = LabEnrolment.Step("key");
             answer.Header["key"] = Convert.ToBase64String(key);
             await channel.SendAsync(answer, timeout.Token);
@@ -1375,36 +1398,84 @@ public sealed class LabHub
                 return;
             }
 
-            // still open, and nobody else took the name meanwhile
-            if (LabNodes.Enrolment(_options.Folder, _options.Now()) is null || !LabNodes.Add(_options.Folder, name, key, _options.Now(), address))
+            if (!LabNodes.Take(_options.Folder, name, key, _options.Now(), address))
             {
-                await Refuse("known", "the enrolment was closed, or the name got a key meanwhile");
+                await Refuse("late", "the first key is not valid any more");
                 return;
             }
 
-            Note($"{name} enrolled from {address} ({all.Count + 1} computers have a key)");
+            Note($"{name} enrolled from {address} ({LabNodes.List(_options.Folder).Count} computers have their own key)");
             await channel.SendAsync(LabEnrolment.Step("done"), timeout.Token);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or LabProtocolException or OperationCanceledException or InvalidOperationException or SocketException)
         {
             if (!cancel.IsCancellationRequested)
             {
-                Note($"enrolment of {name} from {address} did not finish: {e.Message}");
+                Note($"enrolment of {name} from {address} did not finish ({e.Message}); its first key stays valid");
+            }
+        }
+        finally
+        {
+            if (first)
+            {
+                lock (_gate)
+                {
+                    _enrolments.Remove(name);
+                }
             }
         }
     }
 
-    // the enrolled computers for the console, and until when the enrolment is open
-    private JsonObject NodesJson() => new()
+    // a refused enrolment for the console: the last one of each name, a hundred names at most
+    private void AlertOf(string name, string address, string reason)
     {
-        ["open_until"] = LabNodes.Enrolment(_options.Folder, _options.Now())?.Until.ToString("o", CultureInfo.InvariantCulture),
-        ["list"] = new JsonArray([.. LabNodes.List(_options.Folder).Select(n => (JsonNode?)new JsonObject
+        if (!LabNodes.IsName(name))
         {
-            ["name"] = n.Name,
-            ["enrolled"] = n.Enrolled.ToString("o", CultureInfo.InvariantCulture),
-            ["address"] = n.Address,
-        })]),
-    };
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_alerts.Count >= 100 && !_alerts.ContainsKey(name))
+            {
+                return;
+            }
+
+            _alerts[name] = new JsonObject
+            {
+                ["name"] = name,
+                ["address"] = address,
+                ["reason"] = reason,
+                ["time"] = _options.Now().ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+                ["count"] = (_alerts.GetValueOrDefault(name)?["count"]?.GetValue<int>() ?? 0) + 1,
+            };
+        }
+    }
+
+    // for the console (under the gate): the enrolled computers, the ones without a key with the time their first key
+    // is valid, and the refused enrolments
+    private JsonObject NodesJson()
+    {
+        var nodes = LabNodes.List(_options.Folder);
+        var first = LabNodes.FirstKeys(_options.Folder, _options.Now());
+        var missing = _agents.Values.Where(a => !a.Uninstalled).Select(a => a.Name).Concat(first.Select(f => f.Name)).Distinct(StringComparer.OrdinalIgnoreCase)
+            .Where(n => !nodes.Any(e => string.Equals(e.Name, n, StringComparison.OrdinalIgnoreCase))).Order(StringComparer.OrdinalIgnoreCase);
+        return new JsonObject
+        {
+            ["list"] = new JsonArray([.. nodes.Select(n => (JsonNode?)new JsonObject
+            {
+                ["name"] = n.Name,
+                ["enrolled"] = n.Enrolled.ToString("o", CultureInfo.InvariantCulture),
+                ["address"] = n.Address,
+            })]),
+            ["missing"] = new JsonArray([.. missing.Select(n => (JsonNode?)new JsonObject
+            {
+                ["name"] = n,
+                ["until"] = first.FirstOrDefault(f => string.Equals(f.Name, n, StringComparison.OrdinalIgnoreCase))?.Until.ToString("o", CultureInfo.InvariantCulture),
+            })]),
+            ["alerts"] = new JsonArray([.. _alerts.Values.OrderByDescending(a => a["time"]!.GetValue<string>(), StringComparer.Ordinal).Select(a => (JsonNode?)a.DeepClone())]),
+        };
+    }
 
     private JsonObject ReleaseNode(string name, string console)
     {
@@ -1575,6 +1646,13 @@ public sealed class LabHub
                     return Diagnoses(header["computer"]?.GetValue<string>());
                 case "node-release":
                     return ReleaseNode(header["name"]?.GetValue<string>() ?? "", console);
+                case "node-alerts-seen":
+                    lock (_gate)
+                    {
+                        _alerts.Clear();
+                    }
+
+                    return new JsonObject { ["ok"] = true };
                 case "restart":
                     RestartAsked = true;
                     Note($"console {console}: restart of the hub");

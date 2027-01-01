@@ -12,7 +12,7 @@ public enum LabRole : byte
     Agent = 1,
     Console = 2,
 
-    /// <summary>A computer that asks for a key of its own with the enrolment key (see <see cref="LabNodes"/>); nothing else.</summary>
+    /// <summary>A computer that asks for a key of its own with its first key (see <see cref="LabNodes"/>); nothing else.</summary>
     Enroll = 3,
 }
 
@@ -183,10 +183,10 @@ public sealed class LabChannel : IDisposable
         }
 
         byte[] said = [.. hello, .. head, .. rest];
-        var key = keyOf(role, name) ?? throw new LabProtocolException($"no key for the {RoleName(role)} \"{name}\"");
+        var key = keyOf(role, name) ?? throw new LabUnknownKeyException(role, name, known: false);
         if (!CryptographicOperations.FixedTimeEquals(Mac(key, "client"u8, said), proof))
         {
-            throw new LabProtocolException($"the key of the {RoleName(role)} \"{name}\" does not fit");
+            throw new LabUnknownKeyException(role, name, known: true);
         }
 
         said = [.. said, .. proof];
@@ -344,13 +344,6 @@ public sealed class LabChannel : IDisposable
         }
     }
 
-    private static string RoleName(LabRole role) => role switch
-    {
-        LabRole.Agent => "computer",
-        LabRole.Console => "console",
-        _ => "enrolment of",
-    };
-
     private static void WriteStart(byte[] target)
     {
         Magic.CopyTo(target, 0);
@@ -411,6 +404,17 @@ public class LabProtocolException(string message) : Exception(message);
 
 /// <summary>The server does not take the key of this computer or console.</summary>
 public sealed class LabRefusedException() : LabProtocolException("the server refused the key");
+
+/// <summary>The hub's side: somebody said a role and a name without the right key (or there is none for it).</summary>
+public sealed class LabUnknownKeyException(LabRole role, string name, bool known) : LabProtocolException(
+    (known ? "the key does not fit: " : "there is no key for it: ") + role switch { LabRole.Agent => "computer", LabRole.Console => "console", _ => "enrolment of" } + $" \"{name}\"")
+{
+    public LabRole Role { get; } = role;
+
+    public string Name { get; } = name;
+
+    public bool Known { get; } = known;
+}
 
 /// <summary>The other end went away before it said who it is: a program of an older version, or only a look at the port.</summary>
 public sealed class LabSilentException() : LabProtocolException("it went away without saying who it is (a program older than 0.7.0?)");

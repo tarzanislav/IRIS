@@ -96,6 +96,10 @@ public sealed class LabConsoleClient : IDisposable
     public async Task<bool> ReleaseNodeAsync(string name, CancellationToken cancel) =>
         (await Server("node-release", new JsonObject { ["name"] = name }, cancel))["ok"]?.GetValue<bool>() ?? false;
 
+    /// <summary>The refused enrolments were seen: the hub forgets them (its log keeps them).</summary>
+    public async Task<bool> NodeAlertsSeenAsync(CancellationToken cancel) =>
+        (await Server("node-alerts-seen", [], cancel))["ok"]?.GetValue<bool>() ?? false;
+
     /// <summary>
     /// Asks the hub to give a newer program to the computers ("*" = all, or one by name) between rounds; returns how
     /// many it marked.

@@ -504,6 +504,13 @@ public sealed class MainWindow : Window, IConsoleActions
         return sent;
     }
 
+    public async Task<bool> NodeAlertsSeen()
+    {
+        var done = await AskServer<bool>(c => c.NodeAlertsSeenAsync, 10);
+        await Refresh();
+        return done;
+    }
+
     public async Task<bool> ReleaseNode(string name)
     {
         var done = await AskServer<bool>(c => cancel => c.ReleaseNodeAsync(name, cancel), 10);
