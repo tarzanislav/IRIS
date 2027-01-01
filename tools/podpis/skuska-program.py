@@ -189,7 +189,7 @@ def signing(life, folder, stick):
     # a run without the mark of a trial takes no trial keys
     life.run("podpisat", folder, lines=("",) if life.scripts else (), ok=False, has="zo skúšky" if life.scripts else "len Windows")
     if life.scripts:
-        life.run("podpisat", folder, lines=("x",), ok=False, has="stlač len Enter")
+        life.run("podpisat", folder, lines=("x",), ok=False, has="len Enter")  # cmd may print its own texts in another code page
     return first
 
 
