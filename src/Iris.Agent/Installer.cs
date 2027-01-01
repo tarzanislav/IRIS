@@ -134,7 +134,7 @@ internal static partial class Installer
         say("[5/6] Inštalujem program a službu…");
         var exe = PlaceProgram(package);
         Run("sc.exe", $"create {ServiceName} binPath= \"\\\"{exe}\\\" service\" start= delayed-auto DisplayName= \"IRIS – učenie v noci\"");
-        Run("sc.exe", $"description {ServiceName} \"IRIS: učenie čítania textu (OCR) mimo vyučovania, pri polovičnom výkone. Ovláda ho správca učebne.\"");
+        Run("sc.exe", $"description {ServiceName} \"IRIS: učenie čítania textu (OCR) v čase, keď sa počítač nepoužíva. Ovláda ho správca výpočtovej siete IRIS.\"");
         Run("sc.exe", $"failure {ServiceName} reset= 86400 actions= restart/10000/restart/60000/restart/300000");
         Run("sc.exe", $"start {ServiceName}");
         WakeOnLan();

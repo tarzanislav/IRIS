@@ -89,14 +89,15 @@ internal static class ConsoleInstall
         // the key folder beside the program: only the new key in it
         var keys = Path.Combine(Path.GetDirectoryName(target)!, KeyFolder.DefaultName);
         KeyFolder.Make(keys);
-        var text = File.ReadAllText(keyFile);
-        foreach (var before in Directory.GetFiles(keys, "*.key"))
+        var mine = Path.Combine(keys, (keyName ?? "konzola") + ".key");
+        File.Delete(mine + ".new");
+        LabKeys.WriteNew(mine + ".new", File.ReadAllText(keyFile)); // safely here before any other goes
+        foreach (var before in Directory.GetFiles(keys, "*.key").Where(k => k.EndsWith(".key", StringComparison.OrdinalIgnoreCase)))
         {
             File.Delete(before);
         }
 
-        var mine = Path.Combine(keys, (keyName ?? "konzola") + ".key");
-        LabKeys.WriteNew(mine, text);
+        File.Move(mine + ".new", mine);
         (settings.KeyFile, settings.KeyFolder) = ("", keys);
         settings.Save();
         if (old is null && folder is null)
