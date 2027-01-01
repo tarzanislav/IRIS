@@ -47,3 +47,35 @@ jobs:
             sudo losetup -f "$RUNNER_TEMP/$label.img"
           done
           docker run --rm --network none --privileged -v /dev:/dev -v "$PWD:/src:ro" podpis python3 -I /src/tools/podpis/skuska.py --usb
+
+  # the guide of the owner on the very image it names: its commands on the console, no network card, four USB sticks
+  live:
+    name: Signing tools (the live image of Debian 13)
+    runs-on: ubuntu-24.04
+    if: github.event_name != 'pull_request'
+    timeout-minutes: 30
+    env:
+      ISO: debian-live-13.8.0-amd64-standard.iso
+      ISO_SHA256: fc9822eea307a45ad3ff0ab4649c977658710c681cadbf2ae5efef4347c67394
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The image
+        run: |
+          base=https://cdimage.debian.org/debian-cd/current-live/amd64/iso-hybrid
+          curl -sSfL "$base/$ISO" -o live.iso || curl -sSfL "https://cdimage.debian.org/cdimage/archive/13.8.0-live/amd64/iso-hybrid/$ISO" -o live.iso
+          echo "$ISO_SHA256  live.iso" | sha256sum -c
+          sudo apt-get update -q && sudo apt-get install -y -q --no-install-recommends qemu-system-x86 dosfstools mtools >/dev/null
+          mkdir iso sticks
+          sudo mount -o loop,ro live.iso iso
+          cp "$(ls iso/live/vmlinuz* | head -1)" vmlinuz
+          cp "$(ls iso/live/initrd* | head -1)" initrd
+          for label in PRENOS 1 2 3; do
+            truncate -s 64M "sticks/$label.img"
+            mkfs.vfat -F 32 -n "IRIS-$label" "sticks/$label.img" >/dev/null
+          done
+          mcopy -i sticks/PRENOS.img tools/podpis/{kluce-vytvorit.sh,podpisat.sh,podpis.py,nacvik-manifest.json} ::
+          sudo chmod 666 /dev/kvm
+      - name: The commands of the guide
+        run: python3 -I tools/podpis/skuska-live.py vmlinuz initrd live.iso sticks
