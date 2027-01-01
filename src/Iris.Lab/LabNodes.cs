@@ -11,24 +11,89 @@ namespace Iris.Lab;
 public sealed record LabNode(string Name, DateTime Enrolled, string Address);
 
 /// <summary>
+/// The first key of one computer, with which it gets its own: 160 random bits, for its name only, for one enrolment and
+/// at most a day. It goes to the computer as a small file beside the installer, or as a code to paste.
+/// </summary>
+public sealed record FirstKey(string Name, byte[] Key, DateTime Until)
+{
+    public const string Extension = ".prvotny";
+    public const int Length = 20;
+    private const string Letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+    /// <summary>The name of its file: the computer's name and ".prvotny".</summary>
+    public string FileName => Name.ToUpperInvariant() + Extension;
+
+    /// <summary>The key as a code: 32 letters and digits (base32) in groups of four.</summary>
+    public string Code
+    {
+        get
+        {
+            var text = new System.Text.StringBuilder();
+            for (var i = 0; i < Key.Length * 8 / 5; i++)
+            {
+                var value = 0;
+                for (var bit = i * 5; bit < (i * 5) + 5; bit++)
+                {
+                    value = (value << 1) | ((Key[bit / 8] >> (7 - (bit % 8))) & 1);
+                }
+
+                text.Append(i > 0 && i % 4 == 0 ? "-" : "").Append(Letters[value]);
+            }
+
+            return text.ToString();
+        }
+    }
+
+    /// <summary>Reads a code as a person pastes or types it: case, spaces and hyphens do not matter.</summary>
+    public static byte[] FromCode(string code)
+    {
+        var letters = code.Where(c => !char.IsWhiteSpace(c) && c is not ('-' or '–')).Select(char.ToUpperInvariant).ToList();
+        if (letters.Count != Length * 8 / 5 || letters.Any(c => !Letters.Contains(c, StringComparison.Ordinal)))
+        {
+            throw new FormatException("a first key is a code of 32 letters and digits");
+        }
+
+        var key = new byte[Length];
+        for (var bit = 0; bit < Length * 8; bit++)
+        {
+            if (((Letters.IndexOf(letters[bit / 5], StringComparison.Ordinal) >> (4 - (bit % 5))) & 1) != 0)
+            {
+                key[bit / 8] |= (byte)(0x80 >> (bit % 8));
+            }
+        }
+
+        return key;
+    }
+
+    /// <summary>The text of its file.</summary>
+    public string ToText() => $"IRIS prvotny kluc\npocitac {Name}\nplati do {LabNodes.Iso(Until)}\nkod {Code}\n";
+
+    public static FirstKey Parse(string text)
+    {
+        var lines = text.Split('\n').Select(l => l.Trim()).ToList();
+        string Of(string label) => lines.FirstOrDefault(l => l.StartsWith(label, StringComparison.Ordinal))?[label.Length..].Trim() ?? "";
+        return lines[0] == "IRIS prvotny kluc" && LabNodes.IsName(Of("pocitac ")) && LabNodes.Time(Of("plati do ")) is { } until
+            ? new FirstKey(Of("pocitac "), FromCode(Of("kod ")), until)
+            : throw new FormatException("this is not a first key of a computer");
+    }
+}
+
+/// <summary>
 /// The keys of the computers on the hub: every computer has its own (32 random bytes, <c>nodes/&lt;NAME&gt;.key</c>, only
-/// for the hub's user), so one computer can be let go without the others. A computer gets its key by enrolment: for a
-/// few hours the hub takes an enrolment key (<c>enroll.key</c>), which is the same in the package for all computers; a
-/// computer logs in with it once, the hub makes a key for its name and the computer uses only that one from then on.
-/// A name that has a key is not enrolled again until its key is released.
+/// for the hub's user), so one computer can be let go without the others. A computer gets it by enrolment with its
+/// <see cref="FirstKey"/> (<c>enroll/&lt;NAME&gt;.prvotny</c>), which then disappears. A name that has a key is not
+/// enrolled again until its key is released.
 /// </summary>
 public static class LabNodes
 {
-    public const string EnrollFile = "enroll.key";
-
-    /// <summary>The longest time an enrolment may be open.</summary>
+    /// <summary>The longest time a first key may be valid.</summary>
     public const double MaxHours = 24;
 
-    private const string Until = "enroll until ";
+    private const string Offer = "ponuka ";
 
     public static string Folder(string hubFolder) => Path.Combine(hubFolder, "nodes");
 
-    public static string EnrollPath(string hubFolder) => Path.Combine(hubFolder, EnrollFile);
+    public static string EnrollFolder(string hubFolder) => Path.Combine(hubFolder, "enroll");
 
     /// <summary>A name of a computer that may have a key: letters without accents, digits, '-', '_' and '.', at most 63.</summary>
     public static bool IsName(string name) =>
@@ -36,6 +101,8 @@ public static class LabNodes
 
     // computers are named without regard to case, the files of Linux are not: one spelling for all
     private static string PathOf(string hubFolder, string name) => Path.Combine(Folder(hubFolder), name.ToUpperInvariant() + ".key");
+
+    private static string FirstPath(string hubFolder, string name) => Path.Combine(EnrollFolder(hubFolder), name.ToUpperInvariant() + FirstKey.Extension);
 
     /// <summary>The key the hub expects from this computer, or null (not enrolled, released, or not a name).</summary>
     public static byte[]? Key(string hubFolder, string name)
@@ -116,54 +183,66 @@ public static class LabNodes
         return [.. list.OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
-    /// <summary>Opens the enrolment: a new enrolment key for some hours; the one before stops working.</summary>
-    public static (byte[] Key, DateTime Until) StartEnrolment(string hubFolder, double hours, DateTime now)
+    /// <summary>
+    /// A first key for a computer, valid for some hours; one that is still valid stays as it is. Null when the computer
+    /// has its own key already.
+    /// </summary>
+    public static FirstKey? MakeFirst(string hubFolder, string name, double hours, DateTime now)
     {
+        if (!IsName(name))
+        {
+            throw new ArgumentException($"\"{name}\" is not a name of a computer (letters without accents, digits, '-', '_', '.', at most 63)");
+        }
+
         if (!(hours is > 0 and <= MaxHours))
         {
-            throw new ArgumentException($"an enrolment may be open for up to {MaxHours} hours");
+            throw new ArgumentException($"a first key may be valid for up to {MaxHours} hours");
         }
 
-        var key = RandomNumberGenerator.GetBytes(32);
-        var until = now.ToUniversalTime().AddHours(hours);
-        StopEnrolment(hubFolder);
-        LabKeys.WriteNew(EnrollPath(hubFolder), EnrollText(key, until));
-        return (key, until);
-    }
-
-    /// <summary>The text of an enrolment key file (the same on the hub and in the package for the computers).</summary>
-    public static string EnrollText(byte[] key, DateTime until) => $"{Convert.ToBase64String(key)}\n{Until}{Iso(until)}\n";
-
-    /// <summary>Closes the enrolment and deletes its key; false when none was open.</summary>
-    public static bool StopEnrolment(string hubFolder)
-    {
-        var path = EnrollPath(hubFolder);
-        if (!File.Exists(path))
+        if (File.Exists(PathOf(hubFolder, name)))
         {
-            return false;
+            return null;
         }
 
-        File.Delete(path);
-        return true;
+        if (First(hubFolder, name, now) is { } there)
+        {
+            return there.First;
+        }
+
+        LabKeys.CreatePrivateFolder(EnrollFolder(hubFolder));
+        var first = new FirstKey(name, RandomNumberGenerator.GetBytes(FirstKey.Length), now.ToUniversalTime().AddHours(hours));
+        LabKeys.WriteNew(FirstPath(hubFolder, name), first.ToText());
+        return first;
     }
 
-    /// <summary>The enrolment key while the enrolment is open, or null; one whose time is over is deleted.</summary>
-    public static (byte[] Key, DateTime Until)? Enrolment(string hubFolder, DateTime now)
+    /// <summary>
+    /// The first key of a computer while it is valid, with the key that was offered to the computer and not confirmed yet
+    /// (or null). One whose time is over is deleted.
+    /// </summary>
+    public static (FirstKey First, byte[]? Offered)? First(string hubFolder, string name, DateTime now)
     {
+        if (!IsName(name))
+        {
+            return null;
+        }
+
         try
         {
-            if (!File.Exists(EnrollPath(hubFolder)))
+            var path = FirstPath(hubFolder, name);
+            if (!File.Exists(path))
             {
                 return null;
             }
 
-            var open = ReadEnrolment(EnrollPath(hubFolder));
-            if (now.ToUniversalTime() < open.Until)
+            var text = File.ReadAllText(path);
+            var first = FirstKey.Parse(text);
+            if (now.ToUniversalTime() < first.Until)
             {
-                return open;
+                var offer = text.Split('\n').FirstOrDefault(l => l.StartsWith(Offer, StringComparison.Ordinal));
+                return (first, offer is null ? null : Convert.FromBase64String(offer[Offer.Length..].Trim()));
             }
 
-            StopEnrolment(hubFolder);
+            File.Delete(path);
         }
         catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException)
         {
@@ -172,43 +251,87 @@ public static class LabNodes
         return null;
     }
 
-    /// <summary>Reads an enrolment key file; any other key file is refused.</summary>
-    public static (byte[] Key, DateTime Until) ReadEnrolment(string path)
+    /// <summary>The first keys that are valid and not used yet, by the names of their computers.</summary>
+    public static IReadOnlyList<FirstKey> FirstKeys(string hubFolder, DateTime now) =>
+        Directory.Exists(EnrollFolder(hubFolder))
+            ? [.. Directory.GetFiles(EnrollFolder(hubFolder), "*" + FirstKey.Extension).Select(f => First(hubFolder, Path.GetFileNameWithoutExtension(f), now)?.First)
+                .OfType<FirstKey>().OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase)]
+            : [];
+
+    /// <summary>Takes back every first key that was not used; returns how many.</summary>
+    public static int StopEnrolment(string hubFolder)
     {
-        var line = File.ReadAllLines(path).Select(l => l.Trim()).FirstOrDefault(l => l.StartsWith(Until, StringComparison.Ordinal));
-        return line is not null && Time(line[Until.Length..]) is { } until
-            ? (LabKeys.Read(path), until)
-            : throw new FormatException("this is not an enrolment key");
+        var files = Directory.Exists(EnrollFolder(hubFolder)) ? Directory.GetFiles(EnrollFolder(hubFolder)) : [];
+        foreach (var file in files)
+        {
+            File.Delete(file);
+        }
+
+        return files.Length;
     }
 
-    private static string Iso(DateTime time) => time.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+    /// <summary>Keeps the key offered to a computer until it confirms it, or uses it for the first time.</summary>
+    internal static void SetOffer(string hubFolder, FirstKey first, byte[] key)
+    {
+        var path = FirstPath(hubFolder, first.Name);
+        File.Delete(path + ".new");
+        LabKeys.WriteNew(path + ".new", first.ToText() + $"{Offer}{Convert.ToBase64String(key)}\n");
+        File.Move(path + ".new", path, overwrite: true);
+    }
 
-    private static DateTime? Time(string text) =>
+    /// <summary>
+    /// The offered key becomes the key of the computer and its first key is gone; false when this key is not the one
+    /// offered last, or the first key is not valid any more.
+    /// </summary>
+    internal static bool Take(string hubFolder, string name, byte[] key, DateTime now, string address)
+    {
+        if (First(hubFolder, name, now) is not { Offered: { } offered } open || !CryptographicOperations.FixedTimeEquals(offered, key)
+            || !Add(hubFolder, open.First.Name, key, now, address))
+        {
+            return false;
+        }
+
+        File.Delete(FirstPath(hubFolder, name));
+        return true;
+    }
+
+    /// <summary>The names of the computers the hub has met, without the ones IRIS was uninstalled from.</summary>
+    public static IReadOnlyList<string> Known(string hubFolder)
+    {
+        var path = Path.Combine(hubFolder, "computers.json");
+        return File.Exists(path) && JsonNode.Parse(File.ReadAllText(path)) is JsonObject json
+            ? [.. json["computers"]?.AsArray().Where(c => c?["uninstalled"]?.GetValue<bool>() != true).Select(c => c?["name"]?.GetValue<string>() ?? "").Where(n => n.Length > 0).Order(StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<string>()]
+            : [];
+    }
+
+    internal static string Iso(DateTime time) => time.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    internal static DateTime? Time(string text) =>
         DateTime.TryParseExact(text, "yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var t) ? t : null;
 }
 
-/// <summary>Why the hub did not enrol a computer: "known" (the name has a key), "name" (not a name it takes), "full".</summary>
+/// <summary>Why the hub did not finish an enrolment: "busy" (the same first key is being used elsewhere), "full", "late".</summary>
 public sealed class LabEnrolmentException(string code, string message) : LabProtocolException(message)
 {
     public string Code { get; } = code;
 }
 
 /// <summary>
-/// The computer's side of the enrolment: in the encrypted channel it asks for a key with the enrolment key, keeps the
-/// key it gets, says so, and only then does the hub take the key as valid – so neither side is left with a key the
-/// other does not have.
+/// The computer's side of the enrolment: in the encrypted channel it asks for its own key with its first key, keeps the
+/// key it gets and says so; then the hub takes the key as valid and the first key is gone. When the connection ends
+/// before that, the first key stays valid until the computer uses its own key for the first time.
 /// </summary>
 public static class LabEnrolment
 {
     /// <summary>
     /// Enrols this computer. <paramref name="keep"/> stores the key before the hub makes it valid. When the connection
-    /// ends between the two, <see cref="WorksAsync"/> tells whether the kept key is the valid one.
+    /// ends after that, <see cref="WorksAsync"/> uses the kept key for the first time, which makes it valid too.
     /// </summary>
-    public static async Task<byte[]> EnrolAsync(string hub, int port, string name, byte[] enrollKey, Action<byte[]> keep, CancellationToken cancel)
+    public static async Task<byte[]> EnrolAsync(string hub, int port, string name, byte[] firstKey, Action<byte[]> keep, CancellationToken cancel)
     {
         using var client = new TcpClient { NoDelay = true };
         await client.ConnectAsync(hub, port, cancel);
-        using var channel = await LabChannel.ConnectAsync(client.GetStream(), LabRole.Enroll, name, enrollKey, cancel);
+        using var channel = await LabChannel.ConnectAsync(client.GetStream(), LabRole.Enroll, name, firstKey, cancel);
         channel.ReceiveLimit = 4096;
         await channel.SendAsync(Step("ask"), cancel);
         var answer = await Next(channel, "key", cancel);

@@ -161,22 +161,50 @@ public sealed class ServicePage : ConsolePage
     {
         var panel = new StackPanel();
         var nodes = (data.Snapshot?["nodes"]?["list"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
-        panel.Children.Add(Ui.Heading("Zapísané počítače", $"{Count(nodes.Count)} s vlastným kľúčom; počet má sedieť s počtom počítačov, kde ste IRIS nainštalovali"));
-        var open = DateTime.TryParse(Ui.String(data.Snapshot?["nodes"]?["open_until"]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var until);
-        panel.Children.Add(Ui.Text(open
-            ? $"Zápis je otvorený do {until.ToLocalTime():d. M. HH:mm}. Zavriete ho na serveri príkazom iris-hub enroll stop."
-            : "Zápis je zatvorený: nový počítač sa teraz nezapíše. Otvoríte ho na serveri príkazom iris-hub enroll start.", 13, bold: open, brush: open ? "Accent" : "TextMuted"));
+        var missing = (data.Snapshot?["nodes"]?["missing"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        var alerts = (data.Snapshot?["nodes"]?["alerts"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        panel.Children.Add(Ui.Heading("Zapísané počítače", $"{Count(nodes.Count)} s vlastným kľúčom, {missing.Count} bez neho"));
+        if (alerts.Count > 0)
+        {
+            panel.Children.Add(Ui.Text("Odmietnuté pokusy o zápis – skontrolujte ich:", 13, bold: true, brush: "Danger"));
+            foreach (var alert in alerts)
+            {
+                panel.Children.Add(Ui.Text($"{Ui.String(alert["name"])} z {Ui.String(alert["address"])} · {When(alert["time"])} · {Ui.String(alert["reason"]) switch
+                {
+                    "used" => "počítač s týmto názvom už kľúč má: prvotný kľúč niekto použil druhýkrát",
+                    "busy" => "dva počítače naraz s rovnakým prvotným kľúčom",
+                    "key" => "nesprávny prvotný kľúč",
+                    "none" => "pre tento názov nie je platný prvotný kľúč",
+                    "late" => "prvotný kľúč medzitým prestal platiť",
+                    var other => other,
+                }}{(Ui.Value(alert["count"]) > 1 ? $" ({Ui.Number(alert["count"])}×)" : "")}", 13, brush: "Danger"));
+            }
+
+            panel.Children.Add(Ui.Small("Videl som, skryť", async () =>
+            {
+                if (Actions is not null && await Actions.NodeAlertsSeen())
+                {
+                    Redraw(data, _nodesHost);
+                }
+            }));
+        }
+
+        if (missing.Count > 0)
+        {
+            panel.Children.Add(Ui.Text("Nezapísané: " + string.Join(", ", missing.Select(m => $"{Display(data, Ui.String(m["name"]) ?? "")}{(Ui.String(m["until"]) is null ? "" : $" (prvotný kľúč platí do {When(m["until"])})")}"))
+                + ". Prvotný kľúč vytvoríte na serveri príkazom iris-hub enroll.", 13, brush: "TextMuted"));
+        }
+
         foreach (var node in nodes)
         {
             var name = Ui.String(node["name"]) ?? "";
             var agent = data.Agent(name);
             var shown = agent is null || Ui.Name(agent) == name ? name : $"{Ui.Name(agent)} ({name})";
-            var when = DateTime.TryParse(Ui.String(node["enrolled"]), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t.ToLocalTime().ToString("d. M. yyyy HH:mm", CultureInfo.InvariantCulture) : "?";
             var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
             var release = Ui.Small("Uvoľniť…", () => _ = Release(data, name, shown), danger: true);
             DockPanel.SetDock(release, Dock.Right);
             row.Children.Add(release);
-            var text = Ui.Text($"{shown} · zapísaný {when} z {Ui.String(node["address"])} · {(agent?["connected"]?.GetValue<bool>() == true ? "pripojený" : "nepripojený")}", 13);
+            var text = Ui.Text($"{shown} · zapísaný {When(node["enrolled"])} z {Ui.String(node["address"])} · {(agent?["connected"]?.GetValue<bool>() == true ? "pripojený" : "nepripojený")}", 13);
             text.VerticalAlignment = VerticalAlignment.Center;
             row.Children.Add(text);
             panel.Children.Add(row);
@@ -185,9 +213,12 @@ public sealed class ServicePage : ConsolePage
         return panel;
     }
 
+    private static string When(JsonNode? time) =>
+        DateTime.TryParse(Ui.String(time), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t.ToLocalTime().ToString("d. M. yyyy HH:mm", CultureInfo.InvariantCulture) : "?";
+
     private async Task Release(ConsoleData data, string name, string shown)
     {
-        if (Actions is null || MessageBox.Show($"Uvoľniť kľúč počítača {shown}?\n\nServer ho hneď odpojí a nepustí, kým sa znova nezapíše (nová inštalácia pri otvorenom zápise). "
+        if (Actions is null || MessageBox.Show($"Uvoľniť kľúč počítača {shown}?\n\nServer ho hneď odpojí a nepustí, kým sa znova nezapíše (nová inštalácia s novým prvotným kľúčom). "
                 + "Použite to pri preinštalovaní Windows, výmene počítača, alebo keď názov nepoznáte.", "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
         {
             return;

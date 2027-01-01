@@ -383,8 +383,11 @@ public partial class App : Application
             ["consoles"] = new JsonArray("notebook-skola", "notebook-praca"),
             ["nodes"] = new JsonObject
             {
-                ["open_until"] = DateTime.UtcNow.AddHours(3).ToString("o", CultureInfo.InvariantCulture),
-                ["list"] = new JsonArray([.. Enumerable.Range(1, 18).Select(i => (JsonNode?)new JsonObject
+                ["missing"] = new JsonArray(
+                    new JsonObject { ["name"] = "PC-17", ["until"] = DateTime.UtcNow.AddHours(20).ToString("o", CultureInfo.InvariantCulture) },
+                    new JsonObject { ["name"] = "PC-18", ["until"] = null }),
+                ["alerts"] = new JsonArray(new JsonObject { ["name"] = "PC-04", ["address"] = "10.0.0.66", ["reason"] = "used", ["time"] = DateTime.UtcNow.AddMinutes(-9).ToString("o", CultureInfo.InvariantCulture), ["count"] = 2 }),
+                ["list"] = new JsonArray([.. Enumerable.Range(1, 16).Select(i => (JsonNode?)new JsonObject
                 {
                     ["name"] = $"PC-{i:00}",
                     ["enrolled"] = DateTime.UtcNow.AddMinutes(-i * 4).ToString("o", CultureInfo.InvariantCulture),
