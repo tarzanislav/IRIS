@@ -1,5 +1,5 @@
 # The console's button "update the server": the hub (not root) writes /var/lib/iris-hub/update-request, and this
-# starts the updater at once; the updater removes the file.
+# starts the updater at once; the updater removes the file. Nothing else starts it.
 [Unit]
 Description=IRIS hub – update asked by the console
 

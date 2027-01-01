@@ -17,7 +17,7 @@ dostalo do verejného učenia, repozitára alebo vydania.
   pripnutej pamäti a po použití sa zmaže.
 
 ## Stena
-- Server učebne **odmietne** štartovací model alebo model, ktorý je trezorom, zapečateným súborom alebo má v hlavičke
+- Server výpočtovej siete **odmietne** štartovací model alebo model, ktorý je trezorom, zapečateným súborom alebo má v hlavičke
   značku súkromného učenia (`Vault.HoldsPrivate`).
 - Zapečatený adaptér sa **nedá načítať ako obyčajný** (aplikácia, Učebňa, server) – len príkazmi nižšie s heslom.
 - Preklad so súkromným adaptérom **nezapisuje do pamäte prekladov** (tá slúži aj verejnému učeniu) a vypíše
@@ -44,4 +44,4 @@ Páry: jeden na riadok, `veta TAB preklad` (UTF-8).
   súkromné učenie len na počítačoch, ku ktorým sa nikto iný nedostane.
 - Heslo nezapisujte do súborov ani skriptov. Pri presmerovanom vstupe sa číta prvý riadok (napr. z bezpečného
   správcu hesiel), ale nikdy nie ako argument príkazu.
-- Neskôr (dohodnuté): súkromné učenie aj na nevyužívaných PC v učebni s kľúčom len v RAM v noci – najprv informovať ČNK.
+- Neskôr (dohodnuté): súkromné učenie aj na nevyužívaných PC vo výpočtovej sieti s kľúčom len v RAM v noci – najprv informovať ČNK.

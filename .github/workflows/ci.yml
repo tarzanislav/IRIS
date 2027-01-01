@@ -197,15 +197,15 @@ jobs:
           name: console-pictures
           path: ${{ runner.temp }}/console/
           retention-days: 14
-      # the programs of the classroom learning to try out (Actions → this run → Artifacts); a release comes only with
+      # the programs of the computing network to try out (Actions → this run → Artifacts); a release comes only with
       # the owner's consent
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: iris-ucebna-windows
+          name: iris-siet-windows
           path: |
             out/agent/iris-agent.exe
             out/console/iris-console.exe
-            docs/ucebna.md
+            docs/vypoctova-siet.md
           retention-days: 30
       - name: Hardware script (iris-hw.bat)
         run: |
@@ -382,91 +382,116 @@ jobs:
             dotnet publish src/Iris.Hub -c Release -r "linux-$arch" --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o "out/hub-$arch"
             cp "out/hub-$arch/iris-hub" "out/hub/iris-hub-linux-$arch"
           done
-          cp tools/lab/install.sh tools/lab/uninstall.sh tools/lab/iris-hub.service tools/lab/iris-hub-update.service \
-            tools/lab/iris-hub-update.timer tools/lab/iris-hub-update.path docs/ucebna.md out/hub/
+          cp tools/lab/install.sh tools/lab/uninstall.sh tools/lab/iris-hub*.service tools/lab/iris-hub*.timer tools/lab/iris-hub*.path \
+            docs/vypoctova-siet.md out/hub/
           ls -la out/hub
           echo "::notice title=iris-hub::x64 $(du -m out/hub/iris-hub-linux-x64 | cut -f1) MB, arm64 $(du -m out/hub/iris-hub-linux-arm64 | cut -f1) MB"
-      - name: Install, the hub runs as its own user, keys only for it, the backup folder untouched otherwise
+      # the server as it was before 0.7.0, with everything that has to survive the change
+      - name: The released 0.6.3 with a model, a schedule, two consoles and a backup folder
         run: |
-          set -e
+          base=https://github.com/tarzanislav/IRIS/releases/download/v0.6.3
+          curl -sSfL "$base/iris-hub-0.6.3-linux.tar.gz" -o old.tar.gz
+          curl -sSfL "$base/iris-ocr-train.iris" -o start.iris
+          mkdir old && tar -xzf old.tar.gz -C old
           sudo mkdir -p /srv/share/IRIS && echo "a file of the owner" | sudo tee /srv/share/IRIS/note.txt >/dev/null
-          sudo bash out/hub/install.sh --backup /srv/share/IRIS --options "--round 10"
+          sudo bash old/install.sh --backup /srv/share/IRIS --start start.iris --options "--round 10 --auto-update yes"
+          for name in notebook-a notebook-b; do sudo /opt/iris-hub/iris-hub console-key add "$name"; done
+          echo '{"round":1}' | sudo runuser -u iris-hub -- tee -a /var/lib/iris-hub/rounds.jsonl >/dev/null
+          # what the updater before left there as root
+          sudo mkdir -p /var/lib/iris-hub/updates/0.6.3 && echo old | sudo tee /var/lib/iris-hub/updates/0.6.3/x /var/lib/iris-hub/update-result.json >/dev/null
+          sudo test -f /var/lib/iris-hub/agent.key
+          sudo sha256sum /var/lib/iris-hub/{lab-model.iris,rounds.jsonl,console.key,consoles/*.key} > before.txt
+          cat before.txt
+      - name: Installed over it – the data kept, new keys, nothing of root in the folder of the hub
+        run: |
+          fail() { echo "::error::$*"; sudo journalctl -u iris-hub --no-pager | tail -40; exit 1; }
+          sudo bash out/hub/install.sh | tee change.txt
+          grep -q '^HOTOVO' change.txt || fail "no HOTOVO"
           systemctl is-active iris-hub iris-hub-update.timer iris-hub-update.path
-          [ "$(ps -o user= -C iris-hub | head -1)" = "iris-hub" ] || { echo "::error::the hub does not run as iris-hub"; exit 1; }
-          for i in $(seq 1 20); do ss -ltn | grep -q ':47620 ' && break; sleep 1; done
-          ss -ltn | grep -q ':47620 ' || { echo "::error::the hub does not listen on 47620"; journalctl -u iris-hub --no-pager | tail -40; exit 1; }
-          [ "$(sudo stat -c '%U %a' /var/lib/iris-hub/agent.key)" = "iris-hub 600" ] || { echo "::error::agent.key is not only the hub's"; exit 1; }
-          sudo /opt/iris-hub/iris-hub console-key add notebook-a --out /srv/share/IRIS
-          [ "$(sudo stat -c '%U %a' /var/lib/iris-hub/consoles/notebook-a.key)" = "iris-hub 600" ] || { echo "::error::a console key made by root is not the hub's"; exit 1; }
-          sudo runuser -u iris-hub -- test -r /var/lib/iris-hub/consoles/notebook-a.key || { echo "::error::the hub cannot read the console key"; exit 1; }
-          sudo test -f /srv/share/IRIS/notebook-a.key || { echo "::error::no copy of the console key"; exit 1; }
-          sudo /opt/iris-hub/iris-hub console-key list | grep -qx notebook-a || { echo "::error::the console key is not listed"; exit 1; }
-          sudo /opt/iris-hub/iris-hub console-key remove notebook-a
-          ! sudo test -e /var/lib/iris-hub/consoles/notebook-a.key || { echo "::error::the console key was not removed"; exit 1; }
-          [ "$(sudo stat -c '%a' /var/lib/iris-hub)" = "750" ] || { echo "::error::the data folder is open to others"; exit 1; }
-          sudo runuser -u iris-hub -- test -w /srv/share/IRIS || { echo "::error::the hub cannot write the backup"; exit 1; }
-          [ "$(cat /srv/share/IRIS/note.txt)" = "a file of the owner" ] || { echo "::error::the backup folder was changed"; exit 1; }
-          grep -q -- '--backup /srv/share/IRIS --round 10' /etc/default/iris-hub || { echo "::error::the options were not written"; exit 1; }
-      - name: The updater (as systemd runs it), a second install over the first keeps the data
+          [ "$(ps -o user= -C iris-hub | head -1)" = iris-hub ] || fail "the hub does not run as iris-hub"
+          for _ in $(seq 1 20); do ss -ltn | grep ':47620 ' >/dev/null && break; sleep 1; done
+          ss -ltn | grep ':47620 ' >/dev/null || fail "the hub does not listen on 47620"
+          sudo sha256sum /var/lib/iris-hub/{lab-model.iris,rounds.jsonl,console.key,consoles/*.key} > after.txt
+          diff <(head -2 before.txt) <(head -2 after.txt) || fail "the model or the history changed"
+          [ "$(cut -d' ' -f1 before.txt after.txt | sed -n '3,5p;8,10p' | sort | uniq -d | wc -l)" = 0 ] || fail "a key of a console stayed the same"
+          [ "$(wc -l < after.txt)" = 5 ] || fail "a console lost its key"
+          ! sudo test -e /var/lib/iris-hub/agent.key || fail "the old key of the computers is still there"
+          [ "$(sudo stat -c '%U %a' /var/lib/iris-hub/console.key)" = "iris-hub 600" ] || fail "console.key is not only the hub's"
+          [ "$(sudo stat -c '%U %a' /var/lib/iris-hub)" = "iris-hub 750" ] || fail "the data folder is open to others"
+          [ "$(stat -c '%U %a' /var/lib/iris-hub-updates)" = "root 755" ] || fail "the folder of the updater is not root's"
+          [ -z "$(sudo find /var/lib/iris-hub -user root)" ] || fail "root owns something in the folder of the hub"
+          ! sudo test -e /var/lib/iris-hub/updates || fail "the old folder of the updater stayed"
+          # the new keys handed to the owner, readable only by root, the same as those of the hub
+          [ "$(sudo stat -c '%U %a' /root/iris-kluce-konzol)" = "root 700" ] || fail "the handed keys are open"
+          sudo cmp /root/iris-kluce-konzol/console.key /var/lib/iris-hub/console.key
+          for name in notebook-a notebook-b; do sudo cmp "/root/iris-kluce-konzol/$name.key" "/var/lib/iris-hub/consoles/$name.key"; grep -q "$name.key → konzola $name" change.txt; done
+          grep -qx 'IRIS_HUB_OPTIONS="--backup /srv/share/IRIS --round 10"' /etc/default/iris-hub || fail "the options: $(tail -1 /etc/default/iris-hub)"
+          sudo runuser -u iris-hub -- test -w /srv/share/IRIS || fail "the hub cannot write the backup"
+          [ "$(cat /srv/share/IRIS/note.txt)" = "a file of the owner" ] || fail "the backup folder was changed"
+          [ "$(sudo sh -c 'stat -c "%U %a" /root/iris-hub-pred-0.7.0-*.tar')" = "root 600" ] || fail "no archive of the state before"
+      - name: Again over itself – the same keys; console keys and first keys of computers made by root
         run: |
-          set -e
-          sudo /opt/iris-hub/iris-hub version
-          # the updater asks GitHub for the newest release (built with the key of the releases); a shared runner may be
-          # refused by GitHub's limit for clients without a sign-in – then only that is allowed to fail
-          if ! sudo systemctl start iris-hub-update.service; then
-            journalctl -u iris-hub-update --no-pager | tail -20
-            if journalctl -u iris-hub-update --no-pager | grep -qE 'iris-hub: .*(403|429|rate limit|Forbidden|Too Many)'; then
-              echo "::warning title=Updater::GitHub refused this runner (limit for clients without a sign-in) – the updater itself ran"
-            else
-              echo "::error::the updater failed"; exit 1
-            fi
-          fi
-          journalctl -u iris-hub-update --no-pager | tail -5
-          key=$(sudo sha256sum /var/lib/iris-hub/agent.key)
+          fail() { echo "::error::$*"; exit 1; }
+          key=$(sudo sha256sum /var/lib/iris-hub/console.key)
           sudo bash out/hub/install.sh
-          [ "$(sudo sha256sum /var/lib/iris-hub/agent.key)" = "$key" ] || { echo "::error::a second install changed the keys"; exit 1; }
-          grep -q -- '--backup /srv/share/IRIS' /etc/default/iris-hub || { echo "::error::a second install lost the options"; exit 1; }
-          systemctl is-active iris-hub
-      - name: An older hub updates itself to the newest release and the hub runs the new program afterwards
+          [ "$(sudo sha256sum /var/lib/iris-hub/console.key)" = "$key" ] || fail "a second install changed the key"
+          [ "$(sudo sh -c 'ls /root/iris-hub-pred-0.7.0-*.tar' | wc -l)" = 1 ] || fail "a second install made another archive"
+          grep -q -- '--backup /srv/share/IRIS' /etc/default/iris-hub || fail "a second install lost the options"
+          sudo mkdir -p /root/keys
+          sudo /opt/iris-hub/iris-hub console-key add notebook-c --out /root/keys
+          [ "$(sudo stat -c '%U %a' /var/lib/iris-hub/consoles/notebook-c.key)" = "iris-hub 600" ] || fail "a console key made by root is not the hub's"
+          sudo /opt/iris-hub/iris-hub console-key list | grep -x notebook-c
+          sudo /opt/iris-hub/iris-hub console-key remove notebook-c
+          ! sudo test -e /var/lib/iris-hub/consoles/notebook-c.key || fail "the console key was not removed"
+          sudo /opt/iris-hub/iris-hub enroll add skuska-01 --out /root/keys
+          [ "$(sudo stat -c '%U %a' /root/keys/skuska-01.prvotny)" = "root 600" ] || fail "the first key is open to others"
+          sudo /opt/iris-hub/iris-hub enroll list | tee /dev/stderr | grep skuska-01 >/dev/null
+          sudo /opt/iris-hub/iris-hub enroll stop
+          [ -z "$(sudo find /var/lib/iris-hub -user root)" ] || fail "root owns something in the folder of the hub"
+      - name: The daily look only looks; the updater runs when the console asks
         run: |
-          set -e
-          # this commit's hub built as 0.0.1, so the newest release is newer: it replaces itself and restarts the hub
-          # (0.4.1 replaced the program but could not restart – the bundle was read by its path after the replacement)
-          dotnet publish src/Iris.Hub -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -p:Version=0.0.1 -o out/hub-old
-          sudo systemctl stop iris-hub
-          sudo install -m 0755 out/hub-old/iris-hub /opt/iris-hub/iris-hub
-          sudo systemctl start iris-hub
-          [ "$(sudo /opt/iris-hub/iris-hub version)" = "iris-hub 0.0.1" ] || { echo "::error::the old hub is not in place"; exit 1; }
-          if ! sudo systemctl start iris-hub-update.service; then
-            journalctl -u iris-hub-update --no-pager | tail -20
-            if journalctl -u iris-hub-update --no-pager | grep -qE 'iris-hub: .*(403|429|rate limit|Forbidden|Too Many)'; then
-              echo "::warning title=Updater::GitHub refused this runner – the update from an older hub was not tried"; exit 0
-            fi
-            echo "::error::the update from an older hub failed"; exit 1
-          fi
-          journalctl -u iris-hub-update --no-pager | tail -5
-          new=$(sudo /opt/iris-hub/iris-hub version)
-          [ "$new" != "iris-hub 0.0.1" ] || { echo "::error::the program was not replaced"; exit 1; }
-          for i in $(seq 1 20); do systemctl is-active -q iris-hub && break; sleep 1; done
+          fail() { echo "::error::$*"; sudo journalctl -u iris-hub-check -u iris-hub-update --no-pager | tail -40; exit 1; }
+          [ "$(systemctl show -p Unit --value iris-hub-update.timer)" = iris-hub-check.service ] || fail "the clock starts something else"
+          before=$(sha256sum /opt/iris-hub/iris-hub)
+          # a shared runner may be refused by GitHub's limit for clients without a sign-in: the look then ends with 1, but writes why
+          sudo systemctl start iris-hub-check.service || echo "::warning title=Updater::the look at GitHub ended with an error"
+          sudo cat /var/lib/iris-hub/update-check.json
+          [ "$(sudo stat -c '%U' /var/lib/iris-hub/update-check.json)" = iris-hub ] || fail "the look did not run as the hub"
+          # as the hub does it when the console asks
+          echo '{}' | sudo runuser -u iris-hub -- tee /var/lib/iris-hub/update-request >/dev/null
+          for _ in $(seq 1 60); do sudo test -f /var/lib/iris-hub-updates/update-result.json && break; sleep 1; done
+          sudo cat /var/lib/iris-hub-updates/update-result.json || fail "the updater did not start"
+          ! sudo test -e /var/lib/iris-hub/update-request || fail "the request stayed"
+          [ "$(stat -c '%U' /var/lib/iris-hub-updates/update-result.json)" = root ] || fail "the updater did not run as root"
+          [ "$(sha256sum /opt/iris-hub/iris-hub)" = "$before" ] || fail "the program changed without a newer signed release"
+          [ -z "$(sudo find /var/lib/iris-hub -user root)" ] || fail "root owns something in the folder of the hub"
           systemctl is-active iris-hub
-          pid=$(systemctl show -p MainPID --value iris-hub)
-          exe=$(sudo readlink "/proc/$pid/exe")
-          case "$exe" in *deleted*) echo "::error::the hub still runs the old program ($exe)"; exit 1;; esac
-          echo "::notice title=Update from an older hub::0.0.1 → ${new#iris-hub }, the hub restarted with the new program"
+      - name: Back to the state before, and over it again
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          sudo bash out/hub/install.sh --restore "$(sudo sh -c 'ls /root/iris-hub-pred-0.7.0-*.tar')"
+          [ "$(sudo /opt/iris-hub/iris-hub version)" = "iris-hub 0.6.3" ] || fail "not the program before"
+          sudo sha256sum /var/lib/iris-hub/{lab-model.iris,rounds.jsonl,console.key,consoles/*.key} | diff before.txt - || fail "not the state before"
+          sudo test -f /var/lib/iris-hub/agent.key
+          systemctl is-active iris-hub
+          ! systemctl is-active -q iris-hub-update.timer || fail "the old daily updater runs"
+          sudo bash out/hub/install.sh >/dev/null
+          systemctl is-active iris-hub
       - name: Removal – everything of the hub gone, the data kept until --purge, the backup folder untouched
         run: |
-          set -e
+          fail() { echo "::error::$*"; exit 1; }
           sudo bash /opt/iris-hub/uninstall.sh
-          ! systemctl list-unit-files | grep -q iris-hub || { echo "::error::units left"; exit 1; }
-          if [ -e /opt/iris-hub ] || [ -e /etc/default/iris-hub ] || [ ! -d /var/lib/iris-hub ]; then echo "::error::removal left the program or lost the data"; exit 1; fi
+          [ -z "$(systemctl list-unit-files --no-legend 'iris-hub*')" ] || fail "units left"
+          for left in /opt/iris-hub /etc/default/iris-hub /var/lib/iris-hub-updates; do ! sudo test -e $left || fail "removal left $left"; done
+          sudo test -d /var/lib/iris-hub || fail "removal lost the data"
           sudo bash out/hub/install.sh
           sudo bash /opt/iris-hub/uninstall.sh --purge
-          if [ -e /var/lib/iris-hub ] || id iris-hub 2>/dev/null; then echo "::error::--purge left data or the user"; exit 1; fi
-          [ "$(cat /srv/share/IRIS/note.txt)" = "a file of the owner" ] || { echo "::error::removal touched the backup folder"; exit 1; }
-          echo "::notice title=Classroom server on Linux::installed, ran as iris-hub on 47620, console keys made and taken away, updater ran, reinstalled with the same keys, removed cleanly"
+          if sudo test -e /var/lib/iris-hub || id iris-hub 2>/dev/null; then fail "--purge left data or the user"; fi
+          [ "$(cat /srv/share/IRIS/note.txt)" = "a file of the owner" ] || fail "removal touched the backup folder"
+          echo "::notice title=Classroom server on Linux::over 0.6.3 (model and history kept, new keys), over itself, the look and the updater, back to 0.6.3, removed cleanly"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: iris-ucebna-linux
+          name: iris-siet-linux
           path: out/hub/
           retention-days: 30
 
