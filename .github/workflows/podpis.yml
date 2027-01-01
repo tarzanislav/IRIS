@@ -84,7 +84,7 @@ jobs:
           mkdir "$RUNNER_TEMP/balik"
           cp target/release/iris-podpis.exe ../windows/*.bat "$RUNNER_TEMP/balik/"
           cd "$RUNNER_TEMP/balik"
-          [ "$(ls | wc -l)" -eq 5 ]
+          [ "$(ls | wc -l)" -eq 6 ]
           sha256sum * | tee "$RUNNER_TEMP/SHA256SUMS.txt" "$GITHUB_STEP_SUMMARY"
           mv "$RUNNER_TEMP/SHA256SUMS.txt" .
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

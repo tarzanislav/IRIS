@@ -474,8 +474,9 @@ pub fn show_fingerprint(path: &Path) -> Outcome<()> {
     Ok(())
 }
 
-/// A downloaded release: one whole pair signed its manifest, and the folder holds exactly the files of the manifest.
-pub fn check(folder: &Path, keys: Option<&Path>) -> Outcome<()> {
+/// A downloaded release: one whole pair signed its manifest, and the folder holds exactly the files of the manifest –
+/// or `some` of them, with their sums to compare on another computer.
+pub fn check(folder: &Path, keys: Option<&Path>, some: bool) -> Outcome<()> {
     // never keys out of the checked folder: whoever changed the files could have put them there
     let beside = || {
         std::env::current_exe()
@@ -514,9 +515,14 @@ pub fn check(folder: &Path, keys: Option<&Path>) -> Outcome<()> {
         let path = folder.join(&file.name);
         if !path.is_file() {
             missing += 1;
-            println!("  chýba      {}", file.name);
+            if !some {
+                println!("  chýba      {}", file.name);
+            }
         } else if file_sum(&path).is_ok_and(|found| found == (file.size, file.sha256.clone())) {
             println!("  v poriadku {}", file.name);
+            if some {
+                println!("             SHA-256 {}", file.sha256);
+            }
         } else {
             changed += 1;
             println!("  ZMENENÝ    {}", file.name);
@@ -534,12 +540,16 @@ pub fn check(folder: &Path, keys: Option<&Path>) -> Outcome<()> {
     for name in &extra {
         println!("  NEPODPÍSANÝ {name}");
     }
-    if changed + missing + extra.len() > 0 {
+    let present = release.files.len() - missing;
+    if changed + extra.len() > 0 || (missing > 0 && !some) || present == 0 {
         return refuse(format!(
             "Nesedí: zmenené {changed}, chýbajúce {missing}, nepodpísané {}. Nič z priečinka nepoužívaj.",
             extra.len()
         ));
     }
-    println!("VŠETKO SEDÍ: {} súborov.", release.files.len());
+    println!("VŠETKO SEDÍ: súborov {present}.");
+    if missing > 0 {
+        println!("Ostatných {missing} súborov vydania v priečinku nie je.");
+    }
     Ok(())
 }
