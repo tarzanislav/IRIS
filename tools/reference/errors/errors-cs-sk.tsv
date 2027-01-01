@@ -1,0 +1,48 @@
+id	type	source	correct	wrong	note
+cs-sk-001	valencia	Večer se dívá na televizi.	Večer pozerá televíziu.	Večer pozerá na televíziu.	CS dívat se na televizi, SK pozerať televíziu (akuzatív bez predložky); „pozerať na televízor“ = hľadieť na prístroj.
+cs-sk-002	valencia	Jdi pro chleba.	Choď po chlieb.	Choď pre chlieb.	CS jít pro, SK ísť po niečo.
+cs-sk-003	valencia	Pošli pro doktora.	Pošli po lekára.	Pošli pre lekára.	CS poslat pro, SK poslať po niekoho.
+cs-sk-004	valencia	Sejdeme se v pět.	Stretneme sa o piatej.	Stretneme sa v päť.	Čas: CS v + číslovka, SK o + radová číslovka v lokáli.
+cs-sk-005	valencia	Hraje na kytaru.	Hrá na gitare.	Hrá na gitaru.	SK hrať na gitare (lokál); hrať na gitaru je bohemizmus.
+cs-sk-006	rod	Sestry přijely v sobotu.	Sestry prišli v sobotu.	Sestry prišly v sobotu.	SK minulý čas v množnom čísle má vždy -li; -ly je bohemizmus.
+cs-sk-007	rod	Ty knihy ležely na zemi.	Tie knihy ležali na zemi.	Tie knihy ležaly na zemi.	SK -li pre všetky rody v množnom čísle.
+cs-sk-008	oslovenie	Paní doktorko, můžete se na to podívat? Přinesla jsem vám výsledky.	Pani doktorka, môžete sa na to pozrieť? Priniesla som vám výsledky.	Pani doktorka, môžeš sa na to pozrieť? Priniesla som ti výsledky. | Pani doktorka, môžete sa na to pozrieť? Priniesla som ti výsledky.	Vykanie v oboch vetách; SK oslovenie v nominatíve.
+cs-sk-009	oslovenie	Ahoj Tome, máš chvilku? Potřebuju se tě na něco zeptat.	Ahoj, Tom, máš chvíľku? Potrebujem sa ťa na niečo opýtať.	Ahoj, Tom, máte chvíľku? Potrebujem sa vás na niečo opýtať.	Tykanie zostáva tykaním.
+cs-sk-010	oslovenie	Pane vrchní, zaplatíme. Můžete nám přinést účet?	Pán hlavný, zaplatíme. Môžete nám priniesť účet?	Pán hlavný, zaplatíme. Môžeš nám priniesť účet?	Vykanie čašníkovi.
+cs-sk-011	slovosled	Včera jsem ho viděl v obchodě.	Včera som ho videl v obchode.	V obchode som ho videl včera.	Zbytočné preusporiadanie mení rému; CS a SK majú rovnaký slovosled.
+cs-sk-012	slovosled	Na stole leží kniha.	Na stole leží kniha.	Kniha leží na stole.	Réma (kniha) zostáva na konci.
+cs-sk-013	slovosled	Dopis jsem poslal až v pondělí.	List som poslal až v pondelok.	Až v pondelok som poslal list.	Bez dôvodu zmenené poradie.
+cs-sk-014	slovosled	Rád bych se tě na něco zeptal.	Rád by som sa ťa na niečo opýtal.	Rád by som ťa sa na niečo opýtal.	Poradie príkloniek: by som – sa – ťa.
+cs-sk-015	slovosled	Dal jsem mu to včera.	Dal som mu to včera.	Dal som to mu včera.	Príklonky: datív pred akuzatívom (mu to).
+cs-sk-016	slovosled	Tu zprávu napsala Eva.	Tú správu napísala Eva.	Eva napísala tú správu.	Réma je Eva (kto to napísal).
+cs-sk-017	slovosled	Do města přijel cirkus.	Do mesta prišiel cirkus.	Cirkus prišiel do mesta.	Nová informácia na konci.
+cs-sk-018	slovosled	Myslím, že by ses měl omluvit.	Myslím, že by si sa mal ospravedlniť.	Myslím, že sa by si mal ospravedlniť.	Poradie príkloniek: by si – sa.
+cs-sk-019	glosar	Postav se k pultu.	Postav sa k pultu.	Postav sa ku konzole.	pult podľa glosára (terms-cs-sk.tsv).
+cs-sk-020	glosar	Za pultem nikdo nestál.	Za pultom nikto nestál.	Za pultem nikto nestál. | Za pultu nikto nestál.	Pojem v inštrumentáli so SK koncovkou.
+cs-sk-021	glosar	Zavolej vedoucímu směny.	Zavolaj vedúcemu zmeny.	Zavolaj vedúcemu smeny. | Zavolaj šéfovi zmeny.	Pojem v datíve.
+cs-sk-022	glosar	Mluvil jsem s vedoucím směny.	Hovoril som s vedúcim zmeny.	Hovoril som s vedúcom zmeny. | Hovoril som s vedúcim smeny.	Pojem v inštrumentáli (vedúcim, nie lokál vedúcom).
+cs-sk-023	glosar	Raketa stojí na startovací rampě.	Raketa stojí na štartovacej rampe.	Raketa stojí na štartovacia rampa. | Raketa stojí na odpaľovacej rampe.	Pojem v lokáli.
+cs-sk-024	glosar	Spojení bylo přerušeno.	Spojenie bolo prerušené.	Spojení bolo prerušené. | Pripojenie bolo prerušené.	spojení → spojenie.
+cs-sk-025	glosar	Technik odešel od startovací rampy.	Technik odišiel od štartovacej rampy.	Technik odišiel od štartovacia rampy. | Technik odišiel od startovacej rampy.	Pojem v genitíve.
+cs-sk-026	konzistencia	Klikni na odkaz. Odkaz najdeš v e-mailu.	Klikni na odkaz. Odkaz nájdeš v e-maile.	Klikni na odkaz. Link nájdeš v e-maile.	Rovnaký termín v oboch vetách.
+cs-sk-027	konzistencia	Heslo musí mít osm znaků. Heslo si zapiš.	Heslo musí mať osem znakov. Heslo si zapíš.	Heslo musí mať osem znakov. Prístupový kód si zapíš.	heslo → heslo v oboch vetách.
+cs-sk-028	konzistencia	Objednávka byla odeslána. Objednávku můžete sledovat online.	Objednávka bola odoslaná. Objednávku môžete sledovať online.	Objednávka bola odoslaná. Zásielku môžete sledovať online.	objednávka v oboch vetách.
+cs-sk-029	konzistencia	Obchod je blízko. Od obchodu půjdeme pěšky.	Obchod je blízko. Od obchodu pôjdeme pešo.	Obchod je blízko. Od predajne pôjdeme pešo.	Raz zvolený výraz (obchod) sa drží, bez synonyma.
+cs-sk-030	konzistencia	Starosta otevřel novou školu. Starosta pak promluvil k rodičům.	Starosta otvoril novú školu. Starosta potom prehovoril k rodičom.	Starosta otvoril novú školu. Primátor potom prehovoril k rodičom.	starosta ≠ primátor; ten istý človek, to isté slovo.
+cs-sk-031	falosni-priatelia	V pokoji je zima.	V izbe je zima.	V pokoji je zima.	CS pokoj = izba; SK pokoj = ticho, nerušenosť.
+cs-sk-033	falosni-priatelia	Řidiči autobusů vyhlásili stávku.	Vodiči autobusov vyhlásili štrajk.	Vodiči autobusov vyhlásili stávku.	CS stávka = štrajk; SK stávka = CS sázka.
+cs-sk-034	falosni-priatelia	Vyhrál jsem sázku.	Vyhral som stávku.	Vyhral som sázku. | Vyhral som štrajk.	CS sázka = SK stávka.
+cs-sk-035	falosni-priatelia	Bratr bydlí na koleji.	Brat býva na internáte.	Brat býva na koľaji.	CS kolej = internát (aj koľaj); SK koľaj = len železničná.
+cs-sk-036	falosni-priatelia	Poslala mi pohled z Tater.	Poslala mi pohľadnicu z Tatier.	Poslala mi pohľad z Tatier.	CS pohled = aj pohľadnica; SK pohľad = len pozretie.
+cs-sk-037	falosni-priatelia	Jeho chování mě překvapilo.	Jeho správanie ma prekvapilo.	Jeho chovanie ma prekvapilo.	CS chování = správanie; SK chovanie = chov zvierat.
+cs-sk-038	falosni-priatelia	V zimě topíme dřevem.	V zime kúrime drevom.	V zime topíme drevom.	CS topit = kúriť; SK topiť = topiť (vo vode), roztápať.
+cs-sk-039	falosni-priatelia	Dej koláč do trouby.	Daj koláč do rúry.	Daj koláč do trúby.	CS trouba = rúra; SK trúba = hudobný nástroj.
+cs-sk-040	falosni-priatelia	Je to hodný kluk.	Je to dobrý chlapec.	Je to hodný chlapec.	CS hodný = dobrý, milý; SK hodný = hodný niečoho (zaslúžiaci si).
+cs-sk-041	falosni-priatelia	Byli to chudí lidé.	Boli to chudobní ľudia.	Boli to chudí ľudia.	CS chudý = chudobný; SK chudý = tenký.
+cs-sk-042	falosni-priatelia	Dej si klíče do kapsy.	Daj si kľúče do vrecka.	Daj si kľúče do kapsy.	CS kapsa = vrecko; SK kapsa = taška, vak.
+cs-sk-043	falosni-priatelia	Na dovolenou pojedeme k moři.	Na dovolenku pôjdeme k moru.	Na dovolenú pôjdeme k moru.	CS dovolená = dovolenka; SK dovolená = povolená.
+cs-sk-044	cisla-zapor-mena	Schůzka začíná ve 13:30.	Stretnutie sa začína o 13:30.	Stretnutie sa začína o 13:00. | Stretnutie sa začína o 15:30.	Čas presne.
+cs-sk-045	cisla-zapor-mena	Nikdo mi nic neřekl.	Nikto mi nič nepovedal.	Niekto mi niečo povedal. | Nikto mi nič povedal.	Zápor zachovať.
+cs-sk-046	cisla-zapor-mena	Jana nemá ráda zimu.	Jana nemá rada zimu.	Jana má rada zimu. | Janka nemá rada zimu.	Zápor aj meno bez zmeny.
+cs-sk-047	cisla-zapor-mena	Zaplatil jsem 3,50 eura.	Zaplatil som 3,50 eura.	Zaplatil som 3,05 eura. | Zaplatil som 350 eur.	Suma s desatinnou čiarkou presne.
+cs-sk-048	cisla-zapor-mena	Ještě jsem tam nebyl.	Ešte som tam nebol.	Už som tam bol.	Zápor a „ešte“ zachovať.

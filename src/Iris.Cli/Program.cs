@@ -41,6 +41,7 @@ try
         ["score", var model, var source, var references, .. var rest] => Score(model, source, references,
             Options.Parse(rest, ["--greedy", "--int8"], ["--beams", "--limit", "--out", "--adapter"])),
         ["chrf", var hypotheses, var references] => ChrfOfFiles(hypotheses, references),
+        ["contrast", var model, var set, .. var rest] => ContrastSet(model, set, Options.Parse(rest, ["--int8", "--show"], ["--adapter"])),
         ["vault", "create", var pairs, var vault, .. var rest] => VaultCommands.Create(pairs, vault, Options.Parse(rest, [], ["--tag"])),
         ["vault", "info", var vault] => VaultCommands.Info(vault),
         ["vault", "check", var vault] => VaultCommands.Check(vault),
@@ -520,6 +521,31 @@ static int Score(string modelPath, string sourcePath, string referencesPath, Opt
     return 0;
 }
 
+// contrastive evaluation of error types (tools/reference/errors): the model scores the right and the wrong translations
+// (forced decoding, sum of log-probabilities); an item passes when the right one is the most probable
+static int ContrastSet(string modelPath, string setPath, Options options)
+{
+    options.NoWords();
+    var items = Contrast.Read(setPath);
+    var translator = Load(modelPath, options.Has("--int8"), Console.Out, options.Value("--adapter"));
+    var scores = Contrast.Evaluate(items, translator.TargetLogProbability);
+    foreach (var line in Contrast.Report(scores))
+    {
+        Console.WriteLine(line);
+    }
+
+    if (options.Has("--show"))
+    {
+        foreach (var failed in scores.Where(s => !s.Passed))
+        {
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"{failed.Item.Id} ({failed.Item.Type}): {failed.Item.Source}\n  right {failed.Correct:0.00}: {failed.Item.Correct}\n  wrong {failed.BestWrong:0.00}: {failed.BestWrongText}"));
+        }
+    }
+
+    return 0;
+}
+
 static int Remember(string memoryPath, string source, string target)
 {
     var memory = TranslationMemory.Open(memoryPath);
@@ -885,6 +911,9 @@ static int Usage()
         iris score <model.iris> <source.txt> <references.txt> [--beams N | --greedy] [--int8] [--limit N] [--out file] [--adapter file]
                                                        translates a test set line by line, chrF against the references
         iris chrf <translations.txt> <references.txt>  chrF (character 6-grams, β = 2, as sacreBLEU)
+        iris contrast <model.iris> <errors.tsv> [--int8] [--adapter file] [--show]
+                                                       error types (tools/reference/errors): the right translation must be
+                                                       more probable than the wrong ones; passed per type, --show the failures
         iris lines --models <folder> --from <xx> --to <yy> [--beams N | --greedy] [--no-memory] [--no-glossary]
                    [--adapter <file>]... [--avoid <file>] [--core rust [--threads N]]
                                                        for other programs: JSON {"lines": ["…", …]} on stdin → JSON

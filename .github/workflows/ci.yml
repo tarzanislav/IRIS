@@ -43,6 +43,8 @@ jobs:
         run: bash tools/ci/no-private.sh
       - name: The set of spoken sentences is sound
         run: python3 -I tools/reference/spoken.py check
+      - name: The contrastive sets of error types are sound
+        run: python3 -I tools/reference/errors.py check
       - name: Tests
         env:
           IRIS_REQUIRE_RUST: '1'

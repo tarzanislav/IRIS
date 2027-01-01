@@ -1,0 +1,44 @@
+id	type	source	correct	wrong	note
+en-cs-001	valencia	I thanked her for the flowers.	Poděkoval jsem jí za květiny.	Poděkoval jsem ji za květiny.	CS poděkovat + datív (jí), nie akuzatív (ji).
+en-cs-002	valencia	We are waiting for the bus.	Čekáme na autobus.	Čekáme pro autobus.	EN wait for → CS čekat na.
+en-cs-003	valencia	She married a doctor.	Vdala se za lékaře.	Oženila se s lékařem.	Žena: vdát se za + akuzatív.
+en-cs-004	valencia	He is afraid of dogs.	Bojí se psů.	Bojí se od psů. | Bojí se psy.	CS bát se + genitív bez predložky.
+en-cs-005	valencia	I'm going to get some bread.	Jdu pro chleba.	Jdu po chleba.	CS jít pro (SK ísť po) – slovakizmus je chyba.
+en-cs-006	vid	Don't close the door.	Nezavírej dveře.	Nezavři dveře.	Zákaz – nedokonavý vid.
+en-cs-007	vid	I wrote the letter and sent it.	Napsal jsem dopis a poslal ho.	Psal jsem dopis a posílal ho.	Dokončené deje – dokonavý vid.
+en-cs-008	vid	He was sleeping when I came home.	Spal, když jsem přišel domů.	Vyspal se, když jsem přišel domů.	Priebeh – nedokonavý vid.
+en-cs-009	vid	We will buy a new car next year.	Příští rok si koupíme nové auto.	Příští rok si budeme koupit nové auto.	Budúci čas dokonavého slovesa bez „budu“.
+en-cs-010	vid	Don't forget to call your mother.	Nezapomeň zavolat mámě.	Nezapomeň volat mámě.	Jednorazový úkon – dokonavý infinitív.
+en-cs-011	rod	My sister said: "I was tired, so I stayed at home."	Sestra řekla: „Byla jsem unavená, tak jsem zůstala doma.“	Sestra řekla: „Byl jsem unavený, tak jsem zůstal doma.“	Hovorí sestra – ženský rod.
+en-cs-012	rod	As a little girl, I wanted to be a doctor.	Jako malá holka jsem chtěla být lékařkou.	Jako malá holka jsem chtěl být lékařem.	„Little girl“ určuje ženský rod.
+en-cs-013	rod	The waitress said: "I brought you the wrong soup."	Servírka řekla: „Přinesla jsem vám špatnou polévku.“	Servírka řekla: „Přinesl jsem vám špatnou polévku.“	Hovorí servírka.
+en-cs-014	rod	My father told me: "I was a shy boy."	Otec mi řekl: „Byl jsem stydlivý kluk.“	Otec mi řekl: „Byla jsem stydlivý kluk.“	Hovorí otec – mužský rod.
+en-cs-015	rod	Eva, did you sleep well?	Evo, vyspala ses dobře?	Evo, vyspal ses dobře?	Oslovená Eva – ženský rod.
+en-cs-016	rod	Martin, where were you?	Martine, kde jsi byl?	Martine, kde jsi byla?	Oslovený Martin – mužský rod.
+en-cs-017	rod	I met the new teacher. She was very nice.	Seznámil jsem se s novou učitelkou. Byla moc milá.	Seznámil jsem se s novým učitelem. Byl moc milý.	„She“ určuje rod slova teacher.
+en-cs-018	rod	"We were lucky," the two sisters said.	„Měly jsme štěstí,“ řekly obě sestry.	„Měli jsme štěstí,“ řekli obě sestry.	CS ženský rod v množnom čísle: -ly.
+en-cs-019	oslovenie	Good afternoon, Professor. Have you read my thesis? I sent it to you last week.	Dobrý den, pane profesore. Četl jste mou práci? Poslal jsem vám ji minulý týden.	Dobrý den, pane profesore. Četl jsi mou práci? Poslal jsem ti ji minulý týden. | Dobrý den, pane profesore. Četl jste mou práci? Poslal jsem ti ji minulý týden.	Profesorovi sa vyká vo všetkých vetách.
+en-cs-020	oslovenie	Dad, can you drive me to school? You said yes yesterday.	Tati, můžeš mě odvézt do školy? Včera jsi říkal, že ano.	Tati, můžete mě odvézt do školy? Včera jste říkal, že ano.	Otcovi sa tyká.
+en-cs-021	oslovenie	Excuse me, do you know where the post office is?	Promiňte, nevíte, kde je pošta?	Promiň, nevíš, kde je pošta?	Cudziemu človeku sa vyká.
+en-cs-022	oslovenie	Hi, Jakub! Are you coming to the party? Bring your guitar.	Ahoj, Jakube! Přijdeš na večírek? Vezmi si kytaru.	Ahoj, Jakube! Přijdete na večírek? Vezměte si kytaru. | Ahoj, Jakube! Přijdeš na večírek? Vezměte si kytaru.	Kamarátovi sa tyká v oboch vetách.
+en-cs-023	oslovenie	Madam, your ticket, please. Thank you, have a nice trip.	Paní, vaši jízdenku, prosím. Děkuji, příjemnou cestu.	Paní, tvoji jízdenku, prosím. Děkuji, příjemnou cestu.	Cestujúcej sa vyká (vaši).
+en-cs-024	oslovenie	Grandma, do you want some tea? I'll make it for you.	Babi, chceš čaj? Udělám ti ho.	Babi, chceš čaj? Udělám vám ho.	Tykanie alebo vykanie dôsledne, nie miešanie v jednom prehovore.
+en-cs-025	slovosled	An old woman was sitting on the bench.	Na lavičce seděla stará žena.	Stará žena seděla na lavičce.	Neurčitý člen = nová informácia → na koniec.
+en-cs-026	slovosled	I saw him yesterday.	Viděl jsem ho včera.	Viděl ho jsem včera.	Príklonky: „jsem“ pred „ho“.
+en-cs-027	slovosled	There is a letter for you on the table.	Na stole je pro tebe dopis.	Dopis pro tebe je na stole.	„There is“ – nová informácia na koniec.
+en-cs-028	glosar	Report it to the shift supervisor.	Nahlas to vedoucímu směny.	Nahlas to vedoucího směny. | Nahlas to dozorci směny.	Pojem „vedoucí směny“ v datíve.
+en-cs-029	glosar	The crew left the launch pad.	Posádka opustila startovací rampu.	Posádka opustila odpalovací rampu. | Posádka opustila startovací rampa.	Pojem v akuzatíve, termín z glosára.
+en-cs-030	glosar	The valve is leaking.	Ventil netěsní.	Klapka netěsní. | Kohout netěsní.	valve → ventil.
+en-cs-031	deixa	I bought a new lamp. It is in the bedroom.	Koupil jsem novou lampu. Je v ložnici.	Koupil jsem novou lampu. On je v ložnici.	EN „it“ – v CS bez zámena, alebo podľa rodu (lampa = ž. r.).
+en-cs-032	deixa	Where is my phone? I put it on the shelf.	Kde je můj telefon? Dal jsem ho na poličku.	Kde je můj telefon? Dal jsem ji na poličku.	„it“ → „ho“ (telefon = m. r.).
+en-cs-033	deixa	The soup was cold, so I didn't eat it.	Polévka byla studená, tak jsem ji nesnědl.	Polévka byla studená, tak jsem ho nesnědl.	„it“ → „ji“ (polévka).
+en-cs-034	deixa	Take these two boxes. This one goes to the attic, that one to the cellar.	Vezmi ty dvě krabice. Tahle patří na půdu, tamta do sklepa.	Vezmi ty dvě krabice. Tenhle patří na půdu, tamten do sklepa.	Ukazovacie zámená podľa rodu slova krabice.
+en-cs-035	deixa	The vase is broken. Who did it?	Váza je rozbitá. Kdo to udělal?	Váza je rozbitá. Kdo ji udělal?	„it“ = čin (to), nie váza.
+en-cs-036	konzistencia	Open the folder. The folder contains three photos.	Otevři složku. Složka obsahuje tři fotky.	Otevři složku. Adresář obsahuje tři fotky.	folder → složka v oboch vetách.
+en-cs-037	konzistencia	The pump stopped. Check the pump.	Čerpadlo se zastavilo. Zkontroluj čerpadlo.	Čerpadlo se zastavilo. Zkontroluj pumpu.	pump → čerpadlo v oboch vetách.
+en-cs-038	konzistencia	Sign the invoice. The invoice must be paid by Friday.	Podepiš fakturu. Faktura musí být zaplacena do pátku.	Podepiš fakturu. Účet musí být zaplacen do pátku.	invoice → faktura v oboch vetách.
+en-cs-039	konzistencia	The suspect ran away. The police are looking for the suspect.	Podezřelý utekl. Policie hledá podezřelého.	Podezřelý utekl. Policie hledá pachatele.	suspect → podezřelý v oboch vetách, nie pachatel (iný význam).
+en-cs-040	cisla-zapor-mena	The museum opens at 9:30 and closes at 17:00.	Muzeum otevírá v 9:30 a zavírá v 17:00.	Muzeum otevírá v 9:30 a zavírá v 7:00. | Muzeum otevírá v 3:30 a zavírá v 17:00.	Časy presne.
+en-cs-041	cisla-zapor-mena	I never drink coffee in the evening.	Večer nikdy nepiju kávu.	Večer vždycky piju kávu. | Večer nikdy piju kávu.	Zápor (CS dvojitý) zachovať.
+en-cs-042	cisla-zapor-mena	There were 1,500 people at the concert.	Na koncertě bylo 1 500 lidí.	Na koncertě bylo 1,500 lidí. | Na koncertě bylo 150 lidí.	EN čiarka v tisícoch → CS medzera; „1,500“ by v CS znamenalo 1,5.
+en-cs-043	cisla-zapor-mena	Tom didn't call Peter.	Tom nezavolal Petrovi.	Tom zavolal Petrovi. | Petr nezavolal Tomovi.	Zápor aj kto komu volal.

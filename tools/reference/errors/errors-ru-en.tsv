@@ -1,0 +1,22 @@
+id	type	source	correct	wrong	note
+ru-en-001	vid	Когда я пришёл, она читала письмо.	When I came, she was reading a letter.	When I came, she read a letter.	RU nedokonavý priebeh → EN priebehový čas.
+ru-en-002	vid	Он уже ушёл.	He has already left.	He is already leaving.	RU dokonavý výsledok → EN predprítomný čas, nie priebeh.
+ru-en-003	vid	Я пишу письмо.	I am writing a letter.	I write a letter.	Dej práve teraz → priebehový čas.
+ru-en-004	vid	Вчера вечером я дочитал книгу.	I finished the book last night.	I was finishing the book last night.	RU dokonavé дочитал → EN prostý minulý čas (dokončený dej), nie priebehový.
+ru-en-005	deixa	Я купил стол. Он стоит на кухне.	I bought a table. It is in the kitchen.	I bought a table. He is in the kitchen.	RU он pre vec → EN it.
+ru-en-006	deixa	Где книга? Я не могу её найти.	Where is the book? I can't find it.	Where is the book? I can't find her.	RU её pre vec → EN it.
+ru-en-007	deixa	Луна сегодня яркая. Она почти полная.	The moon is bright tonight. It is almost full.	The moon is bright tonight. She is almost full.	Gramatický rod RU sa do EN neprenáša.
+ru-en-008	deixa	Мой брат и его жена приехали. Она принесла торт.	My brother and his wife came. She brought a cake.	My brother and his wife came. He brought a cake.	Она = manželka, osoba – she.
+ru-en-009	konzistencia	Включи компьютер. Компьютер стоит под столом.	Turn on the computer. The computer is under the desk.	Turn on the computer. The PC is under the desk.	Rovnaký termín v oboch vetách.
+ru-en-010	konzistencia	Пациент спит. Не будите пациента.	The patient is asleep. Don't wake the patient.	The patient is asleep. Don't wake the sick man.	пациент → patient v oboch vetách.
+ru-en-011	konzistencia	Мы проверили отчёт. В отчёте две ошибки.	We checked the report. The report has two errors.	We checked the report. The account has two errors.	отчёт → report v oboch vetách.
+ru-en-012	falosni-priatelia	Как ваша фамилия?	What is your surname?	What is your family?	RU фамилия = priezvisko.
+ru-en-013	falosni-priatelia	Я иду в магазин.	I'm going to the shop.	I'm going to the magazine.	RU магазин = obchod.
+ru-en-014	falosni-priatelia	Он очень аккуратный человек.	He is a very tidy person.	He is a very accurate person.	RU аккуратный = poriadny, úhľadný.
+ru-en-015	falosni-priatelia	Она победила в конкурсе.	She won the competition.	She won the concourse.	RU конкурс = súťaž.
+ru-en-016	falosni-priatelia	Он симпатичный парень.	He is a good-looking guy.	He is a sympathetic guy.	RU симпатичный = pekný, milý; EN sympathetic = súcitný.
+ru-en-017	cisla-zapor-mena	Поезд прибывает в 18:20.	The train arrives at 18:20.	The train arrives at 18:02. | The train arrives at 8:20.	Čas presne.
+ru-en-018	cisla-zapor-mena	Я ни разу там не был.	I have never been there.	I have been there once. | I have never not been there.	Zápor: RU dvojitý → EN jednoduchý.
+ru-en-019	cisla-zapor-mena	Ольга родилась в 1987 году.	Olga was born in 1987.	Olga was born in 1978. | Olya was born in 1987.	Rok aj meno presne.
+ru-en-020	cisla-zapor-mena	Нам осталось 3,5 километра.	We have 3.5 kilometres left.	We have 3,5 kilometres left. | We have 35 kilometres left.	Desatinná čiarka → EN bodka.
+ru-en-021	cisla-zapor-mena	Никто ничего не сказал.	Nobody said anything.	Nobody said nothing. | Somebody said something.	RU dvojitý zápor → EN jeden zápor.
