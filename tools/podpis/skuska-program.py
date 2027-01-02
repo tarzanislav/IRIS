@@ -169,6 +169,17 @@ def signing(life, folder, stick):
     check(b"version=0.7.0" in (stick / RECORD).read_bytes(), "the stick has no record")
     place.write_bytes(manifest("0.6.9"))
     life.run("podpisat", folder, "--zalozny", usb=stick, lines=("0.6.9", PASSWORD), ok=False, has="musí byť vyššia")
+    # what the main pair has signed counts for the backup pair, and the other way round
+    newer = manifest("0.8.0")
+    life.sign(folder, stick, newer, version="0.8.0")
+    for version, changes in (("0.7.5", {}), ("0.8.0", {"commit": "e" * 40})):
+        place.write_bytes(manifest(version, **changes))
+        life.run("podpisat", folder, "--zalozny", usb=stick, lines=(version, PASSWORD), ok=False, has="Hlavný pár už podpísal verziu 0.8.0")
+    life.sign(folder, stick, newer, "--zalozny", pair="backup", version="0.8.0")
+    life.sign(folder, stick, manifest("0.9.0"), "--zalozny", pair="backup", version="0.9.0")
+    check((folder / RECORD).read_bytes() == (stick / RECORD).read_bytes(), "the main pair does not know of a signature of the backup pair")
+    place.write_bytes(manifest("0.8.5"))
+    life.run("podpisat", folder, usb=stick, lines=("0.8.5", PASSWORD), ok=False, has="musí byť vyššia")
     practice = life.root / "nacvik-manifest.json"
     practice.write_bytes(manifest("0.10.0"))
     life.run("podpisat", folder, practice, usb=stick, lines=("0.10.0", PASSWORD), has="nacvik-manifest.sig")
@@ -179,6 +190,7 @@ def signing(life, folder, stick):
         if bad is not None:
             (folder / RECORD).write_bytes(bad)
         life.run("podpisat", folder, usb=stick, lines=("0.11.0", PASSWORD), ok=False, has="záznam")
+        life.run("podpisat", folder, "--zalozny", usb=stick, lines=("0.11.0", PASSWORD), ok=False, has="záznam")
     (folder / RECORD).write_bytes(good)
     # keys that do not belong to release-keys.txt
     keys = (folder / PUBLIC).read_bytes()
@@ -189,7 +201,8 @@ def signing(life, folder, stick):
     # a run without the mark of a trial takes no trial keys
     life.run("podpisat", folder, lines=("",) if life.scripts else (), ok=False, has="zo skúšky" if life.scripts else "len Windows")
     if life.scripts:
-        life.run("podpisat", folder, lines=("x",), ok=False, has="stlač len Enter")
+        for answer in ("x", '"', '"x" & echo', '""'):
+            life.run("podpisat", folder, lines=(answer,), ok=False, has="len Enter")  # cmd may print its own texts in another code page
     return first
 
 
@@ -239,7 +252,7 @@ def checking(life, folder, first):
     life.run("overit", release, "--kluce", HERE / "vzory" / "iris" / PUBLIC, ok=False, has="PODPIS NEPLATÍ")
     life.run("overit", release, "--kluce", HERE.parent / "lab" / "release-keys.txt", ok=False)
     life.run("odtlacok", folder / PUBLIC, has="Odtlačok")
-    second = next(life.kept.glob("*.backup.sig")).read_bytes()
+    second = next(path for path in life.kept.glob("*.backup.sig") if path.with_suffix(".json").read_bytes() == data).read_bytes()
     (release / podpis.SIGNATURE).write_bytes(second)
     life.run("overit", release, *keys, has="záložný pár")
     a, b = first.split(b"\n"), second.split(b"\n")

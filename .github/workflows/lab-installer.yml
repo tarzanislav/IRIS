@@ -2,19 +2,24 @@ name: Classroom installer (Windows)
 
 # The packages of a computer and of the console on a real Windows, with a server of this commit on the same computer:
 # installed over the version before, again over itself, silently, and every error (tools/lab/windows/skuska.ps1).
+# A gate of the release (release.yml), so it runs for every pull request and every commit of main.
 on:
   push:
-    branches: ['sec/**']
-    paths: &paths ['tools/lab/windows/**', 'src/Iris.Agent/**', 'src/Iris.Lab/**', 'src/Iris.Hub/**', 'src/Iris.LabConsole/Install.cs', '.github/workflows/lab-installer.yml']
+    branches: [main, 'sec/**']
   pull_request:
-    paths: *paths
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: lab-installer-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   install:
+    name: Installer of computers and consoles (Windows)
     runs-on: windows-2025
     timeout-minutes: 30
     steps:

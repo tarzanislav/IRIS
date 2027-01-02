@@ -79,6 +79,7 @@ if [ -n "$restore" ]; then
   systemctl start iris-hub-update.path
   sleep 2
   systemctl is-active --quiet iris-hub.service || fail "starý server sa nerozbehol (journalctl -u iris-hub)"
+  rm -f /root/iris-hub-prechod
   say "HOTOVO: beží $(/opt/iris-hub/iris-hub version). Denné automatické aktualizácie sú vypnuté."
   say "Stav novej verzie je odložený v $left."
   exit 0
@@ -105,15 +106,24 @@ new=${new#iris-hub }
 say "IRIS server: inštalujem $new ($arch)"
 
 # ---- over a version before 0.7.0 (one key for all computers): the whole state aside first
-change=no aside=""
-if [ -e /var/lib/iris-hub/agent.key ]; then
+# (a change that was interrupted goes on with the archive it made first: what is there now is no longer the state before)
+change=no aside="" open=/root/iris-hub-prechod
+if [ -e "$open" ]; then
+  change=yes
+  aside=$(head -1 "$open")
+  [ -f "$aside" ] || fail "predošlá inštalácia sa nedokončila a jej záloha $aside chýba; napíš vláknu IRIS, nič som nezmenil"
+  stop_all
+  say "  pokračujem v nedokončenej inštalácii, záloha starého stavu: $aside"
+elif [ -e /var/lib/iris-hub/agent.key ]; then
   change=yes
   stop_all
   aside=/root/iris-hub-pred-0.7.0-$(date +%Y%m%d-%H%M%S).tar
   parts=(var/lib/iris-hub opt/iris-hub)
   for part in etc/default/iris-hub etc/systemd/system/iris-hub.service.d; do [ ! -e "/$part" ] || parts+=("$part"); done
   for unit in "${units[@]}"; do [ ! -e "/etc/systemd/system/$unit" ] || parts+=("etc/systemd/system/$unit"); done
-  if ! (umask 077; tar -cpf "$aside" -C / --numeric-owner --exclude=opt/iris-hub/iris-hub.new "${parts[@]}"); then
+  if ! (umask 077; tar -cpf "$aside.nedokoncena" -C / --numeric-owner --exclude=opt/iris-hub/iris-hub.new "${parts[@]}" &&
+    mv "$aside.nedokoncena" "$aside" && printf '%s\n' "$aside" > "$open"); then
+    rm -f "$aside.nedokoncena"
     systemctl start iris-hub.service iris-hub-update.path || true
     fail "záloha $aside sa nepodarila (miesto na disku?), server beží ďalej po starom"
   fi
@@ -229,6 +239,7 @@ if ! systemctl is-active --quiet iris-hub.service; then
   [ "$change" = no ] || say "Späť k starému stavu: bash install.sh --restore $aside"
   fail "server sa nerozbehol (pozri vyššie alebo journalctl -u iris-hub)"
 fi
+rm -f "$open"
 say "HOTOVO: server IRIS $new beží na porte $port_now."
 say ""
 say "Čo ďalej:"

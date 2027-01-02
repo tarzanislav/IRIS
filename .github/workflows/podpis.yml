@@ -3,17 +3,20 @@ name: Signing tools
 # tools/podpis – the tools with which the owner makes the keys of the releases and signs a manifest: the scripts for
 # Debian 13 without a network, and the program iris-podpis for Windows. Each is tried on the system it is meant for, with
 # keys made for this run, and every signature of the program is checked by OpenSSL.
+# A gate of the release (release.yml), so it runs for every pull request and every commit of main.
 on:
   push:
-    branches: ['sec/**']
-    paths: ['tools/podpis/**', '.github/workflows/podpis.yml']
+    branches: [main, 'sec/**']
   pull_request:
     branches: [main]
-    paths: ['tools/podpis/**', '.github/workflows/podpis.yml']
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: podpis-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   podpis:
@@ -137,7 +140,7 @@ jobs:
   live:
     name: Signing tools (the live image of Debian 13)
     runs-on: ubuntu-24.04
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/sec/')
     timeout-minutes: 30
     env:
       ISO: debian-live-13.8.0-amd64-standard.iso

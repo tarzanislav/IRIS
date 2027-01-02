@@ -324,6 +324,23 @@ pub fn restore(mode: &Mode, folder: &Path) -> Outcome<()> {
 
 // ---- podpisat ----------------------------------------------------------------------------------------------------------
 
+/// What the main pair has signed, when the backup pair is to sign. After the loss of the computer nothing tells it here.
+fn main_record(folder: &Path) -> Outcome<Option<Record>> {
+    let record = Record::read(folder);
+    if record.is_none() && (files::exists(folder, RECORD) || files::exists(folder, MAIN)) {
+        return refuse(format!(
+            "V priečinku KLUCE-IRIS chýba alebo je poškodený záznam {RECORD}. Nepodpisujem. Doplní ho KLUCE-OBNOVA.bat so \
+             zálohou hlavného páru."
+        ));
+    }
+    if record.is_none() {
+        println!(
+            "V priečinku nie je záznam hlavného páru. Over na GitHube, že táto verzia je vyššia než všetky vydané."
+        );
+    }
+    Ok(record)
+}
+
 pub fn sign(mode: &Mode, folder: &Path, backup: bool, manifest: Option<&PathBuf>) -> Outcome<()> {
     let folder = files::keys_folder(mode, folder)?;
     let path = manifest.cloned().unwrap_or_else(|| folder.join(manifest::NAME));
@@ -388,6 +405,16 @@ pub fn sign(mode: &Mode, folder: &Path, backup: bool, manifest: Option<&PathBuf>
             release.version
         ));
     }
+    // the two pairs sign the same releases: what the main one has signed counts for the backup one, too
+    let main_record = if backup { main_record(&folder)? } else { None };
+    if let Some(main) = &main_record
+        && (release.version < main.version || (release.version == main.version && digest != main.sha256))
+    {
+        return refuse(format!(
+            "Hlavný pár už podpísal verziu {}. Verziu {} záložným párom nepodpíšem – nová musí byť vyššia.",
+            main.version, release.version
+        ));
+    }
     let what = if last.version == Version::NONE {
         "zatiaľ nič".into()
     } else {
@@ -408,11 +435,14 @@ pub fn sign(mode: &Mode, folder: &Path, backup: bool, manifest: Option<&PathBuf>
         return refuse("Manifest sa medzitým zmenil. Nič som nepodpísal, začni znova.");
     }
     // the record first: once a signature may exist, a lower version is refused; the same file may be signed again
-    Record {
+    let record = Record {
         version: release.version,
         sha256: digest,
+    };
+    record.replace(&place)?;
+    if main_record.is_some() {
+        record.replace(&folder)?;
     }
-    .replace(&place)?;
     let signature = keys.podpis(CONTEXT, &data, &random()?).map(String::into_bytes);
     drop(keys);
     let Some(signature) = signature.filter(|text| text.len() == TEXT_B && public.verify(CONTEXT, &data, text)) else {

@@ -89,7 +89,8 @@ jobs:
           echo "$checks"
           gates=("Build and tests (Linux)" "Reference (transformers)" "Quality and speed (F2)"
             "Windows (build, tests, publish, hardware script)" "Learning (F3)" "Language chain ru-cs cs-sk-bidi"
-            "Classroom server on Linux (install, update, removal)")
+            "Classroom server on Linux (install, update, removal)" "Installer of computers and consoles (Windows)"
+            "Signing tools (Debian 13, without a network)" "Signing program (Windows)" "Signing program (checked by OpenSSL)")
           for rid in win-x64 win-x64-compat linux-x64 linux-x64-compat linux-arm64 osx-arm64 osx-x64; do gates+=("Native build ($rid)"); done
           # every pack but en-sk (checked by the reference and F2) has its own job "Language pair <id>"
           for id in $PACKS; do [ "$id" = en-sk ] || gates+=("Language pair $id"); done
