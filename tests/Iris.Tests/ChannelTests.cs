@@ -530,6 +530,79 @@ public static class ChannelTests
     }
 
     [Test]
+    public static void WhatThisComputerReallyTellsIsAllKept()
+    {
+        static string Without(JsonNode? node) => node switch
+        {
+            JsonObject o => "{" + string.Join(',', o.Where(p => p.Value is not null).OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + ":" + Without(p.Value))) + "}",
+            JsonArray a => "[" + string.Join(',', a.Where(v => v is not null).Select(Without)) + "]",
+            _ => node?.ToJsonString() ?? "",
+        };
+        var real = JsonNode.Parse(Iris.Lab.Inventory.Collect().ToJsonString())!.AsObject();
+        Assert.Equal(Without(real), Without(LabReports.Inventory(real)), "the inventory");
+        real = JsonNode.Parse(Iris.Lab.Diagnosis.Take(DateTime.Now).ToJsonString())!.AsObject();
+        Assert.Equal(Without(real), Without(LabReports.Diagnosis(real)), "the diagnosis");
+    }
+
+    [Test]
+    public static async Task ARoundThatCannotBeWrittenLeavesItsComputersFree()
+    {
+        using var folder = new Folder("unwritten");
+        Directory.CreateDirectory(Path.Combine(folder.Path, "rounds.jsonl")); // the line of the round cannot be written
+        var log = new List<string>();
+        await using var hub = await RunningHub.Start(folder.Path, () => DateTime.Now, log, learning: true, small: true);
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync("127.0.0.1", hub.Port, hub.Stop);
+        using var silent = await LabChannel.ConnectAsync(tcp.GetStream(), LabRole.Agent, "PC-01", Enrolled(folder.Path, "PC-01"), hub.Stop);
+        using var patience = CancellationTokenSource.CreateLinkedTokenSource(hub.Stop);
+        patience.CancelAfter(TimeSpan.FromSeconds(30));
+        for (var models = 0; models < 2;)
+        {
+            // it never answers: the round ends by its time, and the next one is for this computer too
+            models += (await silent.ReceiveAsync(patience.Token)).Kind == MessageKind.Model ? 1 : 0;
+        }
+
+        lock (log)
+        {
+            Assert.True(log.Any(l => l.Contains("a step of the rounds failed", StringComparison.Ordinal)), "the log says it");
+        }
+    }
+
+    [Test]
+    public static async Task TheNewestConnectionOfAComputerStays()
+    {
+        using var folder = new Folder("newest");
+        using var goOn = new ManualResetEventSlim();
+        using var held = new ManualResetEventSlim();
+        // the first connection is held just before it counts, until the second one is there
+        await using var hub = await RunningHub.Start(folder.Path, () => DateTime.Now, [], logged: line =>
+        {
+            if (line.Contains("by using its new key", StringComparison.Ordinal))
+            {
+                held.Set();
+                goOn.Wait(TimeSpan.FromSeconds(20));
+            }
+        });
+        var first = LabNodes.MakeFirst(folder.Path, "PC-01", 24, DateTime.Now)!;
+        byte[] key = [];
+        await Assert.ThrowsAsync<IOException>(() => LabEnrolment.EnrolAsync("127.0.0.1", hub.Port, "PC-01", first.Key, k => { key = k; throw new IOException("the cable"); }, hub.Stop), "broken off");
+        using var oldTcp = new TcpClient();
+        await oldTcp.ConnectAsync("127.0.0.1", hub.Port, hub.Stop);
+        using var old = await LabChannel.ConnectAsync(oldTcp.GetStream(), LabRole.Agent, "PC-01", key, hub.Stop);
+        Assert.True(held.Wait(TimeSpan.FromSeconds(20)), "the first one is held");
+        using var newTcp = new TcpClient();
+        await newTcp.ConnectAsync("127.0.0.1", hub.Port, hub.Stop);
+        using var now = await LabChannel.ConnectAsync(newTcp.GetStream(), LabRole.Agent, "PC-01", key, hub.Stop);
+        await now.ReceiveAsync(hub.Stop);
+        goOn.Set();
+        await Ended(old, hub.Stop);
+        using var console = await hub.Console();
+        Assert.Equal("idle", (await console.SnapshotAsync(hub.Stop))["agents"]!.AsArray().Single()!["state"]!.GetValue<string>(), "the newer one is connected");
+        await now.SendAsync(new LabMessage(MessageKind.Inventory, new JsonObject { ["model"] = "Example 1" }), hub.Stop);
+        await now.ReceiveAsync(hub.Stop); // the settings again: the hub still listens to it
+    }
+
+    [Test]
     public static async Task WhateverAComputerSaysTheRoundsGoOn()
     {
         using var folder = new Folder("reports");
@@ -635,9 +708,12 @@ public static class ChannelTests
             }
         }
 
+        var rounds = 0;
         RoundResult Close(int honest, List<float[]>? bad, long badLines = 1000, double? earlier = null, bool begins = false)
         {
-            var parts = new RoundParts(weights);
+            // every other time the changes wait in files
+            using var files = new Folder("parts");
+            var parts = new RoundParts(weights, ++rounds % 2 == 0 ? files.Path : null);
             for (var i = 0; i < honest; i++)
             {
                 Add(parts, $"PC-{i}", Honest(i), 900 + (10 * i));
@@ -648,7 +724,9 @@ public static class ChannelTests
                 Add(parts, "BAD", bad, badLines);
             }
 
-            return parts.Apply(weights, scratch, earlier, begins);
+            var closed = parts.Apply(weights, scratch, earlier, begins);
+            Assert.Equal(0, Directory.GetFiles(files.Path).Length, "nothing left of the round");
+            return closed;
         }
 
         // how far the model went the common way, in the steps of the honest ones, and how far in all
@@ -858,7 +936,7 @@ public static class ChannelTests
         private readonly string _folder;
         private readonly Task _task;
 
-        private RunningHub(string folder, Func<DateTime> now, List<string> log, bool learning, bool small)
+        private RunningHub(string folder, Func<DateTime> now, List<string> log, bool learning, bool small, Action<string>? logged)
         {
             _folder = folder;
             _hub = new LabHub(new LabHubOptions
@@ -871,7 +949,15 @@ public static class ChannelTests
                 AutoWake = false,
                 Now = now,
                 IsOn = (_, _) => Task.FromResult(false),
-                Log = line => { lock (log) { log.Add(line); } },
+                Log = line =>
+                {
+                    lock (log)
+                    {
+                        log.Add(line);
+                    }
+
+                    logged?.Invoke(line);
+                },
             }, OcrWeights.Create(learning && !small ? OcrShape.Default : OcrTrainingTests.Tiny(), 1), new OcrLearningState());
             _task = _hub.RunAsync(_stop.Token);
         }
@@ -880,9 +966,9 @@ public static class ChannelTests
 
         public CancellationToken Stop => _stop.Token;
 
-        public static async Task<RunningHub> Start(string folder, Func<DateTime> now, List<string> log, bool learning = false, bool small = false)
+        public static async Task<RunningHub> Start(string folder, Func<DateTime> now, List<string> log, bool learning = false, bool small = false, Action<string>? logged = null)
         {
-            var hub = new RunningHub(folder, now, log, learning, small);
+            var hub = new RunningHub(folder, now, log, learning, small, logged);
             while (hub.Port == 0)
             {
                 await Task.Delay(20);

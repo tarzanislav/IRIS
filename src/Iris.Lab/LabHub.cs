@@ -130,6 +130,7 @@ public sealed class LabHub
     private readonly Lazy<int> _fontFiles;
     private CancellationTokenSource? _stop;
     private TestRun? _test;
+    private long _came; // connections since the start
     private long _strangers; // enrolments refused under names that wait for no computer
     private List<float[]>? _change;
     private int _enrolling;
@@ -144,6 +145,7 @@ public sealed class LabHub
         _options = options;
         Directory.CreateDirectory(options.Folder);
         LabKeys.ReadOrCreate(Path.Combine(options.Folder, "console.key"));
+        RoundParts.Clean(PartsFolder);
         _weights = weights;
         _state = state;
         _sentences = LineTexts.ReadSentences(options.Sentences);
@@ -553,7 +555,7 @@ public sealed class LabHub
             {
                 var number = (_rounds.LastOrDefault()?["round"]?.GetValue<int>() ?? 0) + 1;
                 var rate = RateNow();
-                _round = new Round(number, now.AddMinutes(_options.RoundMinutes), rate, TensorPack.Pack(_weights), new RoundParts(_weights));
+                _round = new Round(number, now.AddMinutes(_options.RoundMinutes), rate, TensorPack.Pack(_weights), new RoundParts(_weights, PartsFolder));
                 Note($"round {number} opened (model version {_state.Step}, rate {rate:0.###e0})");
             }
 
@@ -665,6 +667,25 @@ public sealed class LabHub
     // the mean of the changes into the model, saved; the next round starts with the next tick
     private void Close(Round round, DateTime now)
     {
+        _round = null; // whatever happens below, this round is over, and its computers are free for the next one
+        try
+        {
+            Learn(round, now);
+        }
+        finally
+        {
+            foreach (var name in round.Participants)
+            {
+                if (_agents.TryGetValue(name, out var a) && a.State == "learning")
+                {
+                    a.State = "idle";
+                }
+            }
+        }
+    }
+
+    private void Learn(Round round, DateTime now)
+    {
         var result = round.Parts.Apply(_weights, Scratch(), UsualNorm(round.Rate), _state.Step < BeginningRounds);
         var applied = result.Weights is not null;
         if (result.Weights is { } learned)
@@ -729,16 +750,9 @@ public sealed class LabHub
         Note($"round {round.Number} closed: {round.Parts.Count} computers, {result.Lines} lines" +
              (round.Losses.Count > 0 ? $", loss {round.Losses.Average():0.####}" : "") + (applied ? $", model version {_state.Step}" : ", nothing learned"));
         File.AppendAllText(Path.Combine(_options.Folder, "rounds.jsonl"), entry.ToJsonString() + "\n");
-        foreach (var name in round.Participants)
-        {
-            if (_agents.TryGetValue(name, out var a) && a.State == "learning")
-            {
-                a.State = "idle";
-            }
-        }
-
-        _round = null;
     }
+
+    private string PartsFolder => Path.Combine(_options.Folder, "round");
 
     // one set of arrays for all changes (under the gate)
     private List<float[]> Scratch() => _change ??= [.. TensorPack.Tensors(_weights).Select(t => new float[t.Values.Length])];
@@ -810,6 +824,7 @@ public sealed class LabHub
     private async Task Serve(TcpClient client, CancellationToken cancel)
     {
         using var _ = client;
+        var came = Interlocked.Increment(ref _came);
         client.NoDelay = true;
         var remote = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
         var address = (remote is { IsIPv4MappedToIPv6: true } ? remote.MapToIPv4() : remote)?.ToString() ?? "";
@@ -910,6 +925,13 @@ public sealed class LabHub
             var outbox = new LabOutbox(channel, SmallMessage, _largeSends, cancel);
             lock (_gate)
             {
+                if (came < agent.Came)
+                {
+                    outbox.Close();
+                    return; // it has connected again since: the newer connection stays
+                }
+
+                agent.Came = came;
                 agent.Channel?.Dispose(); // the same computer again: its connection before is over
                 agent.Channel = channel;
                 agent.Outbox = outbox;
@@ -2484,6 +2506,9 @@ public sealed class LabHub
         public string Name { get; } = name;
 
         public LabChannel? Channel { get; set; }
+
+        /// <summary>Which of all connections its newest one is, in the order they came.</summary>
+        public long Came { get; set; }
 
         /// <summary>What goes out to it, while it is connected.</summary>
         public LabOutbox? Outbox { get; set; }

@@ -10,9 +10,10 @@ internal sealed record RoundResult(OcrWeights? Weights, string? Refused, double 
 /// the lines of a computer count at most four times the middle one of the others; a change larger than three times the usual
 /// one of the round is made that size; the running statistics are the middle ones of the computers and move only within
 /// bounds, a variance never to nothing; and a model that comes out with a number that is none, or suddenly of another
-/// size, is not taken.
+/// size, is not taken. With a folder the changes wait in files there, not in memory: a small server has room for the
+/// changes of all its computers.
 /// </summary>
-internal sealed class RoundParts(OcrWeights shape)
+internal sealed class RoundParts(OcrWeights shape, string? folder = null)
 {
     private const double TimesOthersLines = 4;
     private const double TimesUsualNorm = 3;
@@ -53,7 +54,60 @@ internal sealed class RoundParts(OcrWeights shape)
     {
         if (lines > 0)
         {
-            _parts.Add(new Part(name, data, [.. change.Skip(_learnable).Select(s => s.ToArray())], lines, norm));
+            var (kept, file) = Keep(data);
+            _parts.Add(new Part(name, kept, file, [.. change.Skip(_learnable).Select(s => s.ToArray())], lines, norm));
+        }
+    }
+
+    private static byte[]? Read(Part part)
+    {
+        try
+        {
+            return part.Data ?? File.ReadAllBytes(part.File!);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Takes away the files of rounds that never closed (the server was stopped in the middle).</summary>
+    public static void Clean(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder))
+            {
+                foreach (var file in Directory.GetFiles(folder, "*.part"))
+                {
+                    File.Delete(file);
+                }
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // a file that stays is written over by the next round: what was learned counts more
+        }
+    }
+
+    // into a file, or in memory where there is no folder or no room
+    private (byte[]? Data, string? File) Keep(byte[] data)
+    {
+        if (folder is null)
+        {
+            return (data, null);
+        }
+
+        var file = Path.Combine(folder, $"{_parts.Count}.part");
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllBytes(file, data);
+            return (null, file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return (data, null);
         }
     }
 
@@ -80,7 +134,13 @@ internal sealed class RoundParts(OcrWeights shape)
         for (var i = 0; i < _parts.Count; i++)
         {
             var part = _parts[i];
-            TensorPack.Unpack(part.Data, scratch);
+            if (Read(part) is not { } data)
+            {
+                held.Add(part.Name); // its file is gone: the round goes on without it
+                continue;
+            }
+
+            TensorPack.Unpack(data, scratch);
             var scale = part.Norm > largest ? (float)(largest / part.Norm) : 1f;
             if (part.Norm > largest || lines[i] < part.Lines)
             {
@@ -104,6 +164,11 @@ internal sealed class RoundParts(OcrWeights shape)
             }
 
             average.Add(scratch, lines[i]);
+        }
+
+        if (folder is not null)
+        {
+            Clean(folder);
         }
 
         var result = weights.Copy();
@@ -171,5 +236,5 @@ internal sealed class RoundParts(OcrWeights shape)
         return 0;
     }
 
-    private sealed record Part(string Name, byte[] Data, float[][] Statistics, long Lines, double Norm);
+    private sealed record Part(string Name, byte[]? Data, string? File, float[][] Statistics, long Lines, double Norm);
 }
