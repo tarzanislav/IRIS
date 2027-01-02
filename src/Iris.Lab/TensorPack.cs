@@ -68,6 +68,17 @@ public static class TensorPack
         }
     }
 
+    /// <summary>Reads data whose layout was checked before into arrays of the same lengths.</summary>
+    public static void Unpack(ReadOnlySpan<byte> data, IReadOnlyList<float[]> targets)
+    {
+        foreach (var target in targets)
+        {
+            var bytes = MemoryMarshal.AsBytes(target.AsSpan());
+            data[..bytes.Length].CopyTo(bytes);
+            data = data[bytes.Length..];
+        }
+    }
+
     /// <summary>What changed: after − before, tensor by tensor (learnable and statistics).</summary>
     public static List<(string Name, float[] Values)> Difference(OcrWeights after, OcrWeights before) =>
         [.. Tensors(after).Zip(Tensors(before), (a, b) => (a.Name, a.Values.Zip(b.Values, (x, y) => x - y).ToArray()))];

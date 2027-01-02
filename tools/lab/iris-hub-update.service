@@ -1,14 +1,24 @@
-# The updater of the IRIS hub (root, once a day by iris-hub-update.timer, or at once when the console asks – see
-# iris-hub-update.path): asks GitHub for the newest release, checks the signature of its classroom programs, puts the
-# server's program in place, restarts the hub, and keeps the programs of the computers and the console for the hub.
+# The updater of the IRIS hub. Only the console starts it (iris-hub-update.path), never a clock: it takes the newest
+# release, checks both signatures of its manifest and every file, puts the server's program in place, restarts the hub
+# and keeps the programs of the computers and the console in /var/lib/iris-hub-updates. Root writes only there and in
+# /opt/iris-hub; the request in the hub's folder is read and removed with the rights of the hub.
 [Unit]
-Description=IRIS hub – signed update from the IRIS releases
+Description=IRIS hub – signed update asked by the console
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
 ExecStart=/opt/iris-hub/iris-hub update --folder /var/lib/iris-hub --install /opt/iris-hub --service iris-hub
+UMask=0022
 NoNewPrivileges=yes
-PrivateTmp=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/iris-hub /var/lib/iris-hub-updates /var/lib/iris-hub
 ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

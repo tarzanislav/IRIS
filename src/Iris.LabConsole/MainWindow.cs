@@ -89,7 +89,7 @@ public sealed class MainWindow : Window, IConsoleActions
             KeyFolder.EnsureDefault(settings);
         }
 
-        Title = "IRIS – učebňa";
+        Title = "IRIS – výpočtová sieť";
         // never larger than the screen (with a scaling of 150 % a notebook has about 830 points of height): the title
         // bar with minimize, maximize and close must stay on the screen; a small screen starts maximized
         var area = SystemParameters.WorkArea;
@@ -265,9 +265,9 @@ public sealed class MainWindow : Window, IConsoleActions
         brand.Children.Add(logo);
         brand.Children.Add(new TextBlock
         {
-            Text = "Učebňa",
+            Text = "Výpočtová sieť",
             FontFamily = (FontFamily)FindResource("DisplayFont"),
-            FontSize = 22,
+            FontSize = 16,
             FontWeight = FontWeights.Bold,
             Margin = new Thickness(12, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -466,7 +466,59 @@ public sealed class MainWindow : Window, IConsoleActions
         }
     }
 
-    public async Task Command(string target, string command, bool now = false, bool force = false)
+    public async Task<int?> Confirmed(IReadOnlyList<string> targets, string command, string question, bool now = false, bool force = false)
+    {
+        if (_client is null)
+        {
+            MessageBox.Show("Konzola nie je pripojená k serveru.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        if (await AskServer<LabConfirmation>(c => cancel => c.PrepareAsync(targets, command, cancel, now, force), 10) is not { } prepared)
+        {
+            MessageBox.Show("Server neodpovedal, nič sa neposlalo.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        if (prepared.Computers.Count == 0)
+        {
+            MessageBox.Show("Žiadny z vybraných počítačov nie je pripojený, nič sa neposlalo.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
+            return null;
+        }
+
+        // exactly the computers the server would do it with, by the names the user knows
+        var names = prepared.Computers.Select(n => _data.Agent(n) is { } agent ? Ui.Name(agent) : n);
+        if (MessageBox.Show(this, $"{question}\n\nPočítače ({prepared.Computers.Count}): {string.Join(", ", names)}", Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            return null;
+        }
+
+        var sent = await AskServer<int?>(c => async cancel => await c.ConfirmAsync(prepared, cancel), 60);
+        if (sent is null or 0)
+        {
+            MessageBox.Show("Príkaz sa neposlal (potvrdenie platí dve minúty, alebo sa spojenie prerušilo). Skúste to znova.", Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+            return null;
+        }
+
+        _connection.Text = $"príkaz „{command}“ poslaný na {sent} {(sent == 1 ? "počítač" : "počítačov")}";
+        return sent;
+    }
+
+    public async Task<bool> NodeAlertsSeen()
+    {
+        var done = await AskServer<bool>(c => c.NodeAlertsSeenAsync, 10);
+        await Refresh();
+        return done;
+    }
+
+    public async Task<bool> ReleaseNode(string name)
+    {
+        var done = await AskServer<bool>(c => cancel => c.ReleaseNodeAsync(name, cancel), 10);
+        await Refresh();
+        return done;
+    }
+
+    public async Task Command(string target, string command)
     {
         if (_client is null)
         {
@@ -477,7 +529,7 @@ public sealed class MainWindow : Window, IConsoleActions
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var sent = command == "wake" ? await _client.WakeAsync(target, timeout.Token) : await _client.CommandAsync(target, command, timeout.Token, now, force);
+            var sent = command == "wake" ? await _client.WakeAsync(target, timeout.Token) : await _client.CommandAsync(target, command, timeout.Token);
             _connection.Text = $"príkaz „{command}“ poslaný na {sent} {(sent == 1 ? "počítač" : "počítačov")}";
         }
         catch (Exception e) when (e is IOException or SocketException or LabProtocolException or OperationCanceledException)
@@ -516,6 +568,15 @@ public sealed class MainWindow : Window, IConsoleActions
             return;
         }
 
+        // a program that would not start again could not be replaced from here: first one or two, then the others
+        if (target == "*" && MessageBox.Show(
+                $"Všetky počítače dostanú medzi kolami verziu {_data.Available}.\n\nVyskúšali ste ju už na jednom alebo dvoch počítačoch (Počítače → Aktualizovať)? " +
+                "Staršiu verziu potom na diaľku vrátiť nejde.\n\nAktualizovať všetky?",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -532,7 +593,10 @@ public sealed class MainWindow : Window, IConsoleActions
 
     public async Task UpdateServer()
     {
-        if (_client is null)
+        if (_client is null || MessageBox.Show(
+                "Server stiahne najnovšie vydanie IRIS. Nainštaluje ho, len ak je novšie a oba jeho podpisy sú platné; kolo, ktoré práve beží, sa preruší a server sa na chvíľu reštartuje.\n\n" +
+                "Počítače a konzola sa tým ešte nemenia – potom ich aktualizujete zvlášť.\n\nPokračovať?",
+                Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -542,7 +606,7 @@ public sealed class MainWindow : Window, IConsoleActions
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var asked = await _client.UpdateServerAsync(timeout.Token);
             MessageBox.Show(asked
-                ? "Server sa teraz pozrie na novú verziu IRIS; ak ju nájde a jej podpis sedí, nainštaluje ju a na chvíľu sa reštartuje."
+                ? "Žiadosť je odoslaná. Výsledok bude o chvíľu na stránke Server v časti „Posledná aktualizácia“."
                 : "Server žiadosť neprijal (jeho priečinok nie je zapisovateľný).", Title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception e) when (e is IOException or SocketException or LabProtocolException or OperationCanceledException)
@@ -551,7 +615,7 @@ public sealed class MainWindow : Window, IConsoleActions
         }
     }
 
-    // the console's own new program: from the server, checked (signature and SHA-256), put in place, started anew
+    // the console's own new program: from the server, checked (both signatures and SHA-256), put in place, started anew
     public async Task UpdateConsole()
     {
         if (_client is null || Environment.ProcessPath is not { } path)

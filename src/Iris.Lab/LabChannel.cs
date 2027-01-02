@@ -1,6 +1,8 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace Iris.Lab;
@@ -10,6 +12,9 @@ public enum LabRole : byte
 {
     Agent = 1,
     Console = 2,
+
+    /// <summary>A computer that asks for a key of its own with its first key (see <see cref="LabNodes"/>); nothing else.</summary>
+    Enroll = 3,
 }
 
 /// <summary>The kinds of messages (the protocol has no other).</summary>
@@ -68,6 +73,9 @@ public enum MessageKind : byte
     /// programs that hold most memory). Hubs and agents before 0.5.3 do not know it.
     /// </summary>
     Diagnosis = 15,
+
+    /// <summary>A computer being enrolled ↔ hub: the request, the key of the computer, "saved" and "done" (JSON).</summary>
+    Enroll = 16,
 }
 
 /// <summary>A message: its kind, a small JSON header and binary data (tensors), possibly empty.</summary>
@@ -80,39 +88,57 @@ public sealed record LabMessage(MessageKind Kind, JsonObject Header, byte[] Data
 }
 
 /// <summary>
-/// A connection between the hub and an agent or the console, with every message signed. Both sides prove that they
-/// know the key of the role without sending it (HMAC-SHA256 over two fresh random numbers), derive a key for this
-/// connection, and sign every message with it and with its number – a changed, repeated, dropped or reordered message
-/// ends the connection. An agent never listens on a port: it connects to the hub, so a computer in the classroom has
-/// nothing open to the network, and only a holder of the key can give it a command. The contents are not secret
-/// (a model of reading, measurements), so they are not encrypted.
+/// A connection between the hub and an agent or the console, encrypted both ways. Both sides prove that they know the
+/// key of the role and name without sending it (HMAC-SHA-256 over everything said so far, with two fresh random
+/// numbers). The keys of the connection come from that key and from everything said at the start by HKDF-SHA-256, one
+/// for each direction and new for every connection. Every message is sealed with AES-256-GCM under its number: a
+/// changed, repeated, dropped, reordered or returned message ends the connection. An agent never listens on a port: it
+/// connects to the hub, so a computer in the classroom has nothing open to the network, and only a holder of the key can
+/// give it a command.
 /// </summary>
 public sealed class LabChannel : IDisposable
 {
-    public const int Version = 1;
+    public const int Version = 2;
 
     /// <summary>The largest message (a model of 2.5 million weights is 10 MB).</summary>
     public const int MaxMessage = 96 << 20;
 
-    private static readonly byte[] Magic = "IRISLAB1"u8.ToArray();
+    private const int MagicLength = 8;
+    private const int HelloLength = MagicLength + 2 + 32;
+    private const int TagLength = 16;
+    private const int MaxName = 200;
+    private const int Large = 1 << 20;
+
+    private static readonly byte[] Magic = "IRISLAB2"u8.ToArray();
+    private static readonly byte[] Salt = "IRIS siet v2"u8.ToArray();
     private readonly Stream _stream;
-    private readonly byte[] _session;
-    private readonly byte _sendDirection;
+    private readonly AesGcm _sendCipher;
+    private readonly AesGcm _receiveCipher;
     private readonly SemaphoreSlim _sending = new(1, 1);
     private readonly SemaphoreSlim _receiving = new(1, 1);
     private ulong _sent;
     private ulong _received;
+    private volatile bool _broken;
 
-    private LabChannel(Stream stream, byte[] session, bool server, LabRole role, string name)
+    private LabChannel(Stream stream, byte[] toServer, byte[] toClient, bool server, LabRole role, string name)
     {
-        (_stream, _session, PeerRole, PeerName) = (stream, session, role, name);
-        _sendDirection = server ? (byte)2 : (byte)1;
+        (_stream, PeerRole, PeerName) = (stream, role, name);
+        _sendCipher = new AesGcm(server ? toClient : toServer, TagLength);
+        _receiveCipher = new AesGcm(server ? toServer : toClient, TagLength);
+        CryptographicOperations.ZeroMemory(toServer);
+        CryptographicOperations.ZeroMemory(toClient);
     }
 
     public LabRole PeerRole { get; }
 
     /// <summary>The name the agent gave (its computer), or "hub" on the agent's side.</summary>
     public string PeerName { get; }
+
+    /// <summary>How many messages this side has sent.</summary>
+    internal ulong Sent => Volatile.Read(ref _sent);
+
+    /// <summary>The largest message this side takes now; the hub sets it low for everything but the changes of a round.</summary>
+    public int ReceiveLimit { get; set; } = MaxMessage;
 
     /// <summary>The hub's side: checks that the other end knows the key of its role.</summary>
     public static Task<LabChannel> AcceptAsync(Stream stream, Func<LabRole, byte[]?> keyOf, CancellationToken cancel) =>
@@ -127,41 +153,52 @@ public sealed class LabChannel : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
-        var serverNonce = RandomNumberGenerator.GetBytes(32);
-        var hello = new byte[Magic.Length + 2 + 32];
-        Magic.CopyTo(hello, 0);
-        BinaryPrimitives.WriteUInt16LittleEndian(hello.AsSpan(Magic.Length), Version);
-        serverNonce.CopyTo(hello, Magic.Length + 2);
+        var hello = new byte[HelloLength];
+        WriteStart(hello);
+        RandomNumberGenerator.Fill(hello.AsSpan(MagicLength + 2));
         await stream.WriteAsync(hello, token);
         await stream.FlushAsync(token);
 
-        var head = await ReadExactly(stream, Magic.Length + 2 + 1 + 2, token);
-        if (!head.AsSpan(0, Magic.Length).SequenceEqual(Magic) || BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(Magic.Length)) != Version)
+        byte[] head;
+        try
         {
-            throw new LabProtocolException("not an IRIS lab client of this version");
+            head = await ReadExactly(stream, MagicLength + 2 + 1 + 2, token);
+        }
+        catch (IOException)
+        {
+            // a program of the first version looks at the hello above and goes away without a word
+            throw new LabSilentException();
         }
 
-        var role = (LabRole)head[Magic.Length + 2];
-        var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(Magic.Length + 3));
-        if (nameLength > 200)
+        CheckStart(head, "the program on the other end");
+        var role = (LabRole)head[MagicLength + 2];
+        var nameLength = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(MagicLength + 3));
+        if (nameLength > MaxName)
         {
             throw new LabProtocolException("the name is too long");
         }
 
-        var rest = await ReadExactly(stream, nameLength + 64, token);
+        var rest = await ReadExactly(stream, nameLength + 32, token);
+        var proof = await ReadExactly(stream, 32, token);
         var name = Encoding.UTF8.GetString(rest, 0, nameLength);
-        var clientNonce = rest.AsSpan(nameLength, 32).ToArray();
-        var proof = rest.AsSpan(nameLength + 32, 32).ToArray();
-        var key = (role is LabRole.Agent or LabRole.Console ? keyOf(role, name) : null) ?? throw new LabProtocolException("unknown role or key");
-        var expected = Mac(key, "hello"u8, [(byte)role], Encoding.UTF8.GetBytes(name), serverNonce, clientNonce);
-        if (!CryptographicOperations.FixedTimeEquals(expected, proof))
+        // the name goes into files of keys and lines of the log: no control characters, whoever sends them
+        if (name.Any(char.IsControl) || !Enum.IsDefined(role))
         {
-            throw new LabProtocolException("the key does not fit");
+            throw new LabProtocolException("an unknown role or a name that is none");
         }
 
-        await stream.WriteAsync(Mac(key, "welcome"u8, clientNonce, serverNonce), token);
+        byte[] said = [.. hello, .. head, .. rest];
+        var key = keyOf(role, name) ?? throw new LabUnknownKeyException(role, name, known: false);
+        if (!CryptographicOperations.FixedTimeEquals(Mac(key, "client"u8, said), proof))
+        {
+            throw new LabUnknownKeyException(role, name, known: true);
+        }
+
+        said = [.. said, .. proof];
+        await stream.WriteAsync(Mac(key, "server"u8, said), token);
         await stream.FlushAsync(token);
-        return new LabChannel(stream, Mac(key, "session"u8, serverNonce, clientNonce), server: true, role, name);
+        var (toServer, toClient) = Keys(key, said);
+        return new LabChannel(stream, toServer, toClient, server: true, role, name);
     }
 
     /// <summary>The agent's or console's side: connects with the key of its role and checks that the hub knows it too.</summary>
@@ -170,40 +207,50 @@ public sealed class LabChannel : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
         var token = timeout.Token;
-        var hello = await ReadExactly(stream, Magic.Length + 2 + 32, token);
-        if (!hello.AsSpan(0, Magic.Length).SequenceEqual(Magic) || BinaryPrimitives.ReadUInt16LittleEndian(hello.AsSpan(Magic.Length)) != Version)
+        var hello = await ReadExactly(stream, HelloLength, token);
+        CheckStart(hello, "the server");
+
+        var nameBytes = Encoding.UTF8.GetBytes(name);
+        if (nameBytes.Length > MaxName)
         {
-            throw new LabProtocolException("not an IRIS hub of this version");
+            throw new LabProtocolException("the name is too long");
         }
 
-        var serverNonce = hello.AsSpan(Magic.Length + 2, 32).ToArray();
-        var clientNonce = RandomNumberGenerator.GetBytes(32);
-        var nameBytes = Encoding.UTF8.GetBytes(name.Length > 60 ? name[..60] : name);
-        var message = new byte[Magic.Length + 2 + 1 + 2 + nameBytes.Length + 64];
-        Magic.CopyTo(message, 0);
-        BinaryPrimitives.WriteUInt16LittleEndian(message.AsSpan(Magic.Length), Version);
-        message[Magic.Length + 2] = (byte)role;
-        BinaryPrimitives.WriteUInt16LittleEndian(message.AsSpan(Magic.Length + 3), (ushort)nameBytes.Length);
-        nameBytes.CopyTo(message, Magic.Length + 5);
-        clientNonce.CopyTo(message, Magic.Length + 5 + nameBytes.Length);
-        Mac(key, "hello"u8, [(byte)role], nameBytes, serverNonce, clientNonce).CopyTo(message, Magic.Length + 5 + nameBytes.Length + 32);
-        await stream.WriteAsync(message, token);
+        var head = new byte[MagicLength + 2 + 1 + 2];
+        WriteStart(head);
+        head[MagicLength + 2] = (byte)role;
+        BinaryPrimitives.WriteUInt16LittleEndian(head.AsSpan(MagicLength + 3), (ushort)nameBytes.Length);
+        byte[] message = [.. head, .. nameBytes, .. RandomNumberGenerator.GetBytes(32)];
+        byte[] said = [.. hello, .. message];
+        var proof = Mac(key, "client"u8, said);
+        await stream.WriteAsync((byte[])[.. message, .. proof], token);
         await stream.FlushAsync(token);
 
-        var welcome = await ReadExactly(stream, 32, token);
-        if (!CryptographicOperations.FixedTimeEquals(welcome, Mac(key, "welcome"u8, clientNonce, serverNonce)))
+        byte[] answer;
+        try
         {
-            throw new LabProtocolException("the hub does not know the key");
+            answer = await ReadExactly(stream, 32, token);
+        }
+        catch (IOException)
+        {
+            throw new LabRefusedException();
         }
 
-        return new LabChannel(stream, Mac(key, "session"u8, serverNonce, clientNonce), server: false, role, "hub");
+        said = [.. said, .. proof];
+        if (!CryptographicOperations.FixedTimeEquals(answer, Mac(key, "server"u8, said)))
+        {
+            throw new LabProtocolException("the server does not know the key");
+        }
+
+        var (toServer, toClient) = Keys(key, said);
+        return new LabChannel(stream, toServer, toClient, server: false, role, "hub");
     }
 
     public async Task SendAsync(LabMessage message, CancellationToken cancel)
     {
         var header = Encoding.UTF8.GetBytes(message.Header.ToJsonString());
-        var bodyLength = 1 + 8 + 4 + header.Length + message.Data.Length;
-        if (bodyLength > MaxMessage)
+        var length = 1L + 4 + header.Length + message.Data.Length;
+        if (length > MaxMessage)
         {
             throw new LabProtocolException("the message is too large");
         }
@@ -211,17 +258,28 @@ public sealed class LabChannel : IDisposable
         await _sending.WaitAsync(cancel);
         try
         {
-            var frame = new byte[4 + bodyLength + 32];
-            BinaryPrimitives.WriteInt32LittleEndian(frame, bodyLength);
-            var body = frame.AsSpan(4, bodyLength);
+            if (_broken)
+            {
+                throw new IOException("the connection is over");
+            }
+
+            // length ‖ sealed (kind ‖ length of the header ‖ header ‖ data) ‖ tag
+            var size = 4 + (int)length + TagLength;
+            var frame = Take(size);
+            BinaryPrimitives.WriteInt32LittleEndian(frame, (int)length);
+            var body = frame.AsSpan(4, (int)length);
             body[0] = (byte)message.Kind;
-            BinaryPrimitives.WriteUInt64LittleEndian(body[1..], _sent++);
-            BinaryPrimitives.WriteInt32LittleEndian(body[9..], header.Length);
-            header.CopyTo(body[13..]);
-            message.Data.CopyTo(body[(13 + header.Length)..]);
-            Sign(_sendDirection, body, frame.AsSpan(4 + bodyLength, 32));
-            await _stream.WriteAsync(frame, cancel);
+            BinaryPrimitives.WriteInt32LittleEndian(body[1..], header.Length);
+            header.CopyTo(body[5..]);
+            message.Data.CopyTo(body[(5 + header.Length)..]);
+            Span<byte> nonce = stackalloc byte[12];
+            Nonce(nonce, _sent++);
+            _sendCipher.Encrypt(nonce, body, body, frame.AsSpan(4 + (int)length, TagLength), frame.AsSpan(0, 4));
+            _broken = true; // until all of it is out: half a message cannot be followed by another
+            await _stream.WriteAsync(frame.AsMemory(0, size), cancel);
             await _stream.FlushAsync(cancel);
+            _broken = false;
+            Give(frame);
         }
         finally
         {
@@ -229,45 +287,31 @@ public sealed class LabChannel : IDisposable
         }
     }
 
-    public async Task<LabMessage> ReceiveAsync(CancellationToken cancel)
+    /// <summary>The next message; <paramref name="progress"/> is told of every part of it that came.</summary>
+    public async Task<LabMessage> ReceiveAsync(CancellationToken cancel, Action? progress = null)
     {
         await _receiving.WaitAsync(cancel);
         try
         {
-            var lengthBytes = await ReadExactly(_stream, 4, cancel);
-            var length = BinaryPrimitives.ReadInt32LittleEndian(lengthBytes);
-            if (length < 13 || length > MaxMessage)
+            var start = await ReadExactly(_stream, 4, cancel);
+            var length = BinaryPrimitives.ReadInt32LittleEndian(start);
+            if (length < 5 || length > Math.Min(ReceiveLimit, MaxMessage))
             {
                 throw new LabProtocolException("a message of a wrong size");
             }
 
-            var frame = await ReadExactly(_stream, length + 32, cancel);
-            var body = frame.AsSpan(0, length);
-            Span<byte> mac = stackalloc byte[32];
-            Sign(_sendDirection == 1 ? (byte)2 : (byte)1, body, mac);
-            if (!CryptographicOperations.FixedTimeEquals(mac, frame.AsSpan(length, 32)))
+            var size = length + TagLength;
+            var frame = Take(size);
+            for (var have = 0; have < size;)
             {
-                throw new LabProtocolException("a message with a wrong signature");
+                var part = await _stream.ReadAsync(frame.AsMemory(have, size - have), cancel);
+                have += part > 0 ? part : throw new EndOfStreamException("the connection ended in the middle of a message");
+                progress?.Invoke();
             }
 
-            if (BinaryPrimitives.ReadUInt64LittleEndian(body[1..]) != _received++)
-            {
-                throw new LabProtocolException("a message out of order (repeated or dropped)");
-            }
-
-            var headerLength = BinaryPrimitives.ReadInt32LittleEndian(body[9..]);
-            if (headerLength < 0 || 13 + headerLength > length)
-            {
-                throw new LabProtocolException("a broken message");
-            }
-
-            var header = JsonNode.Parse(body.Slice(13, headerLength)) as JsonObject ?? [];
-            if (!Enum.IsDefined((MessageKind)body[0]))
-            {
-                throw new LabProtocolException("an unknown kind of message");
-            }
-
-            return new LabMessage((MessageKind)body[0], header, body[(13 + headerLength)..].ToArray());
+            var message = Open(start, frame, length);
+            Give(frame);
+            return message;
         }
         finally
         {
@@ -277,31 +321,103 @@ public sealed class LabChannel : IDisposable
 
     public void Dispose()
     {
-        _stream.Dispose();
-        _sending.Dispose();
-        _receiving.Dispose();
+        _stream.Dispose(); // the two semaphores hold nothing of the system, and somebody may still wait in them
+        _sendCipher.Dispose();
+        _receiveCipher.Dispose();
     }
 
-    private void Sign(byte direction, ReadOnlySpan<byte> body, Span<byte> mac)
-    {
-        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, _session);
-        hmac.AppendData([direction]);
-        hmac.AppendData(body);
-        hmac.GetHashAndReset(mac);
-    }
+    // large arrays (a model, a change) are used again – a hub has dozens of them in a round; the small ones, where keys
+    // and settings go, are always new. An array whose write or read was broken off is not given back.
+    private static byte[] Take(int size) => size > Large ? ArrayPool<byte>.Shared.Rent(size) : new byte[size];
 
-    private static byte[] Mac(byte[] key, ReadOnlySpan<byte> label, params byte[][] parts)
+    private static void Give(byte[] array)
     {
-        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
-        hmac.AppendData(label);
-        Span<byte> length = stackalloc byte[4];
-        foreach (var part in parts)
+        if (array.Length > Large)
         {
-            BinaryPrimitives.WriteInt32LittleEndian(length, part.Length);
-            hmac.AppendData(length);
-            hmac.AppendData(part);
+            ArrayPool<byte>.Shared.Return(array);
+        }
+    }
+
+    private LabMessage Open(byte[] start, byte[] frame, int length)
+    {
+        var body = frame.AsSpan(0, length);
+        Span<byte> nonce = stackalloc byte[12];
+        Nonce(nonce, _received++);
+        try
+        {
+            _receiveCipher.Decrypt(nonce, body, frame.AsSpan(length, TagLength), body, start);
+        }
+        catch (AuthenticationTagMismatchException)
+        {
+            throw new LabProtocolException("a message that was changed, repeated or left out on the way");
         }
 
+        var headerLength = BinaryPrimitives.ReadInt32LittleEndian(body[1..]);
+        if (headerLength < 0 || headerLength > length - 5)
+        {
+            throw new LabProtocolException("a broken message");
+        }
+
+        if (!Enum.IsDefined((MessageKind)body[0]))
+        {
+            throw new LabProtocolException("an unknown kind of message");
+        }
+
+        try
+        {
+            var header = JsonNode.Parse(body.Slice(5, headerLength)) as JsonObject ?? [];
+            return new LabMessage((MessageKind)body[0], header, body[(5 + headerLength)..].ToArray());
+        }
+        catch (JsonException)
+        {
+            throw new LabProtocolException("a broken message");
+        }
+    }
+
+    private static void WriteStart(byte[] target)
+    {
+        Magic.CopyTo(target, 0);
+        BinaryPrimitives.WriteUInt16LittleEndian(target.AsSpan(MagicLength), Version);
+    }
+
+    private static void CheckStart(byte[] said, string who)
+    {
+        if (said.AsSpan(0, MagicLength).SequenceEqual("IRISLAB1"u8))
+        {
+            throw new LabProtocolException($"{who} is of an older version of IRIS (before 0.7.0): install the new one");
+        }
+
+        if (!said.AsSpan(0, MagicLength).SequenceEqual(Magic) || BinaryPrimitives.ReadUInt16LittleEndian(said.AsSpan(MagicLength)) != Version)
+        {
+            throw new LabProtocolException($"{who} does not speak the protocol of IRIS of this version");
+        }
+    }
+
+    // the number of a message is its nonce: each direction has a key of its own, so none is ever used twice
+    private static void Nonce(Span<byte> nonce, ulong number)
+    {
+        nonce.Clear();
+        BinaryPrimitives.WriteUInt64BigEndian(nonce[4..], number);
+    }
+
+    // both keys of the connection: from the key both know and everything said (with the random numbers of both)
+    private static (byte[] ToServer, byte[] ToClient) Keys(byte[] key, byte[] said)
+    {
+        var known = HKDF.Extract(HashAlgorithmName.SHA256, key, Salt);
+        var all = SHA256.HashData(said);
+        byte[] Expand(ReadOnlySpan<byte> direction) => HKDF.Expand(HashAlgorithmName.SHA256, known, 32, [.. direction, .. all]);
+        var keys = (Expand("to server"u8), Expand("to client"u8));
+        CryptographicOperations.ZeroMemory(known);
+        return keys;
+    }
+
+    // the label has a fixed length, so label and content cannot be confused
+    private static byte[] Mac(byte[] key, ReadOnlySpan<byte> label, byte[] said)
+    {
+        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key);
+        hmac.AppendData("IRIS siet v2 "u8);
+        hmac.AppendData(label);
+        hmac.AppendData(said);
         return hmac.GetHashAndReset();
     }
 
@@ -314,9 +430,26 @@ public sealed class LabChannel : IDisposable
 }
 
 /// <summary>Something on the other end does not follow the protocol (or does not know the key): the connection ends.</summary>
-public sealed class LabProtocolException(string message) : Exception(message);
+public class LabProtocolException(string message) : Exception(message);
 
-/// <summary>The keys of the lab: 32 random bytes per role, kept in files only the system and administrators may read.</summary>
+/// <summary>The server does not take the key of this computer or console.</summary>
+public sealed class LabRefusedException() : LabProtocolException("the server refused the key");
+
+/// <summary>The hub's side: somebody said a role and a name without the right key (or there is none for it).</summary>
+public sealed class LabUnknownKeyException(LabRole role, string name, bool known) : LabProtocolException(
+    (known ? "the key does not fit: " : "there is no key for it: ") + role switch { LabRole.Agent => "computer", LabRole.Console => "console", _ => "enrolment of" } + $" \"{name}\"")
+{
+    public LabRole Role { get; } = role;
+
+    public string Name { get; } = name;
+
+    public bool Known { get; } = known;
+}
+
+/// <summary>The other end went away before it said who it is: a program of an older version, or only a look at the port.</summary>
+public sealed class LabSilentException() : LabProtocolException("it went away without saying who it is (a program older than 0.7.0?)");
+
+/// <summary>The keys of the consoles: 32 random bytes each, in files only the hub may read (the computers: <see cref="LabNodes"/>).</summary>
 public static class LabKeys
 {
     /// <summary>The name a console with the main key says to the hub.</summary>
@@ -332,16 +465,39 @@ public static class LabKeys
 
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var key = RandomNumberGenerator.GetBytes(32);
-        File.WriteAllText(path, Convert.ToBase64String(key) + "\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-
+        WriteNew(path, Convert.ToBase64String(key) + "\n");
         return key;
     }
 
     public static byte[] Read(string path) => ReadNamed(path).Key;
+
+    /// <summary>A new file that from its first moment only its owner may read; an existing one is never overwritten.</summary>
+    public static void WriteNew(string path, string text)
+    {
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        using var file = new FileStream(path, options);
+        file.Write(Encoding.UTF8.GetBytes(text));
+        file.Flush(flushToDisk: true);
+    }
+
+    /// <summary>A folder only its owner may open.</summary>
+    internal static void CreatePrivateFolder(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.CreateDirectory(path);
+            return;
+        }
+
+        const UnixFileMode Mine = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+        Directory.CreateDirectory(path, Mine);
+        File.SetUnixFileMode(path, Mine);
+    }
 
     /// <summary>
     /// A key file: the key in base64 on the first line, and for a console with a key of its own a line
@@ -386,23 +542,8 @@ public static class LabKeys
         }
 
         var path = ConsolePath(hubFolder, name);
-        Directory.CreateDirectory(ConsoleFolder(hubFolder));
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(ConsoleFolder(hubFolder), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
-
-        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
-        using (var writer = new StreamWriter(file))
-        {
-            writer.Write($"{Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))}\nconsole {name}\n");
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
-
+        CreatePrivateFolder(ConsoleFolder(hubFolder));
+        WriteNew(path, $"{Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))}\nconsole {name}\n");
         return path;
     }
 
@@ -413,21 +554,18 @@ public static class LabKeys
             : [];
 
     /// <summary>The key the hub expects from a console that says this name, or null.</summary>
-    public static byte[]? ConsoleKey(string hubFolder, byte[] mainKey, string helloName)
+    public static byte[]? ConsoleKey(string hubFolder, string helloName)
     {
-        if (helloName == MainConsole)
-        {
-            return mainKey;
-        }
-
-        if (!helloName.StartsWith('@') || !IsConsoleName(helloName[1..]))
+        var main = helloName == MainConsole;
+        if (!main && (!helloName.StartsWith('@') || !IsConsoleName(helloName[1..])))
         {
             return null;
         }
 
         try
         {
-            var path = ConsolePath(hubFolder, helloName[1..]);
+            // read every time, the main one too: a key that was changed or taken away counts at once
+            var path = main ? Path.Combine(hubFolder, "console.key") : ConsolePath(hubFolder, helloName[1..]);
             return File.Exists(path) ? Read(path) : null;
         }
         catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException)

@@ -1,82 +1,83 @@
 @echo off
-setlocal EnableExtensions
-title IRIS - instalacia na pocitac v ucebni
-cd /d "%~dp0"
+setlocal EnableExtensions DisableDelayedExpansion
+title IRIS - instalacia na pocitac vypoctovej siete
+rem IRIS 0.7.0: dvojklik = okno s vysledkom; INSTALUJ.cmd /ticho = bez okna a otazok, vysledok je navratovy kod
+rem (0 hotovo, 1 chyba, 5 bez prav spravcu) a zapis v C:\Windows\Logs\IRIS-instalacia.log
+set "TICHO="
+set "PRIPRAVA="
+if /i "%~1"=="/ticho" set "TICHO=1"
+set "PLOCHA="
+if /i "%~1"=="/plocha-hotova" set "PLOCHA=1"
+set "JA=%~f0"
+set "BALIK=%~dp0"
+set "SYS=%SystemRoot%\System32"
+rem 32-bitovy program na dialku vidi spravny priecinok len ako Sysnative
+if exist "%SystemRoot%\Sysnative\cmd.exe" set "SYS=%SystemRoot%\Sysnative"
+cd /d "%SYS%"
 
-rem --- prava spravcu
-fltmc >nul 2>&1
-if errorlevel 1 (
-  echo Potvrdte okno Windows tlacidlom Ano...
-  powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
-  exit /b
-)
+rem --- nepovinny priecinok meranie ide na plochu toho, kto instaluje (bez prav spravcu; nic z neho sa nespusta)
+if exist "%BALIK%meranie\" if not defined TICHO if not defined PLOCHA "%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$d = [Environment]::GetFolderPath('Desktop'); $c = Join-Path $d 'IRIS meranie'; if ($d -and -not (Test-Path -LiteralPath $c)) { Copy-Item -Recurse -LiteralPath (Join-Path $env:BALIK 'meranie') -Destination $c; 'Meranie je na ploche v priecinku IRIS meranie.' }"
 
+"%SYS%\fltmc.exe" >nul 2>&1
+if not errorlevel 1 goto spravca
+if defined TICHO echo CHYBA: spustite ako spravca.& exit /b 5
+rem po potvrdeni spravcu sietovy disk ani disk zo vzdialenej spravy nevidno: balik musi lezat na tomto pocitaci
+if "%BALIK:~0,2%"=="\\" set "CHYBA=Skopirujte cely priecinok na disk tohto pocitaca (napr. na Plochu) a spustite ho odtial." & goto chyba
+"%SYS%\net.exe" use %~d0 >nul 2>&1
+if not errorlevel 1 set "CHYBA=Skopirujte cely priecinok na disk tohto pocitaca (napr. na Plochu) a spustite ho odtial." & goto chyba
+echo Potvrdte okno Windows tlacidlom Ano...
+"%SYS%\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "Start-Process -FilePath $env:JA -ArgumentList '/plocha-hotova' -Verb RunAs"
+exit /b
+
+:spravca
 echo.
-echo  IRIS - instalacia na pocitac v ucebni
+echo  IRIS - instalacia na pocitac vypoctovej siete
 echo  ===========================================
 echo.
+if not exist "%BALIK%iris-agent.exe" set "CHYBA=Chyba subor iris-agent.exe. Skopirujte cely priecinok." & goto chyba
+if not exist "%BALIK%iris-agent.sha256" set "CHYBA=Chyba subor iris-agent.sha256. Skopirujte cely priecinok." & goto chyba
 
-rem --- 1. subory
-echo [1/5] Kontrolujem subory...
-if not exist "%~dp0iris-agent.exe" set "CHYBA=Chyba subor iris-agent.exe. Skopirujte cely priecinok." & goto chyba
-if not exist "%~dp0agent.key" set "CHYBA=Chyba subor agent.key. Skopirujte ho zo servera do tohto priecinka." & goto chyba
-findstr /b /i "console" "%~dp0agent.key" >nul
-if not errorlevel 1 set "CHYBA=Toto je kluc konzoly. Do ucebne patri agent.key." & goto chyba
+rem --- program sa kontroluje az v priecinku, kam pise len spravca, a odtial sa aj spusti
+set "PRIPRAVA=%ProgramFiles%\IRIS Lab instalacia"
+call :uprac
+if exist "%PRIPRAVA%" set "CHYBA=Ina instalacia IRIS prave bezi. Pockajte, kym skonci." & goto chyba
+md "%PRIPRAVA%" >nul 2>&1
+copy /b /y "%BALIK%iris-agent.exe" "%PRIPRAVA%\iris-agent.exe" >nul
+if errorlevel 1 set "CHYBA=Program sa nedal skopirovat (plny disk alebo antivirus)." & goto chyba
 set "SUM="
-if exist "%~dp0iris-agent.sha256" set /p SUM=<"%~dp0iris-agent.sha256"
-if not defined SUM goto server
-certutil -hashfile "%~dp0iris-agent.exe" SHA256 | findstr /i "%SUM%" >nul
-if errorlevel 1 set "CHYBA=Subor iris-agent.exe je poskodeny alebo iny. Skopirujte ho znova." & goto chyba
+for /f "usebackq tokens=1" %%s in ("%BALIK%iris-agent.sha256") do if not defined SUM set "SUM=%%s"
+if not defined SUM set "CHYBA=Subor iris-agent.sha256 je prazdny. Skopirujte cely priecinok." & goto chyba
+"%SYS%\certutil.exe" -hashfile "%PRIPRAVA%\iris-agent.exe" SHA256 | "%SYS%\findstr.exe" /i /x /c:"%SUM%" >nul
+if errorlevel 1 set "CHYBA=Subor iris-agent.exe je poskodeny alebo iny. Skopirujte cely priecinok znova." & goto chyba
 
-:server
-rem --- 2. server (pyta sa len prvykrat, potom ho cita zo server.txt)
-if not exist "%~dp0server.txt" goto pytaj
-set "HUB="
-set /p HUB=<"%~dp0server.txt"
-goto mam
-:pytaj
-set "HUB="
-set /p HUB=Adresa servera IRIS (pyta sa len raz): 
-:mam
-if not defined HUB set "CHYBA=Chyba adresa servera. Zmazte server.txt a spustite znova." & goto chyba
-set "HUB=%HUB: =%"
-echo [2/5] Skusam spojenie so serverom...
-powershell -NoProfile -Command "$c=New-Object Net.Sockets.TcpClient; try { if ($c.ConnectAsync('%HUB%',47620).Wait(5000)) { exit 0 } } catch { }; exit 1"
-if errorlevel 1 set "CHYBA=Server neodpoveda. Skontrolujte kabel, switch, adresu (server.txt) a ci server bezi." & goto chyba
->"%~dp0server.txt" echo %HUB%
-
-rem --- 3. sluzba
-echo [3/5] Instalujem...
-sc query IRIS-Lab >nul 2>&1
-if errorlevel 1 goto instaluj
-sc stop IRIS-Lab >nul 2>&1
-ping -n 16 127.0.0.1 >nul
-:instaluj
-"%~dp0iris-agent.exe" install --hub "%HUB%" --key "%~dp0agent.key"
-if errorlevel 1 set "CHYBA=Instalacia sa nepodarila. Odfotte text vyssie." & goto chyba
-
-rem --- 4. budenie po sieti: vypnut rychle spustenie, povolit budenie sietovej karte
-echo [4/5] Nastavujem budenie po sieti...
-reg add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Power" /v HiberbootEnabled /t REG_DWORD /d 0 /f >nul
-powershell -NoProfile -Command "Get-NetAdapter -Physical | Where-Object { $_.MediaType -eq '802.3' } | ForEach-Object { Set-NetAdapterPowerManagement -Name $_.Name -WakeOnMagicPacket Enabled -NoRestart -ErrorAction SilentlyContinue; powercfg /deviceenablewake $_.InterfaceDescription }" >nul 2>&1
-
-rem --- 5. kontrola
-echo [5/5] Overujem, ze sluzba bezi...
-ping -n 11 127.0.0.1 >nul
-sc query IRIS-Lab | find "RUNNING" >nul
-if errorlevel 1 set "CHYBA=Sluzba sa nespustila. Restartujte pocitac a pozrite sa do konzoly." & goto chyba
+set "OTAZKY=no"
+if defined TICHO set "OTAZKY=yes"
+"%PRIPRAVA%\iris-agent.exe" install --package "%BALIK%." --quiet %OTAZKY%
+set "KOD=%ERRORLEVEL%"
+call :uprac
+if not "%KOD%"=="0" goto koniec_chyba
+if defined TICHO exit /b 0
 color 2F
-echo.
-echo  HOTOVO. Pocitac %COMPUTERNAME% sa o chvilu ukaze v konzole.
-echo  Mozete vybrat USB kluc a ist na dalsi.
 echo.
 pause
 exit /b 0
 
 :chyba
-color 4F
 echo.
-echo  CHYBA: %CHYBA%
+echo CHYBA: %CHYBA%
+call :uprac
+:koniec_chyba
+if defined TICHO exit /b 1
+color 4F
 echo.
 pause
 exit /b 1
+
+rem --- priecinok instalacie prec; program v nom este chvilu moze drzat antivirus, preto do desat pokusov
+:uprac
+if not defined PRIPRAVA exit /b 0
+for /l %%i in (1,1,10) do if exist "%PRIPRAVA%" (
+  rd /s /q "%PRIPRAVA%" >nul 2>&1
+  if exist "%PRIPRAVA%" "%SYS%\ping.exe" -n 2 127.0.0.1 >nul
+)
+exit /b 0

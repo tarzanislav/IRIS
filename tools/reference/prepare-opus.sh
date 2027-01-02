@@ -13,9 +13,9 @@ export HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 
 if [ ! -f "$venv/.iris-tools" ]; then
   python3 -m venv "$venv" || { sudo apt-get install -y -q python3-venv && python3 -m venv "$venv"; }
-  # PyTorch (CPU) from its own index; everything else from PyPI, the dependencies held by constraints.txt
-  "$venv/bin/pip" install -q --index-url https://download.pytorch.org/whl/cpu -r "$here/requirements-torch.txt"
-  "$venv/bin/pip" install -q -c "$here/constraints.txt" -r "$here/requirements.txt"
+  # every file is held by its SHA-256: everything from PyPI, then PyTorch (CPU) alone from its own index
+  "$venv/bin/pip" install -q --require-hashes --only-binary=:all: -r "$here/requirements.txt"
+  "$venv/bin/pip" install -q --require-hashes --only-binary=:all: --no-deps --index-url https://download.pytorch.org/whl/cpu -r "$here/requirements-torch.txt"
   "$py" -c "import torch, transformers; print('torch', torch.__version__, 'transformers', transformers.__version__)"
   touch "$venv/.iris-tools"
 fi

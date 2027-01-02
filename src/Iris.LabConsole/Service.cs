@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Controls;
@@ -20,6 +21,7 @@ public sealed class ServicePage : ConsolePage
     private readonly Border _removeHost = new();
     private readonly Border _movingHost = new();
     private readonly Border _diagnosisHost = new();
+    private readonly Border _nodesHost = new();
     private readonly HashSet<string> _movingPicked = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _diagnosisPicked = new(StringComparer.OrdinalIgnoreCase);
     private double _movingDuty = 0.75;
@@ -88,7 +90,12 @@ public sealed class ServicePage : ConsolePage
             _diagnosisHost.Child = Ui.Card(Diagnosis(data));
         }
 
-        foreach (var host in new[] { _offHost, _onHost, _movingHost, _diagnosisHost, _removeHost })
+        if (_nodesHost.Child is null || !(_nodesHost.IsMouseOver || _nodesHost.IsKeyboardFocusWithin))
+        {
+            _nodesHost.Child = Ui.Card(Nodes(data));
+        }
+
+        foreach (var host in new[] { _offHost, _onHost, _movingHost, _diagnosisHost, _nodesHost, _removeHost })
         {
             if (host.Parent is Panel parent)
             {
@@ -148,6 +155,83 @@ public sealed class ServicePage : ConsolePage
         return panel;
     }
 
+    // the computers with a key of their own: how many, since when, from where – the owner checks that it fits the
+    // classroom; a released name may be enrolled again (Windows installed anew, a computer replaced)
+    private StackPanel Nodes(ConsoleData data)
+    {
+        var panel = new StackPanel();
+        var nodes = (data.Snapshot?["nodes"]?["list"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        var missing = (data.Snapshot?["nodes"]?["missing"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        var alerts = (data.Snapshot?["nodes"]?["alerts"] as JsonArray)?.OfType<JsonObject>().ToList() ?? [];
+        panel.Children.Add(Ui.Heading("Zapísané počítače", $"{Count(nodes.Count)} s vlastným kľúčom, {missing.Count} bez neho"));
+        if (alerts.Count > 0)
+        {
+            panel.Children.Add(Ui.Text("Odmietnuté pokusy o zápis – skontrolujte ich:", 13, bold: true, brush: "Danger"));
+            foreach (var alert in alerts)
+            {
+                panel.Children.Add(Ui.Text($"{Ui.String(alert["name"])} z {Ui.String(alert["address"])} · {When(alert["time"])} · {Ui.String(alert["reason"]) switch
+                {
+                    "used" => "počítač s týmto názvom už kľúč má: prvotný kľúč niekto použil druhýkrát",
+                    "busy" => "dva počítače naraz s rovnakým prvotným kľúčom",
+                    "key" => "nesprávny prvotný kľúč",
+                    "late" => "prvotný kľúč medzitým prestal platiť",
+                    var other => other,
+                }}{(Ui.Value(alert["count"]) > 1 ? $" ({Ui.Number(alert["count"])}×)" : "")}", 13, brush: "Danger"));
+            }
+
+            panel.Children.Add(Ui.Small("Videl som, skryť", async () =>
+            {
+                if (Actions is not null && await Actions.NodeAlertsSeen())
+                {
+                    Redraw(data, _nodesHost);
+                }
+            }));
+        }
+
+        if (Ui.Value(data.Snapshot?["nodes"]?["strangers"]) is > 0 and var strangers)
+        {
+            panel.Children.Add(Ui.Text($"Pokusy pod názvami, pre ktoré nie je prvotný kľúč: {strangers:0}. Ak práve inštalujete, skontrolujte názov počítača.", 13, brush: "TextMuted"));
+        }
+
+        if (missing.Count > 0)
+        {
+            panel.Children.Add(Ui.Text("Nezapísané: " + string.Join(", ", missing.Select(m => $"{Display(data, Ui.String(m["name"]) ?? "")}{(Ui.String(m["until"]) is null ? "" : $" (prvotný kľúč platí do {When(m["until"])})")}"))
+                + ". Prvotný kľúč vytvoríte na serveri príkazom iris-hub enroll.", 13, brush: "TextMuted"));
+        }
+
+        foreach (var node in nodes)
+        {
+            var name = Ui.String(node["name"]) ?? "";
+            var agent = data.Agent(name);
+            var shown = agent is null || Ui.Name(agent) == name ? name : $"{Ui.Name(agent)} ({name})";
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var release = Ui.Small("Uvoľniť…", () => _ = Release(data, name, shown), danger: true);
+            DockPanel.SetDock(release, Dock.Right);
+            row.Children.Add(release);
+            var text = Ui.Text($"{shown} · zapísaný {When(node["enrolled"])} z {Ui.String(node["address"])} · {(agent?["connected"]?.GetValue<bool>() == true ? "pripojený" : "nepripojený")}", 13);
+            text.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(text);
+            panel.Children.Add(row);
+        }
+
+        return panel;
+    }
+
+    private static string When(JsonNode? time) =>
+        DateTime.TryParse(Ui.String(time), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var t) ? t.ToLocalTime().ToString("d. M. yyyy HH:mm", CultureInfo.InvariantCulture) : "?";
+
+    private async Task Release(ConsoleData data, string name, string shown)
+    {
+        if (Actions is null || MessageBox.Show($"Uvoľniť kľúč počítača {shown}?\n\nServer ho hneď odpojí a nepustí, kým sa znova nezapíše (nová inštalácia s novým prvotným kľúčom). "
+                + "Použite to pri preinštalovaní Windows, výmene počítača, alebo keď názov nepoznáte.", "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+        {
+            return;
+        }
+
+        _note = await Actions.ReleaseNode(name) ? $"Kľúč počítača {shown} je uvoľnený." : $"Kľúč počítača {shown} sa nepodarilo uvoľniť.";
+        Redraw(data, _nodesHost);
+    }
+
     // one computer at a time (on purpose: a removal is never sent to many by one click)
     private StackPanel Remove(ConsoleData data)
     {
@@ -196,7 +280,7 @@ public sealed class ServicePage : ConsolePage
                 buttons.Children.Add(Ui.Button("Odstrániť zo zoznamu…", async () =>
                 {
                     if (MessageBox.Show($"Odstrániť {shown} zo zoznamu?\n\nZmizne meno v konzole, skupina aj vlastné nastavenia tohto počítača; história ostane. "
-                            + "Ak sa počítač znova pripojí, objaví sa ako nový.", "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes && Actions is not null)
+                            + "Ak sa počítač znova pripojí, objaví sa ako nový.", "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes && Actions is not null)
                     {
                         await Actions.Configure(new JsonObject { ["forget"] = new JsonObject { ["computer"] = name } });
                         _removeChoice = null;
@@ -210,7 +294,7 @@ public sealed class ServicePage : ConsolePage
         Buttons();
         panel.Children.Add(list);
         panel.Children.Add(buttons);
-        panel.Children.Add(Ui.Text("Odstrániť zo zoznamu sa dá len nepripojený počítač (napr. ktorý z učebne odišiel). Pri preinštalovaní Windows ho neodstraňujte – s rovnakým názvom nadviaže na všetko.", 12.5, brush: "TextMuted"));
+        panel.Children.Add(Ui.Text("Odstrániť zo zoznamu sa dá len nepripojený počítač (napr. vyradený). Pri preinštalovaní Windows ho neodstraňujte – s rovnakým názvom nadviaže na všetko.", 12.5, brush: "TextMuted"));
         return panel;
     }
 
@@ -331,7 +415,7 @@ public sealed class ServicePage : ConsolePage
         var what = on ? $"zapnúť (najviac {Ui.Percent(_movingDuty)} času a {Ui.Percent(_movingCores)} jadier)" : "vypnúť";
         var question = $"Pohyblivú záťaž {what} celej skupine {group} ({Count(members.Count)})?"
             + (own.Count > 0 ? $"\n\nVlastné nastavenie pohyblivej záťaže sa zruší, aby sa riadili skupinou: {string.Join(", ", own.Select(Ui.Name))}." : "");
-        if (MessageBox.Show(question, "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+        if (MessageBox.Show(question, "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -369,7 +453,7 @@ public sealed class ServicePage : ConsolePage
             _ => "nastaviť podľa skupiny (ich vlastné nastavenie sa zruší)",
         };
         if (MessageBox.Show($"Pohyblivú záťaž {what} – {Count(names.Count)}?\n\n{string.Join(", ", names.Select(n => Display(data, n)))}",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                "IRIS – výpočtová sieť", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
         {
             return;
         }
@@ -456,7 +540,7 @@ public sealed class ServicePage : ConsolePage
         {
             buttons.Children.Add(Ui.Button("Uložiť správu…", () =>
             {
-                var file = DiagnosisView.Save(DiagnosisView.Report(shown, _data ?? data), shown.Count == 1 ? Ui.String(shown[0]["computer"]) ?? "pc" : "ucebna");
+                var file = DiagnosisView.Save(DiagnosisView.Report(shown, _data ?? data), shown.Count == 1 ? Ui.String(shown[0]["computer"]) ?? "pc" : "siet");
                 _diagnosisNote = file is null ? _diagnosisNote : $"Uložené: {file}";
                 Redraw(_data ?? data, _diagnosisHost);
             }));
@@ -604,21 +688,15 @@ public sealed class ServicePage : ConsolePage
             return;
         }
 
-        var what = command == LabCommands.Restart ? "reštartovať" : "vypnúť";
+        var what = command == LabCommands.Restart ? "Reštartovať" : "Vypnúť";
         var how = (_now ? "Hneď, bez lehoty." : "Windows používateľa upozorní a urobí to o 60 sekúnd.") +
                   (_force ? " Nasilu: programy sa zavrú bez pýtania, neuložená práca sa stratí." : "");
-        if (MessageBox.Show($"Naozaj {what} {Count(names.Count)}?\n\n{string.Join(", ", names.Select(n => Display(data, n)))}\n\n{how}",
-                "IRIS – učebňa", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (await Actions.Confirmed(names, command, $"{what} {Count(names.Count)}?\n\n{how}", _now, _force) is not { } sent)
         {
             return;
         }
 
-        foreach (var name in names)
-        {
-            await Actions.Command(name, command, _now, _force);
-        }
-
-        _note = $"Príkaz „{what}“{(_now ? " ihneď" : "")}{(_force ? " nasilu" : "")} odoslaný na {Count(names.Count)}.";
+        _note = $"Príkaz „{what}“{(_now ? " ihneď" : "")}{(_force ? " nasilu" : "")} odoslaný na {Count(sent)}.";
         Redraw(data, _offHost);
     }
 

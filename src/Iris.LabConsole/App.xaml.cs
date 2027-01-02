@@ -19,6 +19,13 @@ public partial class App : Application
             return;
         }
 
+        if (e.Args is ["--install", .. var install])
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown; // its windows are only questions
+            Shutdown(ConsoleInstall.Run(install));
+            return;
+        }
+
         Iris.Lab.LabUpdates.RemoveOld(Environment.ProcessPath); // what an update of the console left behind
         new MainWindow(ConsoleSettings.Load()).Show();
     }
@@ -58,6 +65,15 @@ public partial class App : Application
                 ["processors"] = 4,
                 ["fonts"] = 0,
                 ["update_waiting"] = false,
+                ["last_check"] = new JsonObject
+                {
+                    ["time"] = DateTimeOffset.Now.AddHours(-2).ToString("o", CultureInfo.InvariantCulture),
+                    ["last_ok"] = DateTimeOffset.Now.AddHours(-2).ToString("o", CultureInfo.InvariantCulture),
+                    ["ok"] = true,
+                    ["newest"] = "99.0.0",
+                    ["newer"] = true,
+                    ["message"] = "version 99.0.0 is ready (the console installs it)",
+                },
                 ["last_update"] = new JsonObject
                 {
                     ["time"] = DateTimeOffset.Now.AddHours(-3).ToString("o", CultureInfo.InvariantCulture),
@@ -79,9 +95,9 @@ public partial class App : Application
                 {
                     ["address"] = $"10.0.0.{(i <= 18 ? 100 + i : 200 + i)}",
                     ["mac"] = $"00-11-22-33-44-{i:X2}",
-                    ["dns"] = i <= 18 ? $"pc-{i:00}.ucebna.local" : null,
+                    ["dns"] = i <= 18 ? $"pc-{i:00}.siet.example" : null,
                     ["netbios"] = i <= 18 ? $"PC-{i:00}" : null,
-                    ["workgroup"] = i <= 18 ? "UCEBNA" : null,
+                    ["workgroup"] = i <= 18 ? "SIET" : null,
                     ["ping"] = i % 5 == 0 ? null : 0.4 + i * 0.03,
                     ["local_mac"] = false,
                     ["computer"] = i <= 18 ? $"PC-{i:00}" : null,
@@ -239,7 +255,6 @@ public partial class App : Application
                     ["hot"] = 90.0,
                     ["learn"] = true,
                     ["wake"] = true,
-                    ["update"] = true,
                     ["moving"] = i <= 6,
                     ["duty_max"] = i <= 6 ? 0.75 : 1.0,
                     ["cores_max"] = i <= 6 ? 0.7 : 1.0,
@@ -341,7 +356,7 @@ public partial class App : Application
                 ["duty"] = 1.0,
                 ["cores"] = 1.0,
                 ["eco"] = false,
-                ["console"] = "notebook-skola",
+                ["console"] = "notebook-a",
             },
             ["auto_wake"] = true,
             ["schedule"] = new JsonObject { ["from"] = "15:00", ["until"] = "06:00", ["weekends"] = true },
@@ -372,8 +387,21 @@ public partial class App : Application
                 },
             },
             ["hub_version"] = Iris.Lab.LabUpdates.Version,
-            ["consoles"] = new JsonArray("notebook-skola", "notebook-praca"),
-            ["update"] = new JsonObject { ["version"] = "0.4.1", ["auto"] = true, ["agent"] = true, ["console"] = true },
+            ["consoles"] = new JsonArray("notebook-a", "notebook-b"),
+            ["nodes"] = new JsonObject
+            {
+                ["missing"] = new JsonArray(
+                    new JsonObject { ["name"] = "PC-17", ["until"] = DateTime.UtcNow.AddHours(20).ToString("o", CultureInfo.InvariantCulture) },
+                    new JsonObject { ["name"] = "PC-18", ["until"] = null }),
+                ["alerts"] = new JsonArray(new JsonObject { ["name"] = "PC-04", ["address"] = "10.0.0.66", ["reason"] = "used", ["time"] = DateTime.UtcNow.AddMinutes(-9).ToString("o", CultureInfo.InvariantCulture), ["count"] = 2 }),
+                ["list"] = new JsonArray([.. Enumerable.Range(1, 16).Select(i => (JsonNode?)new JsonObject
+                {
+                    ["name"] = $"PC-{i:00}",
+                    ["enrolled"] = DateTime.UtcNow.AddMinutes(-i * 4).ToString("o", CultureInfo.InvariantCulture),
+                    ["address"] = $"10.0.0.{100 + i}",
+                })]),
+            },
+            ["update"] = new JsonObject { ["version"] = "0.4.1", ["agent"] = true, ["console"] = true },
             ["config"] = new JsonObject
             {
                 ["aliases"] = new JsonObject { ["PC-03"] = "Miesto pri okne" },
@@ -392,7 +420,7 @@ public partial class App : Application
                         ["PC-07"] = new JsonObject { ["moving"] = false },
                     },
                 },
-                ["defaults"] = new JsonObject { ["duty"] = 0.5, ["cores"] = 0.5, ["eco"] = true, ["hot"] = 90.0, ["learn"] = true, ["wake"] = true, ["update"] = true },
+                ["defaults"] = new JsonObject { ["duty"] = 0.5, ["cores"] = 0.5, ["eco"] = true, ["hot"] = 90.0, ["learn"] = true, ["wake"] = true },
             },
         };
         data.History = new JsonObject { ["series"] = series, ["bucket"] = 5 };
@@ -418,7 +446,7 @@ public partial class App : Application
             ["scope"] = scope,
             ["group"] = group,
             ["computers"] = computers is null ? null : new JsonArray([.. computers.Select(c => (JsonNode?)c)]),
-            ["console"] = "notebook-skola",
+            ["console"] = "notebook-a",
             ["state"] = state,
         };
         var (holidays, _) = FakePlans(now);
@@ -429,7 +457,7 @@ public partial class App : Application
                 new JsonObject
                 {
                     ["id"] = "school",
-                    ["name"] = "Školský týždeň",
+                    ["name"] = "Pracovný týždeň",
                     ["builtin"] = true,
                     ["days"] = Days([W("00:00", "06:00"), W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("15:00", "06:00")], [W("00:00", "24:00")], [W("00:00", "24:00")]),
                 },
@@ -449,7 +477,7 @@ public partial class App : Application
                 ["computers"] = new JsonObject { ["PC-07"] = "s4" },
             },
             ["periods"] = new JsonArray(
-                Period("p5", "Skúška siete", "school", "Školský týždeň", now.AddDays(-5), now.AddDays(-4), "group", "Example Desk 3000", null, "past"),
+                Period("p5", "Skúška siete", "school", "Pracovný týždeň", now.AddDays(-5), now.AddDays(-4), "group", "Example Desk 3000", null, "past"),
                 Period("p6", "Vianoce", "nonstop", "Nonstop", now.AddDays(-2), holidaysEnd, "all", null, null, "now"),
                 Period("p8", "Učiť hneď", "nonstop", "Nonstop", now.AddMinutes(-30), now.AddHours(2), "computers", null, ["PC-02", "PC-05"], "now"),
                 Period("p7", "Údržba po sviatkoch", "s4", "Údržba", holidaysEnd.Date.AddDays(1).AddHours(12), holidaysEnd.Date.AddDays(1).AddHours(16), "group", "Example Desk 5000", null, "future")),
@@ -473,7 +501,7 @@ public partial class App : Application
             ["period_until"] = Iso(holidaysEnd),
             ["open"] = true,
             ["next"] = Iso(holidaysEnd),
-            ["after"] = new JsonObject { ["schedule"] = "school", ["name"] = "Školský týždeň", ["open"] = false, ["next"] = Iso(holidaysEnd.Date.AddHours(15)) },
+            ["after"] = new JsonObject { ["schedule"] = "school", ["name"] = "Pracovný týždeň", ["open"] = false, ["next"] = Iso(holidaysEnd.Date.AddHours(15)) },
         };
         var learnNow = new JsonObject
         {

@@ -32,7 +32,7 @@ public sealed class SettingsPage : ConsolePage
         _key.Text = settings.KeyFile;
         _keyFolder.Text = settings.KeyFolder;
         var form = new StackPanel();
-        form.Children.Add(Ui.Heading("Pripojenie", "server učebne a kľúč konzoly"));
+        form.Children.Add(Ui.Heading("Pripojenie", "server výpočtovej siete a kľúč konzoly"));
         form.Children.Add(Ui.Caption("Server (adresa alebo názov)"));
         form.Children.Add(_hub);
         form.Children.Add(new Border { Height = 12 });
@@ -73,7 +73,7 @@ public sealed class SettingsPage : ConsolePage
             settings.Save();
             Saved?.Invoke();
         }, primary: true));
-        form.Children.Add(Ui.Text("Kľúč konzoly patrí len na tento počítač a nechajte ho v priečinku natrvalo (konzola ho číta pri každom pripojení). Komu ho dáte, ten môže počítače v učebni pozastaviť, reštartovať, vypnúť a meniť ich nastavenia. Každý počítač so svojou konzolou môže mať vlastný kľúč, ktorý sa na serveri dá zrušiť sám (iris-hub console-key).", 12, brush: "TextMuted"));
+        form.Children.Add(Ui.Text("Kľúč konzoly patrí len na tento počítač a nechajte ho v priečinku natrvalo (konzola ho číta pri každom pripojení). Komu ho dáte, ten môže počítače siete pozastaviť, reštartovať, vypnúť a meniť ich nastavenia. Každý počítač so svojou konzolou môže mať vlastný kľúč, ktorý sa na serveri dá zrušiť sám (iris-hub console-key).", 12, brush: "TextMuted"));
         _connection = Ui.Card(form);
         Content = Scroll(_root);
     }
@@ -144,7 +144,7 @@ public sealed class SettingsPage : ConsolePage
     private Border Updates(ConsoleData data, bool connected)
     {
         var panel = new StackPanel();
-        panel.Children.Add(Ui.Heading("Aktualizácie", "programy podpísané kľúčom vydaní IRIS; počítače ich dostávajú len od servera"));
+        panel.Children.Add(Ui.Heading("Aktualizácie", "programy s dvoma podpismi vydaní IRIS; počítače ich dostávajú len od servera a nič sa neinštaluje bez kliknutia"));
         var available = data.Available;
         var hub = Ui.String(data.Snapshot?["hub_version"]);
         var agents = data.Agents.Select(a => Ui.String(a["version"])).Where(v => v is not null).ToList();
@@ -153,7 +153,6 @@ public sealed class SettingsPage : ConsolePage
         panel.Children.Add(Ui.Fact("server", hub ?? "–"));
         panel.Children.Add(Ui.Fact("pripravená na serveri", available ?? "žiadna novšia"));
         panel.Children.Add(Ui.Fact("počítače", agents.Count == 0 ? "–" : older == 0 ? $"{agents.Count} aktuálnych" : $"{older} z {agents.Count} majú starší program"));
-        panel.Children.Add(Ui.Fact("samé od seba", data.Snapshot?["update"]?["auto"]?.GetValue<bool>() == false ? "nie – len tlačidlom" : "áno, medzi kolami"));
         var buttons = new WrapPanel { Margin = new Thickness(0, 12, 0, 0) };
         if (available is not null && LabUpdates.IsNewer(available, LabUpdates.Version))
         {
@@ -162,12 +161,15 @@ public sealed class SettingsPage : ConsolePage
 
         if (connected)
         {
-            buttons.Children.Add(Ui.Button("Aktualizovať všetky počítače teraz", () => _ = Actions?.UpdateComputers("*")));
-            buttons.Children.Add(Ui.Button("Aktualizovať server teraz", () => _ = Actions?.UpdateServer()));
+            buttons.Children.Add(Ui.Button("Aktualizovať server…", () => _ = Actions?.UpdateServer()));
+            if (older > 0)
+            {
+                buttons.Children.Add(Ui.Button("Aktualizovať všetky počítače…", () => _ = Actions?.UpdateComputers("*")));
+            }
         }
 
         panel.Children.Add(buttons);
-        panel.Children.Add(Ui.Text("Server sa na novú verziu pozrie raz denne okolo poludnia; „teraz“ to urobí hneď. Nová verzia vzniká len vydaním, ktoré schvaľuje vlastník.", 12, brush: "TextMuted"));
+        panel.Children.Add(Ui.Text("Poradie: server, konzola, jeden alebo dva počítače na skúšku (Počítače → Aktualizovať) a až potom všetky. Server sa na novú verziu raz denne len pozrie; čo našiel, je na stránke Server.", 12, brush: "TextMuted"));
         return Ui.Card(panel);
     }
 

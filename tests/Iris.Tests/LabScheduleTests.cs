@@ -37,7 +37,7 @@ public static partial class LabTests
         }
 
         Assert.Equal(WeeklySchedule.School, WeeklySchedule.SchoolWeek(LabSchedule.Default).Id, "its id");
-        Assert.Equal("Školský týždeň", WeeklySchedule.SchoolWeek(LabSchedule.Default).Name, "its name");
+        Assert.Equal("Pracovný týždeň", WeeklySchedule.SchoolWeek(LabSchedule.Default).Name, "its name");
     }
 
     [Test]
@@ -163,7 +163,7 @@ public static partial class LabTests
         plan = s.Plan("PC-C", null, new DateTime(2027, 1, 5, 10, 0, 0));
         Assert.True(plan.Period?.Name == "Vianoce" && plan.Open && plan.Next == back, "in the holidays open until the end");
         Assert.True(plan.After is { Period: null, Open: false } after && after.Schedule.Id == WeeklySchedule.School && after.Next == back.Date.AddHours(15),
-            "then Školský týždeň – next from 15:00");
+            "then Pracovný týždeň – next from 15:00");
         plan = s.Plan("PC-C", null, back.AddMinutes(1));
         Assert.True(plan.Period is null && plan.Schedule.Id == WeeklySchedule.School && !plan.Open, "back by itself after the end");
 
@@ -208,7 +208,7 @@ public static partial class LabTests
             (Save("Zlý čas", Days([["25:00-06:00"]])), "times"),
             (Save("Rovnaké časy", Days([["10:00-10:00"]])), "times"),
             (Save("Veľa okien", Days([["1:00-1:30", "2:00-2:30", "3:00-3:30", "4:00-4:30", "5:00-5:30", "6:00-6:30", "7:00-7:30"]])), "times"),
-            (Save("Školský", Days([]), WeeklySchedule.School), "builtin"),
+            (Save("Vlastný", Days([]), WeeklySchedule.School), "builtin"),
             (Save("Neznámy", Days([]), "s99"), "unknown_schedule"),
             (ScheduleRequests.DeleteSchedule(WeeklySchedule.Nonstop), "builtin"),
             (ScheduleRequests.DeleteSchedule(mine), "in_use"),
@@ -302,7 +302,7 @@ public static partial class LabTests
         var folder = Folder("wake");
         try
         {
-            // PC-A is in Skupina 1, which learns 7:00–9:00 on working days; PC-B learns by Školský týždeň
+            // PC-A is in Skupina 1, which learns 7:00–9:00 on working days; PC-B learns by Pracovný týždeň
             File.WriteAllText(Path.Combine(folder, "computers.json"), """{"computers":[{"name":"PC-A","mac":"00-11-22-33-44-0A"},{"name":"PC-B","mac":"00-11-22-33-44-0B"}],"woken":[]}""");
             File.WriteAllText(Path.Combine(folder, "lab-config.json"), """{"groups":{"PC-A":"Skupina 1"}}""");
             File.WriteAllText(Path.Combine(folder, "schedules.json"), """
@@ -327,7 +327,7 @@ public static partial class LabTests
             await At(Monday.AddHours(9).AddMinutes(1));
             Assert.True(!Woken("PC-A"), "its window ended: the hub forgets it (it never came, nothing to shut down)");
             await At(Monday.AddHours(15).AddMinutes(1));
-            Assert.Sequence(["00-11-22-33-44-0A", "00-11-22-33-44-0B"], woken, "PC-B at the start of Školský týždeň");
+            Assert.Sequence(["00-11-22-33-44-0A", "00-11-22-33-44-0B"], woken, "PC-B at the start of Pracovný týždeň");
             var snapshot = hub.Snapshot();
             Assert.Equal("Ráno", Agent(snapshot, "PC-A")["plan"]!["name"]!.GetValue<string>(), "the console sees each computer's schedule");
             Assert.Equal("Ráno", snapshot["schedules"]!["groups"]!["Skupina 1"]!["name"]!.GetValue<string>(), "and each group's");
@@ -401,9 +401,8 @@ public static partial class LabTests
                 await Task.Delay(50);
             }
 
-            var key = LabKeys.Read(Path.Combine(folder, "agent.key"));
-            using var c = await FakeAgent.Connect(hub.Port, key, "PC-C", stop.Token);
-            using var d = await FakeAgent.Connect(hub.Port, key, "PC-D", stop.Token);
+            using var c = await FakeAgent.Connect(hub.Port, ChannelTests.Enrolled(folder, "PC-C"), "PC-C", stop.Token);
+            using var d = await FakeAgent.Connect(hub.Port, ChannelTests.Enrolled(folder, "PC-D"), "PC-D", stop.Token);
             using var console = await LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, LabKeys.Read(Path.Combine(folder, "console.key")), stop.Token);
 
             // the console reads the schedules; a newer hub still gives the old fields
@@ -432,7 +431,7 @@ public static partial class LabTests
             // 15:01: the time of learning of all begins – only PC-A is off, so only it is woken
             clock = Monday.AddHours(15).AddMinutes(1);
             await Until(() => { lock (woken) { return woken.Count > 0; } }, stop.Token);
-            using var a = await FakeAgent.Connect(hub.Port, key, "PC-A", stop.Token);
+            using var a = await FakeAgent.Connect(hub.Port, ChannelTests.Enrolled(folder, "PC-A"), "PC-A", stop.Token);
             await a.Next(m => m.Kind == MessageKind.Settings, stop.Token);
             await Task.Delay(2500, stop.Token);
 
