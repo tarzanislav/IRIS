@@ -67,13 +67,7 @@ public sealed class EfficiencyLog
                 return result;
             }
 
-            foreach (var text in File.ReadLines(_path))
-            {
-                if (Parse(text) is { } line && Time(line) >= since)
-                {
-                    result.Add(line);
-                }
-            }
+            result.AddRange(JsonLines.Read(_path).Where(line => Time(line) >= since));
         }
 
         return result;
@@ -226,21 +220,9 @@ public sealed class EfficiencyLog
             return;
         }
 
-        var keep = File.ReadLines(_path).Where(t => Parse(t) is { } line && Time(line) >= now.AddDays(-Days)).ToList();
+        var keep = File.ReadLines(_path).Where(t => JsonLines.Parse(t) is { } line && Time(line) >= now.AddDays(-Days)).ToList();
         File.WriteAllLines(_path + ".new", keep);
         File.Move(_path + ".new", _path, overwrite: true);
-    }
-
-    private static JsonObject? Parse(string text)
-    {
-        try
-        {
-            return JsonNode.Parse(text) as JsonObject;
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
     }
 
     private static DateTime Time(JsonObject line) =>

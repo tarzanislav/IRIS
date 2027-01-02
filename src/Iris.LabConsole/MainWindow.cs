@@ -415,8 +415,14 @@ public sealed class MainWindow : Window, IConsoleActions
                 {
                     var hours = _data.HistoryHours;
                     var bucket = hours <= 12 ? 5 : hours <= 72 ? 15 : 60;
-                    _data.History = await _client.HistoryAsync(DateTime.Now.AddHours(-hours), DateTime.Now, null, bucket, timeout.Token);
+                    // noted before it asks: a server that cannot answer this leaves the charts as they are, and only once a
+                    // minute – everything else of the console works on
                     _historyAt = DateTime.Now;
+                    var history = await _client.HistoryAsync(DateTime.Now.AddHours(-hours), DateTime.Now, null, bucket, timeout.Token);
+                    if (history["series"] is JsonObject)
+                    {
+                        _data.History = history;
+                    }
                 }
             }
 

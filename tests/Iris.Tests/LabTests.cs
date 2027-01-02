@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json.Nodes;
@@ -529,6 +530,56 @@ public static partial class LabTests
             Assert.Sequence(["PC-01"], snapshot["agents"]!.AsArray().Select(a => a!["name"]!.GetValue<string>()), "the computer is off the list");
             Assert.True(snapshot["config"]!["aliases"]!.AsObject().Count == 0, "with its name in the console");
             Assert.True(!File.ReadAllText(Path.Combine(folder, "computers.json")).Contains("PC-02", StringComparison.Ordinal), "and the hub's file");
+            stop.Cancel();
+            await hubTask;
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Test]
+    public static async Task TheConsoleWorksAfterAPowerCut()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"iris-lab-power-{Environment.ProcessId}");
+        Directory.CreateDirectory(Path.Combine(folder, "history"));
+        try
+        {
+            // what a power cut leaves: a line that ends in the middle, zeros where the text should be, the next lines after them
+            var cut = new string('\0', 300);
+            var now = DateTime.Now;
+            string Minute(string name, int ago) => $$"""{"t":"{{now.AddMinutes(-ago).ToString("yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture)}}","pc":"{{name}}","cpu":20,"lps":6.5}""";
+            foreach (var day in new[] { now.AddDays(-1), now })
+            {
+                File.WriteAllText(
+                    Path.Combine(folder, "history", day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".jsonl"),
+                    $"{Minute("PC-01", 3)}\n{Minute("PC-01", 2)[..30]}{cut}{Minute("PC-02", 2)}\n\n[1]\n{{\"pc\":7}}\n{{\"t\":\"x\",\"pc\":\"PC-03\"}}\n{Minute("PC-02", 1)}\n");
+            }
+
+            File.WriteAllText(Path.Combine(folder, "rounds.jsonl"), $"{{\"version\":1}}\n{{\"vers{cut}\n{{\"version\":2}}\n{cut}");
+            File.WriteAllText(Path.Combine(folder, "tests.jsonl"), $"{cut}{{\"version\":1}}\n{{\"version\":2}}\n{{\"ver");
+            File.WriteAllText(Path.Combine(folder, "efficiency.jsonl"), $"{{\"time\":{cut}\n");
+            foreach (var name in new[] { "computers.json", "lab-config.json", "plan-auto.json", "schedules.json", "update-check.json", "best.json" })
+            {
+                File.WriteAllText(Path.Combine(folder, name), cut);
+            }
+
+            var hub = new LabHub(new LabHubOptions { Folder = folder, Port = 0, AutoWake = false }, OcrWeights.Create(OcrTrainingTests.Tiny(), 1), new OcrLearningState());
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            var hubTask = hub.RunAsync(stop.Token);
+            while (hub.Port == 0)
+            {
+                await Task.Delay(50);
+            }
+
+            using var console = await LabConsoleClient.ConnectAsync("127.0.0.1", hub.Port, LabKeys.Read(Path.Combine(folder, "console.key")), stop.Token);
+            var snapshot = await console.SnapshotAsync(stop.Token);
+            Assert.Sequence([1, 2], snapshot["rounds"]!.AsArray().Select(r => r!["version"]!.GetValue<int>()), "the whole rounds are kept");
+            Assert.Sequence([2], snapshot["tests"]!.AsArray().Select(r => r!["version"]!.GetValue<int>()), "the whole tests are kept");
+            var history = await console.HistoryAsync(now.AddHours(-12), now, null, 5, stop.Token);
+            Assert.Sequence(["PC-01", "PC-02"], history["series"]!.AsObject().Select(c => c.Key), "the charts have every line that is whole");
+            Assert.True((await console.SnapshotAsync(stop.Token))["rounds"] is JsonArray, "and the console stays connected");
             stop.Cancel();
             await hubTask;
         }

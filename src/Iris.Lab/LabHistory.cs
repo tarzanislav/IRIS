@@ -86,15 +86,14 @@ public sealed class LabHistory
                 continue;
             }
 
-            foreach (var line in File.ReadLines(path))
+            foreach (var row in JsonLines.Read(path))
             {
-                if (JsonNode.Parse(line) is not JsonObject row)
+                if (LabReports.TextOf(row["pc"]) is not { Length: > 0 } name
+                    || !DateTime.TryParseExact(LabReports.TextOf(row["t"]), "yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
                 {
                     continue;
                 }
 
-                var name = row["pc"]!.GetValue<string>();
-                var time = DateTime.ParseExact(row["t"]!.GetValue<string>(), "yyyy-MM-ddTHH:mm", CultureInfo.InvariantCulture);
                 if (time < from || time > to || (agent is not null && !string.Equals(name, agent, StringComparison.OrdinalIgnoreCase)))
                 {
                     continue;

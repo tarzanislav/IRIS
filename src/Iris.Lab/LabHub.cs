@@ -161,14 +161,14 @@ public sealed class LabHub
         var tests = Path.Combine(options.Folder, "tests.jsonl");
         if (File.Exists(tests))
         {
-            _tests.AddRange(File.ReadLines(tests).TakeLast(200).Select(l => JsonNode.Parse(l) as JsonObject).OfType<JsonObject>());
+            _tests.AddRange(JsonLines.Read(tests).TakeLast(200));
         }
 
         LoadKnown();
         var log = Path.Combine(options.Folder, "rounds.jsonl");
         if (File.Exists(log))
         {
-            _rounds.AddRange(File.ReadLines(log).TakeLast(200).Select(l => JsonNode.Parse(l) as JsonObject).OfType<JsonObject>());
+            _rounds.AddRange(JsonLines.Read(log).TakeLast(200));
         }
     }
 
@@ -2164,7 +2164,9 @@ public sealed class LabHub
                 })]),
                 ["woken"] = new JsonArray([.. _woken.Select(n => (JsonNode?)n)]),
             };
-            File.WriteAllText(Path.Combine(_options.Folder, "computers.json"), json.ToJsonString());
+            var path = Path.Combine(_options.Folder, "computers.json");
+            File.WriteAllText(path + ".new", json.ToJsonString());
+            File.Move(path + ".new", path, overwrite: true);
         }
         catch (IOException)
         {
