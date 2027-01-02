@@ -16,6 +16,9 @@ echo    Enter = hlavný pár (bežné vydanie)
 echo    Z     = záložný pár z USB kľúča
 set /p "ODPOVED=Tvoja voľba: "
 if not defined ODPOVED goto podpis
+rem a quotation mark would break the comparing
+set "ODPOVED=%ODPOVED:"=%"
+if not defined ODPOVED goto volba
 if /i "%ODPOVED:~0,1%"=="Z" set "PAR=--zalozny"
 if not defined PAR goto volba
 :podpis

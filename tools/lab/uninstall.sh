@@ -34,6 +34,7 @@ fi
 
 rm -f /etc/default/iris-hub
 rm -rf /opt/iris-hub /var/lib/iris-hub-updates
+rm -f /root/iris-hub-prechod
 say "program a nastavenia odstránené"
 
 if [ "$purge" = yes ]; then

@@ -1,11 +1,12 @@
-# Once a day the IRIS hub looks for a newer signed version (iris-hub-check.service). It installs nothing.
+# Once on a working day, in the morning, the IRIS hub looks for a newer signed version (iris-hub-check.service). It
+# installs nothing. A day that was missed is not made up for: the next one comes soon enough.
 [Unit]
 Description=IRIS hub – daily look for a new signed version
 
 [Timer]
-OnCalendar=*-*-* 11:30
-RandomizedDelaySec=90min
-Persistent=true
+OnCalendar=Mon..Fri *-*-* 08:30
+RandomizedDelaySec=4h
+Persistent=false
 Unit=iris-hub-check.service
 
 [Install]

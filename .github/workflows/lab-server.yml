@@ -60,11 +60,31 @@ jobs:
           sudo test -f /var/lib/iris-hub/agent.key
           sudo sh -c 'cd /var/lib/iris-hub && sha256sum lab-model.iris rounds.jsonl console.key consoles/*.key' > before.txt
           cat before.txt
+      # interrupted twice: before the old key of the computers is gone, and after; what was there first is in the one archive
+      - name: An installation that breaks off goes on with the archive of the state before
+        run: |
+          fail() { echo "::error::$*"; exit 1; }
+          mkdir broken-a broken-b
+          printf '#!/bin/sh\nexit 1\n' > broken-a/runuser
+          printf '#!/bin/sh\n[ "$1" != daemon-reload ] || exit 1\nexec /usr/bin/systemctl "$@"\n' > broken-b/systemctl
+          chmod 755 broken-a/runuser broken-b/systemctl
+          if sudo env "PATH=$PWD/broken-a:$PATH" bash out/hub/install.sh; then fail "the first did not break off"; fi
+          sudo test -e /var/lib/iris-hub/agent.key || fail "the first broke off later than meant"
+          [[ "$(sudo /opt/iris-hub/iris-hub version)" != "iris-hub 0.6.3"* ]] || fail "the first broke off earlier than meant"
+          if sudo env "PATH=$PWD/broken-b:$PATH" bash out/hub/install.sh; then fail "the second did not break off"; fi
+          ! sudo test -e /var/lib/iris-hub/agent.key || fail "the second broke off earlier than meant"
+          archives=$(sudo sh -c 'ls /root/iris-hub-pred-0.7.0-*')
+          [ "$(wc -l <<< "$archives")" = 1 ] || fail "another archive was made: $archives"
+          cmp <(sudo tar -xOf "$archives" opt/iris-hub/iris-hub) old/iris-hub-linux-x64 || fail "the archive does not hold the program before"
+          sudo tar -tf "$archives" var/lib/iris-hub/agent.key
+          sudo cat /root/iris-hub-prechod | grep -qx "$archives" || fail "the archive is not noted"
       - name: Installed over it – the data kept, new keys, nothing of root in the folder of the hub
         run: |
           fail() { echo "::error::$*"; sudo journalctl -u iris-hub --no-pager | tail -40; exit 1; }
           sudo bash out/hub/install.sh | tee change.txt
           grep -q '^HOTOVO' change.txt || fail "no HOTOVO"
+          grep -qF -- "--restore $(sudo sh -c 'ls /root/iris-hub-pred-0.7.0-*.tar')" change.txt || fail "the way back names another archive"
+          ! sudo test -e /root/iris-hub-prechod || fail "the change is still noted as open"
           systemctl is-active iris-hub iris-hub-update.timer iris-hub-update.path
           [ "$(ps -o user= -C iris-hub | head -1)" = iris-hub ] || fail "the hub does not run as iris-hub"
           for _ in $(seq 1 20); do ss -ltn | grep ':47620 ' >/dev/null && break; sleep 1; done
@@ -110,6 +130,9 @@ jobs:
         run: |
           fail() { echo "::error::$*"; sudo journalctl -u iris-hub-check -u iris-hub-update --no-pager | tail -40; exit 1; }
           [ "$(systemctl show -p Unit --value iris-hub-update.timer)" = iris-hub-check.service ] || fail "the clock starts something else"
+          next=$(systemctl show -p NextElapseUSecRealtime --value iris-hub-update.timer)
+          echo "next look: $next"
+          [[ "$next" =~ ^(Mon|Tue|Wed|Thu|Fri)\ [0-9-]+\ (08|09|10|11|12): ]] || fail "the look is not in the morning of a working day"
           before=$(sha256sum /opt/iris-hub/iris-hub)
           # a shared runner may be refused by GitHub's limit for clients without a sign-in: the look then ends with 1, but writes why
           sudo systemctl start iris-hub-check.service || echo "::warning title=Updater::the look at GitHub ended with an error"
@@ -124,6 +147,29 @@ jobs:
           [ "$(sha256sum /opt/iris-hub/iris-hub)" = "$before" ] || fail "the program changed without a newer signed release"
           [ -z "$(sudo find /var/lib/iris-hub -user root)" ] || fail "root owns something in the folder of the hub"
           systemctl is-active iris-hub
+      - name: Back to the copy of a day (docs/vypoctova-siet.md)
+        run: |
+          fail() { echo "::error::$*"; sudo journalctl -u iris-hub --no-pager | tail -30; exit 1; }
+          hub=/var/lib/iris-hub
+          sudo runuser -u iris-hub -- cp $hub/lab-model.iris $hub/lab-model-day-2026-12-31.iris
+          sum() { sudo sh -c "sha256sum < $hub/lab-model.iris"; }
+          model=$(sum)
+          back() {
+            sudo systemctl stop iris-hub
+            sudo install -m 0644 "$1" /var/lib/iris-hub-updates/start-model.iris
+            sudo systemctl start iris-hub
+            sleep 8
+            systemctl is-active iris-hub || fail "the hub does not run after $1"
+          }
+          back $hub/lab-model-day-2026-12-31.iris
+          [ "$(sum)" = "$model" ] || fail "the copy is not the model"
+          [ "$(sudo sh -c "ls $hub/lab-model-before-*.iris" | wc -l)" = 1 ] || fail "the model before is not kept"
+          # a broken copy changes nothing
+          head -c 100000 start.iris > broken.iris
+          back broken.iris
+          [ "$(sum)" = "$model" ] || fail "a broken copy became the model"
+          [ "$(sudo sh -c "ls $hub/lab-model-before-*.iris" | wc -l)" = 1 ] || fail "a broken copy moved the model"
+          [ -z "$(sudo find $hub -user root)" ] || fail "root owns something in the folder of the hub"
       - name: Back to the state before, and over it again
         run: |
           fail() { echo "::error::$*"; exit 1; }
