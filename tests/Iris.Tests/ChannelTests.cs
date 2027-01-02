@@ -835,6 +835,13 @@ public static class ChannelTests
         Assert.True(RoundParts.IsSound(alone) && alone.Convs.All(c => c.Variance.All(v => v >= 0.0999f)), "a variance goes down by steps and never to nothing");
         Assert.True(Close(0, Honest(1), earlier: 1).Held.Count == 0, "an honest one alone as it is");
 
+        // a small round where one says it learned most: the rounds before hold it
+        foreach (var honest in new[] { 2, 3 })
+        {
+            var turned = Close(honest, Like((i, k) => i < learnable ? -3.5f * tensors[i].Values[k] : 0), long.MaxValue / 4, earlier: 0.01 * size);
+            Assert.True(turned.Weights is not null && Went(turned) < 0.031 * size, $"{honest} honest ones and one that turns the model around");
+        }
+
         // a model that would be of another size at once is not taken
         var away = Like((i, k) => i < learnable ? 3 * tensors[i].Values[k] : 0);
         Assert.True(Close(0, away, begins: true) is { Weights: null, Refused: not null }, "another size at once");

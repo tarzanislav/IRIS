@@ -17,7 +17,7 @@ internal sealed class RoundParts(OcrWeights shape, string? folder = null)
 {
     private const double TimesOthersLines = 4;
     private const double TimesUsualNorm = 3;
-    private const double TimesEarlierNorm = 3;          // one or two computers: against the rounds before
+    private const double TimesEarlierNorm = 3;          // against the rounds before
     private const double LargestChange = 0.5;           // of the model, when nothing else is known of a learned model
     private const double LargestFirstChange = 3;        // of a model that only begins
     private const double LargestGrowth = 2;
@@ -127,16 +127,18 @@ internal sealed class RoundParts(OcrWeights shape, string? folder = null)
         var size = Norm(weights);
         var usual = Middle(_parts.Select((p, i) => (p.Norm, (double)lines[i])));
         var absolute = (begins ? LargestFirstChange : LargestChange) * size;
-        var largest = _parts.Count >= 3 ? Math.Min(TimesUsualNorm * usual, LargestFirstChange * size) : earlier is { } e ? Math.Min(TimesEarlierNorm * e, absolute) : absolute;
+        // in a small round the usual size may be that of one computer only: the rounds before have their say at any number
+        var bound = earlier is { } e ? Math.Min(TimesEarlierNorm * e, absolute) : absolute;
+        var largest = _parts.Count >= 3 ? Math.Min(TimesUsualNorm * usual, bound) : bound;
 
         var held = new List<string>();
         var average = new RoundAverage(shape);
         for (var i = 0; i < _parts.Count; i++)
         {
             var part = _parts[i];
-            if (Read(part) is not { } data)
+            if (Read(part) is not { } data || data.Length != scratch.Sum(s => (long)s.Length * sizeof(float)))
             {
-                held.Add(part.Name); // its file is gone: the round goes on without it
+                held.Add(part.Name); // its file is gone or not whole: the round goes on without it
                 continue;
             }
 
