@@ -1,6 +1,6 @@
 # Python tools of the reference (only in CI and for test data, never part of IRIS): exactly these files, by their sums
 # (Python 3.12, Linux x64 – the runner ubuntu-24.04); pip refuses anything else (--require-hashes).
-transformers==5.21.0 --hash=sha256:8803a8712932aa3441c1e8bb340e66d5e3eca079fe65d9b717ede2f3ead01c79
+transformers==5.25.0 --hash=sha256:8ca7a96cc329e5a053c9e770711e73d7bd9d77240ff62049fca6d253965cda52 --hash=sha256:9120226c6bf170d69abc3029036799bb5d48e552f7127646a529a5c9309812e2
 sentencepiece==0.2.2 --hash=sha256:c8a168b040bc61681293f79a949b5d911c8e25086f4260285b8d97ab5f1195da
 numpy==2.5.4 --hash=sha256:fbde6962867ee75b48b0ee29b2b9372ec5d617799dbaf38e82dc0596f2f7738a
 # what they need, and what PyTorch needs (requirements-torch.txt is installed without dependencies)
