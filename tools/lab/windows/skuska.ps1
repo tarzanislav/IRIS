@@ -49,7 +49,15 @@ try {
     Check ($LASTEXITCODE -eq 0 -and (Get-Service IRIS-Lab).Status -eq 'Running' -and (Test-Path "$data\agent.key")) 'version 0.6.3 runs here'
     Set-Content "$program\stary-subor.txt" 'x'
 
+    # an optional folder goes to the desktop of the one who installs, before anything else and only by a double click
+    $desktop = Join-Path ([Environment]::GetFolderPath('Desktop')) 'IRIS meranie'
+    New-Item -ItemType Directory "$package\meranie" | Out-Null
+    Set-Content "$package\meranie\subor.txt" 'x'
     Run 1 'server.txt' 'no address of the server'
+    Check (-not (Test-Path $desktop)) 'nothing on the desktop in the silent mode'
+    foreach ($i in 1, 2) { Run 1 'server.txt' 'the same by a double click' @(' ') }
+    Check ((Get-ChildItem -Recurse $desktop).Name -join ' ' -eq 'subor.txt') 'the measuring on the desktop, once'
+    Remove-Item -Recurse $desktop, "$package\meranie"
     Set-Content -Encoding ascii "$package\server.txt" '127.0.0.1'
     Run 1 'Server neodpovedá' 'no server'
     $run = Start-Process $Hub -ArgumentList 'run', '--folder', "`"$server`"", '--wake', 'no' -PassThru -NoNewWindow -RedirectStandardOutput "$work\hub.txt"
@@ -67,6 +75,16 @@ try {
     Run 1 'poskodeny' 'a damaged program'
     Copy-Item "$work\agent.exe" "$package\iris-agent.exe" -Force
     Check ((Get-Service IRIS-Lab).Status -eq 'Running' -and (Test-Path "$data\agent.key") -and (Test-Path "$program\stary-subor.txt")) 'after every error the version before is as it was'
+
+    # the folder of the version before belongs to another administrator of this computer, as after an installation by him
+    Write-Host "  the folder of 0.6.3 is owned by $((Get-Acl $data).Owner)"
+    $password = ConvertTo-SecureString "$([guid]::NewGuid())aA1!" -AsPlainText -Force
+    foreach ($who in 'iris-spravca', 'iris-ziak') { New-LocalUser $who -Password $password | Out-Null }
+    Add-LocalGroupMember -SID 'S-1-5-32-544' -Member 'iris-spravca'
+    icacls $data /setowner iris-ziak | Out-Null
+    Run 1 'nezaložila inštalácia IRIS' 'a folder whose owner is no administrator'
+    icacls $data /setowner iris-spravca | Out-Null
+    Check ((Get-Acl $data).Owner -like '*\iris-spravca') 'owned by another administrator'
 
     Run 0 'HOTOVO' 'over version 0.6.3'
     Check (-not (Test-Path "$data\agent.key") -and -not (Test-Path "$program\stary-subor.txt")) 'the version before is gone with its key'
@@ -136,6 +154,7 @@ catch {
     exit 1
 }
 finally {
+    foreach ($who in 'iris-spravca', 'iris-ziak') { Remove-LocalUser $who -ErrorAction Ignore }
     if ($run) { Stop-Process -Id $run.Id -Force -ErrorAction Ignore }
     if (Test-Path "$program\iris-agent.exe") { & "$program\iris-agent.exe" uninstall }
 }

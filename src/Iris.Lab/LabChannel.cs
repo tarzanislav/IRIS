@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -106,6 +107,7 @@ public sealed class LabChannel : IDisposable
     private const int HelloLength = MagicLength + 2 + 32;
     private const int TagLength = 16;
     private const int MaxName = 200;
+    private const int Large = 1 << 20;
 
     private static readonly byte[] Magic = "IRISLAB2"u8.ToArray();
     private static readonly byte[] Salt = "IRIS siet v2"u8.ToArray();
@@ -131,6 +133,9 @@ public sealed class LabChannel : IDisposable
 
     /// <summary>The name the agent gave (its computer), or "hub" on the agent's side.</summary>
     public string PeerName { get; }
+
+    /// <summary>How many messages this side has sent.</summary>
+    internal ulong Sent => Volatile.Read(ref _sent);
 
     /// <summary>The largest message this side takes now; the hub sets it low for everything but the changes of a round.</summary>
     public int ReceiveLimit { get; set; } = MaxMessage;
@@ -259,7 +264,8 @@ public sealed class LabChannel : IDisposable
             }
 
             // length ‖ sealed (kind ‖ length of the header ‖ header ‖ data) ‖ tag
-            var frame = new byte[4 + (int)length + TagLength];
+            var size = 4 + (int)length + TagLength;
+            var frame = Take(size);
             BinaryPrimitives.WriteInt32LittleEndian(frame, (int)length);
             var body = frame.AsSpan(4, (int)length);
             body[0] = (byte)message.Kind;
@@ -268,11 +274,12 @@ public sealed class LabChannel : IDisposable
             message.Data.CopyTo(body[(5 + header.Length)..]);
             Span<byte> nonce = stackalloc byte[12];
             Nonce(nonce, _sent++);
-            _sendCipher.Encrypt(nonce, body, body, frame.AsSpan(4 + (int)length), frame.AsSpan(0, 4));
+            _sendCipher.Encrypt(nonce, body, body, frame.AsSpan(4 + (int)length, TagLength), frame.AsSpan(0, 4));
             _broken = true; // until all of it is out: half a message cannot be followed by another
-            await _stream.WriteAsync(frame, cancel);
+            await _stream.WriteAsync(frame.AsMemory(0, size), cancel);
             await _stream.FlushAsync(cancel);
             _broken = false;
+            Give(frame);
         }
         finally
         {
@@ -280,7 +287,8 @@ public sealed class LabChannel : IDisposable
         }
     }
 
-    public async Task<LabMessage> ReceiveAsync(CancellationToken cancel)
+    /// <summary>The next message; <paramref name="progress"/> is told of every part of it that came.</summary>
+    public async Task<LabMessage> ReceiveAsync(CancellationToken cancel, Action? progress = null)
     {
         await _receiving.WaitAsync(cancel);
         try
@@ -292,8 +300,18 @@ public sealed class LabChannel : IDisposable
                 throw new LabProtocolException("a message of a wrong size");
             }
 
-            var frame = await ReadExactly(_stream, length + TagLength, cancel);
-            return Open(start, frame, length);
+            var size = length + TagLength;
+            var frame = Take(size);
+            for (var have = 0; have < size;)
+            {
+                var part = await _stream.ReadAsync(frame.AsMemory(have, size - have), cancel);
+                have += part > 0 ? part : throw new EndOfStreamException("the connection ended in the middle of a message");
+                progress?.Invoke();
+            }
+
+            var message = Open(start, frame, length);
+            Give(frame);
+            return message;
         }
         finally
         {
@@ -308,6 +326,18 @@ public sealed class LabChannel : IDisposable
         _receiveCipher.Dispose();
     }
 
+    // large arrays (a model, a change) are used again – a hub has dozens of them in a round; the small ones, where keys
+    // and settings go, are always new. An array whose write or read was broken off is not given back.
+    private static byte[] Take(int size) => size > Large ? ArrayPool<byte>.Shared.Rent(size) : new byte[size];
+
+    private static void Give(byte[] array)
+    {
+        if (array.Length > Large)
+        {
+            ArrayPool<byte>.Shared.Return(array);
+        }
+    }
+
     private LabMessage Open(byte[] start, byte[] frame, int length)
     {
         var body = frame.AsSpan(0, length);
@@ -315,7 +345,7 @@ public sealed class LabChannel : IDisposable
         Nonce(nonce, _received++);
         try
         {
-            _receiveCipher.Decrypt(nonce, body, frame.AsSpan(length), body, start);
+            _receiveCipher.Decrypt(nonce, body, frame.AsSpan(length, TagLength), body, start);
         }
         catch (AuthenticationTagMismatchException)
         {
@@ -524,21 +554,18 @@ public static class LabKeys
             : [];
 
     /// <summary>The key the hub expects from a console that says this name, or null.</summary>
-    public static byte[]? ConsoleKey(string hubFolder, byte[] mainKey, string helloName)
+    public static byte[]? ConsoleKey(string hubFolder, string helloName)
     {
-        if (helloName == MainConsole)
-        {
-            return mainKey;
-        }
-
-        if (!helloName.StartsWith('@') || !IsConsoleName(helloName[1..]))
+        var main = helloName == MainConsole;
+        if (!main && (!helloName.StartsWith('@') || !IsConsoleName(helloName[1..])))
         {
             return null;
         }
 
         try
         {
-            var path = ConsolePath(hubFolder, helloName[1..]);
+            // read every time, the main one too: a key that was changed or taken away counts at once
+            var path = main ? Path.Combine(hubFolder, "console.key") : ConsolePath(hubFolder, helloName[1..]);
             return File.Exists(path) ? Read(path) : null;
         }
         catch (Exception e) when (e is IOException or FormatException or UnauthorizedAccessException)

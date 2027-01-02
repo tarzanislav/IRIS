@@ -95,16 +95,18 @@ public sealed record LabHubOptions
 public sealed class LabHub
 {
     private const int MaxNodes = 500;
+    private const int DaysKept = 7;
+    private const int BeginningRounds = 50;         // so long a model changes much
+    private const double LinesPerSecond = 1000;     // more no computer learns
     private const int SmallMessage = 1 << 20;       // a state, an inventory, a diagnosis
     private const double MessagesAtOnce = 200;
     private const double MessagesPerSecond = 5;
 
     private readonly LabHubOptions _options;
-    private readonly byte[] _consoleKey;
     private readonly ConcurrentDictionary<LabChannel, (string Name, byte[] Key)> _consoles = new();
     private readonly ConcurrentDictionary<string, AgentEntry> _agents = new(StringComparer.OrdinalIgnoreCase);
     private readonly LabDoor _door = new();
-    private readonly RoundLimits _limits = new();
+    private readonly SemaphoreSlim _largeSends = new(8); // models and programs at once: each needs its size in memory
     private readonly Dictionary<string, PendingCommand> _pending = new(StringComparer.Ordinal);
     private readonly Lock _gate = new();
     private readonly List<JsonObject> _rounds = [];
@@ -128,6 +130,8 @@ public sealed class LabHub
     private readonly Lazy<int> _fontFiles;
     private CancellationTokenSource? _stop;
     private TestRun? _test;
+    private long _strangers; // enrolments refused under names that wait for no computer
+    private List<float[]>? _change;
     private int _enrolling;
     private readonly HashSet<string> _enrolments = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, JsonObject> _alerts = new(StringComparer.OrdinalIgnoreCase);
@@ -139,7 +143,8 @@ public sealed class LabHub
     {
         _options = options;
         Directory.CreateDirectory(options.Folder);
-        _consoleKey = LabKeys.ReadOrCreate(Path.Combine(options.Folder, "console.key"));
+        LabKeys.ReadOrCreate(Path.Combine(options.Folder, "console.key"));
+        RoundParts.Clean(PartsFolder);
         _weights = weights;
         _state = state;
         _sentences = LineTexts.ReadSentences(options.Sentences);
@@ -378,9 +383,9 @@ public sealed class LabHub
             {
                 await Step(cancel);
             }
-            catch (Exception e) when (e is IOException or LabProtocolException or ObjectDisposedException)
+            catch (Exception e) when (!cancel.IsCancellationRequested)
             {
-                // one computer failing does not stop the hub
+                // whatever it was, the rounds go on with the next step
                 Note($"a step of the rounds failed: {e.Message}");
             }
 
@@ -549,7 +554,7 @@ public sealed class LabHub
             {
                 var number = (_rounds.LastOrDefault()?["round"]?.GetValue<int>() ?? 0) + 1;
                 var rate = RateNow();
-                _round = new Round(number, now.AddMinutes(_options.RoundMinutes), rate, TensorPack.Pack(_weights), new RoundAverage(_weights));
+                _round = new Round(number, now.AddMinutes(_options.RoundMinutes), rate, TensorPack.Pack(_weights), new RoundParts(_weights, PartsFolder));
                 Note($"round {number} opened (model version {_state.Step}, rate {rate:0.###e0})");
             }
 
@@ -624,7 +629,10 @@ public sealed class LabHub
             await Send(a, new LabMessage(MessageKind.Command, new JsonObject { ["command"] = LabCommands.Shutdown }), cancel);
         }
 
-        await Task.WhenAll(toStart.Select(a => SendModel(a, cancel)));
+        foreach (var a in toStart)
+        {
+            await SendModel(a, cancel);
+        }
 
         foreach (var (a, next) in toWait)
         {
@@ -658,9 +666,16 @@ public sealed class LabHub
     // the mean of the changes into the model, saved; the next round starts with the next tick
     private void Close(Round round, DateTime now)
     {
-        var applied = round.Average.ApplyTo(_weights);
-        if (applied)
+        _round = null; // whatever happens below, this round is over
+        var result = round.Parts.Apply(_weights, Scratch(), UsualNorm(round.Rate), _state.Step < BeginningRounds);
+        var applied = result.Weights is not null;
+        if (result.Weights is { } learned)
         {
+            foreach (var (mine, theirs) in TensorPack.Tensors(_weights).Zip(TensorPack.Tensors(learned)))
+            {
+                theirs.Values.CopyTo(mine.Values, 0);
+            }
+
             _state = _state with { Step = _state.Step + 1, Minutes = _state.Minutes + _options.RoundMinutes };
             Save();
             var version = _state.Step;
@@ -691,8 +706,9 @@ public sealed class LabHub
             ["version"] = _state.Step,
             ["closed"] = now.ToString("o", CultureInfo.InvariantCulture),
             ["rate"] = round.Rate,
-            ["computers"] = round.Average.Parts,
-            ["lines"] = round.Average.Lines,
+            ["computers"] = round.Parts.Count,
+            ["lines"] = result.Lines,
+            ["norm"] = applied ? result.Norm : null,
             ["loss"] = round.Losses.Count > 0 ? Math.Round(round.Losses.Average(), 4) : null,
             ["applied"] = applied,
         };
@@ -702,7 +718,17 @@ public sealed class LabHub
             Steer(now);
         }
 
-        Note($"round {round.Number} closed: {round.Average.Parts} computers, {round.Average.Lines} lines" +
+        if (result.Refused is { } why)
+        {
+            Note($"round {round.Number}: the new model was not taken ({why}); the one before stays");
+        }
+
+        if (result.Held.Count > 0)
+        {
+            Note($"round {round.Number}: held within the usual bounds: {string.Join(", ", result.Held)}");
+        }
+
+        Note($"round {round.Number} closed: {round.Parts.Count} computers, {result.Lines} lines" +
              (round.Losses.Count > 0 ? $", loss {round.Losses.Average():0.####}" : "") + (applied ? $", model version {_state.Step}" : ", nothing learned"));
         File.AppendAllText(Path.Combine(_options.Folder, "rounds.jsonl"), entry.ToJsonString() + "\n");
         foreach (var name in round.Participants)
@@ -712,12 +738,58 @@ public sealed class LabHub
                 a.State = "idle";
             }
         }
+    }
 
-        _round = null;
+    private string PartsFolder => Path.Combine(_options.Folder, "round");
+
+    // one set of arrays for all changes (under the gate)
+    private List<float[]> Scratch() => _change ??= [.. TensorPack.Tensors(_weights).Select(t => new float[t.Values.Length])];
+
+    // the middle size of a change in the last rounds, at this rate of learning (null: too few are known); a change goes
+    // with the rate, so a new plan is measured fairly
+    private double? UsualNorm(double rate)
+    {
+        static double Of(JsonNode? node) => node is JsonValue v && v.TryGetValue(out double n) ? n : 0;
+        var norms = _rounds.TakeLast(20).Select(r => Of(r["rate"]) is > 0 and var before ? Of(r["norm"]) / before * rate : 0).Where(n => n > 0).Order().ToList();
+        return norms.Count >= 3 ? norms[norms.Count / 2] : null;
+    }
+
+    public static string DayPath(string folder, DateTime day) => Path.Combine(folder, $"lab-model-day-{day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}.iris");
+
+    // the model as it was before the first round of the day, seven days back: no round writes over these copies
+    private void KeepDay()
+    {
+        try
+        {
+            var model = ModelPath(_options.Folder);
+            var day = DayPath(_options.Folder, _options.Now());
+            if (!File.Exists(model) || File.Exists(day))
+            {
+                return;
+            }
+
+            File.Copy(model, day + ".new", overwrite: true);
+            File.Move(day + ".new", day);
+            foreach (var old in Directory.GetFiles(_options.Folder, "lab-model-day-*.iris").Order(StringComparer.Ordinal).SkipLast(DaysKept))
+            {
+                File.Delete(old);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Note($"the copy of the day was not made: {e.Message}");
+        }
     }
 
     private void Save()
     {
+        if (!RoundParts.IsSound(_weights))
+        {
+            Note("the model is not saved: a number in it is none");
+            return;
+        }
+
+        KeepDay();
         var provenance = new JsonObject { ["source"] = "IRIS lab: learned on the computers of a classroom", ["version"] = _state.Step };
         OcrFiles.SaveTraining(ModelPath(_options.Folder), _weights, new AdamW(), _state, provenance);
         OcrFiles.SaveReader(Path.Combine(_options.Folder, "iris-ocr.iris"), _weights, provenance);
@@ -764,10 +836,18 @@ public sealed class LabHub
             if (e is LabUnknownKeyException { Role: LabRole.Enroll } refused)
             {
                 // also a first key that was used already: the name has its own key by then
-                AlertOf(refused.Name, address, LabNodes.Key(_options.Folder, refused.Name) is not null ? "used" : refused.Known ? "key" : "none");
+                // a name that waits for no computer is only counted: it says nothing of a computer of this network
+                if (LabNodes.Key(_options.Folder, refused.Name) is not null || refused.Known)
+                {
+                    AlertOf(refused.Name, address, refused.Known ? "key" : "used");
+                }
+                else
+                {
+                    Interlocked.Increment(ref _strangers);
+                }
             }
 
-            if (e is LabProtocolException && !cancel.IsCancellationRequested && _door.Tell(address, e.Message))
+            if (e is LabProtocolException && !cancel.IsCancellationRequested && _door.Tell(address, e is LabUnknownKeyException { Known: false } ? "unknown" : e.Message))
             {
                 Note($"a connection from {address} was refused: {e.Message}");
             }
@@ -829,11 +909,12 @@ public sealed class LabHub
 
             var messages = new Allowance(MessagesAtOnce, MessagesPerSecond);
             channel.ReceiveLimit = SmallMessage; // a large one only after it got a model to learn from
+            var outbox = new LabOutbox(channel, SmallMessage, _largeSends, cancel);
             lock (_gate)
             {
                 agent.Channel?.Dispose(); // the same computer again: its connection before is over
                 agent.Channel = channel;
-                agent.Owes = 0;
+                agent.Outbox = outbox;
                 agent.Address = address;
                 agent.Seen = _options.Now();
                 agent.State = "idle";
@@ -882,7 +963,8 @@ public sealed class LabHub
                     LabMessage message;
                     try
                     {
-                        message = await channel.ReceiveAsync(silence.Token);
+                        // a large message over a slow network is no silence: every part that comes counts
+                        message = await channel.ReceiveAsync(silence.Token, () => silence.CancelAfter(_options.AgentSilence));
                     }
                     catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
                     {
@@ -911,11 +993,12 @@ public sealed class LabHub
                     switch (message.Kind)
                     {
                         case MessageKind.Status:
+                            var status = LabReports.Status(message.Header);
                             lock (_gate)
                             {
-                                agent.Status = message.Header;
-                                agent.Version = message.Header["version"]?.GetValue<string>();
-                                if (message.Header["state"]?.GetValue<string>() == "uninstalling" && !agent.Uninstalled)
+                                agent.Status = status;
+                                agent.Version = LabReports.TextOf(status["version"]);
+                                if (LabReports.TextOf(status["state"]) == "uninstalling" && !agent.Uninstalled)
                                 {
                                     if (agent.Leaving)
                                     {
@@ -932,14 +1015,22 @@ public sealed class LabHub
                                 {
                                     agent.State = "idle"; // it did not take the program (it says why in its log)
                                 }
-                                if (message.Header["mac"]?.GetValue<string>() is { } mac && mac != agent.Mac)
+                                if (LabReports.TextOf(status["mac"]) is { } mac && mac != agent.Mac && mac != agent.OtherMac)
                                 {
-                                    agent.Mac = mac;
-                                    SaveKnown();
+                                    // the card the server itself sees at its address, when it can see it
+                                    if (NetworkScanner.ArpTable().TryGetValue(address, out var there) && LabReports.Card(there) is { } real && real != mac)
+                                    {
+                                        agent.OtherMac = mac;
+                                    }
+                                    else
+                                    {
+                                        agent.Mac = mac;
+                                        SaveKnown();
+                                    }
                                 }
                             }
 
-                            _history.Record(agent.Name, message.Header, _options.Now());
+                            _history.Record(agent.Name, status, _options.Now());
                             if (leaving)
                             {
                                 return; // the last it had to say
@@ -947,20 +1038,16 @@ public sealed class LabHub
 
                             break;
                         case MessageKind.Delta:
-                            if (agent.Owes is not 0 && Interlocked.Decrement(ref agent.Owes) == 0)
-                            {
-                                channel.ReceiveLimit = SmallMessage;
-                            }
-
+                            outbox.Answered();
                             Receive(agent, message);
                             break;
                         case MessageKind.Diagnosis:
-                            KeepDiagnosis(agent.Name, message.Header);
+                            KeepDiagnosis(agent.Name, LabReports.Diagnosis(message.Header));
                             break;
                         case MessageKind.Inventory:
                             lock (_gate)
                             {
-                                agent.Inventory = message.Header;
+                                agent.Inventory = LabReports.Inventory(message.Header);
                                 SaveKnown();
                             }
 
@@ -975,7 +1062,7 @@ public sealed class LabHub
             catch (Exception e) when (e is IOException or OperationCanceledException or SocketException or ObjectDisposedException)
             {
             }
-            catch (Exception e) when (e is LabProtocolException or JsonException or InvalidOperationException or FormatException or NullReferenceException or ArgumentException)
+            catch (Exception e)
             {
                 // something this computer should not send: only its own connection ends
                 if (_door.Tell(agent.Name, e.Message))
@@ -985,11 +1072,13 @@ public sealed class LabHub
             }
             finally
             {
+                outbox.Close();
                 lock (_gate)
                 {
                     if (agent.Channel == channel)
                     {
                         agent.Channel = null;
+                        agent.Outbox = null;
                         agent.State = "gone";
                         agent.On = null; // looked at in a minute: a computer that shuts down is still on for a while
                         agent.Looked = _options.Now();
@@ -1004,35 +1093,29 @@ public sealed class LabHub
     {
         lock (_gate)
         {
-            var number = message.Header["round"]?.GetValue<int>() ?? -1;
+            var header = LabReports.Change(message.Header);
+            var number = header["round"]?.GetValue<long>() ?? -1;
             if (_round is not { } round || round.Number != number || !round.Participants.Contains(agent.Name) || round.Done.Contains(agent.Name))
             {
                 return; // a change of a closed round is too old to use
             }
 
-            var said = message.Header["lines"]?.GetValue<long>() ?? 0;
-            var lines = _limits.Lines(agent.Name, said, (_options.RoundMinutes + _options.GraceMinutes) * 60);
-            if (lines != said)
-            {
-                Note($"{agent.Name}: {said} lines in round {number}, counted as {lines}");
-                message.Header["lines"] = lines;
-            }
-
-            var change = TensorPack.Tensors(_weights).Select(t => new float[t.Values.Length]).ToList();
-            TensorPack.Unpack(message.Header["layout"]!.AsArray(), message.Data,
+            var lines = Math.Clamp(header["lines"]?.GetValue<long>() ?? 0, 0, (long)Math.Max(1, (_options.RoundMinutes + _options.GraceMinutes) * 60 * LinesPerSecond));
+            header["lines"] = lines;
+            var change = Scratch();
+            TensorPack.Unpack(message.Header["layout"] as JsonArray ?? throw new LabProtocolException("a change without its layout"), message.Data,
                 TensorPack.Tensors(_weights).Select((t, i) => (t.Name, change[i])));
-            var broken = !RoundLimits.Fits(change, _weights);
-            Account(agent, round, message.Header, used: !broken);
-            if (broken)
+            var norm = round.Parts.Measure(change);
+            Account(agent, round, header, used: norm is not null);
+            round.Done.Add(agent.Name);
+            if (norm is null)
             {
-                round.Done.Add(agent.Name);
-                Note($"{agent.Name}: its change of round {number} does not make sense and is left out");
+                Note($"{agent.Name}: its change of round {number} has a number that is none and is left out");
                 return; // a fault on that computer
             }
 
-            round.Average.Add(change, lines);
-            round.Done.Add(agent.Name);
-            if (message.Header["loss"]?.GetValue<double>() is { } loss && double.IsFinite(loss))
+            round.Parts.Add(agent.Name, message.Data, change, lines, norm.Value);
+            if (header["loss"]?.GetValue<double>() is { } loss)
             {
                 round.Losses.Add(loss);
             }
@@ -1057,7 +1140,7 @@ public sealed class LabHub
             ["name"] = _config.Aliases.GetValueOrDefault(agent.Name),
             ["group"] = _config.GroupOf(agent.Name, model),
             ["model"] = model,
-            ["cpu"] = agent.Inventory?["cpu"]?["name"]?.GetValue<string>(),
+            ["cpu"] = LabReports.TextOf(agent.Inventory?["cpu"]?["name"]),
             ["logical"] = Of("logical") is { } logical ? (int)logical : null,
             ["lines"] = header["lines"]?.GetValue<long>() ?? 0,
             ["seconds"] = header["seconds"]?.GetValue<double>(),
@@ -1082,6 +1165,138 @@ public sealed class LabHub
         });
     }
 
+    private async Task Answer(LabChannel channel, LabMessage message, CancellationToken cancel)
+    {
+        switch (message.Kind)
+        {
+            case MessageKind.Snapshot:
+                await channel.SendAsync(new LabMessage(MessageKind.Snapshot, Snapshot()), cancel);
+                break;
+            case MessageKind.History:
+                var now = _options.Now();
+                var from = message.Header["from"]?.GetValue<DateTime>() ?? now.AddHours(-12);
+                var to = message.Header["to"]?.GetValue<DateTime>() ?? now;
+                var history = _history.Query(from, to, message.Header["agent"]?.GetValue<string>(), message.Header["bucket"]?.GetValue<int>() ?? 5);
+                await channel.SendAsync(new LabMessage(MessageKind.History, history), cancel);
+                break;
+            case MessageKind.Scan:
+                var devices = await NetworkScanner.ScanAsync(cancel);
+                var found = new JsonArray();
+                foreach (var d in devices)
+                {
+                    var json = d.ToJson();
+                    json["computer"] = _agents.Values.FirstOrDefault(a => (d.Mac is not null && string.Equals(a.Mac, d.Mac, StringComparison.OrdinalIgnoreCase)) || a.Address == d.Address)?.Name;
+                    found.Add((JsonNode)json);
+                }
+
+                await channel.SendAsync(new LabMessage(MessageKind.Scan, new JsonObject { ["devices"] = found, ["time"] = _options.Now().ToString("o", CultureInfo.InvariantCulture) }), cancel);
+                break;
+            case MessageKind.Command:
+                var target = message.Header["target"]?.GetValue<string>() ?? "";
+                var command = message.Header["command"]?.GetValue<string>() ?? "";
+                var sent = 0;
+                if (message.Header["confirm"]?.GetValue<string>() is { } token)
+                {
+                    await channel.SendAsync(new LabMessage(MessageKind.Note, await Confirmed(channel, token, cancel)), cancel);
+                    break;
+                }
+
+                if (LabCommands.Confirmed.Contains(command))
+                {
+                    // never at once: the hub says for which computers it is, the console asks the user
+                    await channel.SendAsync(new LabMessage(MessageKind.Note, Prepare(channel, command, message.Header)), cancel);
+                    break;
+                }
+
+                if (command == "wake")
+                {
+                    // a computer of the classroom by its name, all that are off ("*"), or any card by its MAC
+                    var macs = target.StartsWith("mac:", StringComparison.Ordinal) ? [target[4..]]
+                        : _agents.Values.Where(a => a.Mac is not null && a.Channel is null && (target == "*" || string.Equals(a.Name, target, StringComparison.OrdinalIgnoreCase))).Select(a => a.Mac!).ToList();
+                    foreach (var mac in macs.Where(m => NetworkScanner.ParseMac(m) is not null))
+                    {
+                        await WakeQuietly(mac, cancel);
+                        sent++;
+                    }
+                }
+                else if (command == LabCommands.Stay)
+                {
+                    sent = await Leave([target], leaving: false, cancel);
+                }
+                else if (LabCommands.All.Contains(command))
+                {
+                    foreach (var a in _agents.Values.Where(a => a.Channel is not null && (target == "*" || string.Equals(a.Name, target, StringComparison.OrdinalIgnoreCase))))
+                    {
+                        await Send(a, new LabMessage(MessageKind.Command, new JsonObject { ["command"] = command }), cancel);
+                        sent++;
+                    }
+                }
+
+                Note($"console {ConsoleName(channel)}: {command} for {(target == "*" ? "all" : target)} – {sent} computers");
+                await channel.SendAsync(new LabMessage(MessageKind.Note, new JsonObject { ["sent"] = sent, ["command"] = command }), cancel);
+                break;
+            case MessageKind.Update:
+                if (message.Header["what"]?.GetValue<string>() is "agents" or "hub")
+                {
+                    Note($"console {ConsoleName(channel)}: update of {(message.Header["what"]!.GetValue<string>() == "hub" ? "the server" : "the computers")}");
+                }
+
+                await channel.SendAsync(UpdateRequest(message.Header), cancel);
+                break;
+            case MessageKind.Configure:
+                if (message.Header.Count > 0)
+                {
+                    Note($"console {ConsoleName(channel)} changed the configuration: {Shorten(message.Header.ToJsonString())}");
+                }
+
+                await Configure(message.Header, cancel);
+                await channel.SendAsync(new LabMessage(MessageKind.Configure, ConfigJson()), cancel);
+                break;
+            case MessageKind.Server when message.Header["what"]?.GetValue<string>() == "efficiency-table":
+                // the lines of the last days as a table (Excel), to be saved by the console
+                var days = Math.Clamp(message.Header["days"]?.GetValue<double>() ?? 7, 0.04, EfficiencyLog.Days);
+                LabMessage table;
+                try
+                {
+                    var rows = _efficiency.Since(_options.Now().AddDays(-days));
+                    table = new LabMessage(MessageKind.Server, new JsonObject { ["rows"] = rows.Count, ["days"] = days }, EfficiencyLog.Table(rows));
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    // an answer in any case: a failure here must not cut the console off
+                    Note($"the table of efficiency failed: {e.Message}");
+                    table = new LabMessage(MessageKind.Server, new JsonObject { ["rows"] = 0, ["error"] = e.Message });
+                }
+
+                await channel.SendAsync(table, cancel);
+                break;
+            case MessageKind.Server when message.Header["what"]?.GetValue<string>() == "best-model":
+                // the best model the tests have seen, as a reader file for IRIS (none: an empty answer)
+                var bestFile = _models.BestFile();
+                await channel.SendAsync(new LabMessage(MessageKind.Server, _models.Best ?? new JsonObject { ["none"] = true }, bestFile ?? []), cancel);
+                break;
+            case MessageKind.Server when message.Header["what"]?.GetValue<string>() == "schedules":
+                await channel.SendAsync(new LabMessage(MessageKind.Server, SchedulesRequest(message.Header, ConsoleName(channel))), cancel);
+                break;
+            case MessageKind.Server when message.Header["what"]?.GetValue<string>() is "test" or "test-stop":
+                await Test(channel, message.Header, cancel);
+                break;
+            case MessageKind.Server:
+                var what = message.Header["what"]?.GetValue<string>() ?? "";
+                await channel.SendAsync(new LabMessage(MessageKind.Server, ServerRequest(what, message.Header, ConsoleName(channel))), cancel);
+                if (what == "restart" && RestartAsked)
+                {
+                    // the answer is out; the service starts the hub again (Restart=on-failure, the end code is 75)
+                    await Task.Delay(300, CancellationToken.None);
+                    _stop?.Cancel();
+                }
+
+                break;
+            default:
+                break;
+        }
+    }
+
     private async Task ServeConsole(LabChannel channel, CancellationToken cancel)
     {
         try
@@ -1089,140 +1304,26 @@ public sealed class LabHub
             while (!cancel.IsCancellationRequested)
             {
                 var message = await channel.ReceiveAsync(cancel);
-                if (!_consoles.TryGetValue(channel, out var known) || LabKeys.ConsoleKey(_options.Folder, _consoleKey, channel.PeerName) is not { } current
+                if (!_consoles.TryGetValue(channel, out var known) || LabKeys.ConsoleKey(_options.Folder, channel.PeerName) is not { } current
                     || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(current, known.Key))
                 {
                     // the console's own key was taken away (or made anew) on the server: it is let go at its next request
                     return;
                 }
 
-                switch (message.Kind)
+                var sent = channel.Sent;
+                try
                 {
-                    case MessageKind.Snapshot:
-                        await channel.SendAsync(new LabMessage(MessageKind.Snapshot, Snapshot()), cancel);
-                        break;
-                    case MessageKind.History:
-                        var now = _options.Now();
-                        var from = message.Header["from"]?.GetValue<DateTime>() ?? now.AddHours(-12);
-                        var to = message.Header["to"]?.GetValue<DateTime>() ?? now;
-                        var history = _history.Query(from, to, message.Header["agent"]?.GetValue<string>(), message.Header["bucket"]?.GetValue<int>() ?? 5);
-                        await channel.SendAsync(new LabMessage(MessageKind.History, history), cancel);
-                        break;
-                    case MessageKind.Scan:
-                        var devices = await NetworkScanner.ScanAsync(cancel);
-                        var found = new JsonArray();
-                        foreach (var d in devices)
-                        {
-                            var json = d.ToJson();
-                            json["computer"] = _agents.Values.FirstOrDefault(a => (d.Mac is not null && string.Equals(a.Mac, d.Mac, StringComparison.OrdinalIgnoreCase)) || a.Address == d.Address)?.Name;
-                            found.Add((JsonNode)json);
-                        }
-
-                        await channel.SendAsync(new LabMessage(MessageKind.Scan, new JsonObject { ["devices"] = found, ["time"] = _options.Now().ToString("o", CultureInfo.InvariantCulture) }), cancel);
-                        break;
-                    case MessageKind.Command:
-                        var target = message.Header["target"]?.GetValue<string>() ?? "";
-                        var command = message.Header["command"]?.GetValue<string>() ?? "";
-                        var sent = 0;
-                        if (message.Header["confirm"]?.GetValue<string>() is { } token)
-                        {
-                            await channel.SendAsync(new LabMessage(MessageKind.Note, await Confirmed(channel, token, cancel)), cancel);
-                            break;
-                        }
-
-                        if (LabCommands.Confirmed.Contains(command))
-                        {
-                            // never at once: the hub says for which computers it is, the console asks the user
-                            await channel.SendAsync(new LabMessage(MessageKind.Note, Prepare(channel, command, message.Header)), cancel);
-                            break;
-                        }
-
-                        if (command == "wake")
-                        {
-                            // a computer of the classroom by its name, all that are off ("*"), or any card by its MAC
-                            var macs = target.StartsWith("mac:", StringComparison.Ordinal) ? [target[4..]]
-                                : _agents.Values.Where(a => a.Mac is not null && a.Channel is null && (target == "*" || string.Equals(a.Name, target, StringComparison.OrdinalIgnoreCase))).Select(a => a.Mac!).ToList();
-                            foreach (var mac in macs.Where(m => NetworkScanner.ParseMac(m) is not null))
-                            {
-                                await WakeQuietly(mac, cancel);
-                                sent++;
-                            }
-                        }
-                        else if (command == LabCommands.Stay)
-                        {
-                            sent = await Leave([target], leaving: false, cancel);
-                        }
-                        else if (LabCommands.All.Contains(command))
-                        {
-                            foreach (var a in _agents.Values.Where(a => a.Channel is not null && (target == "*" || string.Equals(a.Name, target, StringComparison.OrdinalIgnoreCase))))
-                            {
-                                await Send(a, new LabMessage(MessageKind.Command, new JsonObject { ["command"] = command }), cancel);
-                                sent++;
-                            }
-                        }
-
-                        Note($"console {ConsoleName(channel)}: {command} for {(target == "*" ? "all" : target)} – {sent} computers");
-                        await channel.SendAsync(new LabMessage(MessageKind.Note, new JsonObject { ["sent"] = sent, ["command"] = command }), cancel);
-                        break;
-                    case MessageKind.Update:
-                        if (message.Header["what"]?.GetValue<string>() is "agents" or "hub")
-                        {
-                            Note($"console {ConsoleName(channel)}: update of {(message.Header["what"]!.GetValue<string>() == "hub" ? "the server" : "the computers")}");
-                        }
-
-                        await channel.SendAsync(UpdateRequest(message.Header), cancel);
-                        break;
-                    case MessageKind.Configure:
-                        if (message.Header.Count > 0)
-                        {
-                            Note($"console {ConsoleName(channel)} changed the configuration: {Shorten(message.Header.ToJsonString())}");
-                        }
-
-                        await Configure(message.Header, cancel);
-                        await channel.SendAsync(new LabMessage(MessageKind.Configure, ConfigJson()), cancel);
-                        break;
-                    case MessageKind.Server when message.Header["what"]?.GetValue<string>() == "efficiency-table":
-                        // the lines of the last days as a table (Excel), to be saved by the console
-                        var days = Math.Clamp(message.Header["days"]?.GetValue<double>() ?? 7, 0.04, EfficiencyLog.Days);
-                        LabMessage table;
-                        try
-                        {
-                            var rows = _efficiency.Since(_options.Now().AddDays(-days));
-                            table = new LabMessage(MessageKind.Server, new JsonObject { ["rows"] = rows.Count, ["days"] = days }, EfficiencyLog.Table(rows));
-                        }
-                        catch (Exception e) when (e is not OperationCanceledException)
-                        {
-                            // an answer in any case: a failure here must not cut the console off
-                            Note($"the table of efficiency failed: {e.Message}");
-                            table = new LabMessage(MessageKind.Server, new JsonObject { ["rows"] = 0, ["error"] = e.Message });
-                        }
-
-                        await channel.SendAsync(table, cancel);
-                        break;
-                    case MessageKind.Server when message.Header["what"]?.GetValue<string>() == "best-model":
-                        // the best model the tests have seen, as a reader file for IRIS (none: an empty answer)
-                        var bestFile = _models.BestFile();
-                        await channel.SendAsync(new LabMessage(MessageKind.Server, _models.Best ?? new JsonObject { ["none"] = true }, bestFile ?? []), cancel);
-                        break;
-                    case MessageKind.Server when message.Header["what"]?.GetValue<string>() == "schedules":
-                        await channel.SendAsync(new LabMessage(MessageKind.Server, SchedulesRequest(message.Header, ConsoleName(channel))), cancel);
-                        break;
-                    case MessageKind.Server when message.Header["what"]?.GetValue<string>() is "test" or "test-stop":
-                        await Test(channel, message.Header, cancel);
-                        break;
-                    case MessageKind.Server:
-                        var what = message.Header["what"]?.GetValue<string>() ?? "";
-                        await channel.SendAsync(new LabMessage(MessageKind.Server, ServerRequest(what, message.Header, ConsoleName(channel))), cancel);
-                        if (what == "restart" && RestartAsked)
-                        {
-                            // the answer is out; the service starts the hub again (Restart=on-failure, the end code is 75)
-                            await Task.Delay(300, CancellationToken.None);
-                            _stop?.Cancel();
-                        }
-
-                        break;
-                    default:
-                        break;
+                    await Answer(channel, message, cancel);
+                }
+                catch (Exception e) when (e is not (IOException or LabProtocolException or OperationCanceledException or ObjectDisposedException or SocketException))
+                {
+                    Note($"console {ConsoleName(channel)}: a request ({message.Kind}) failed: {e.Message}");
+                    if (channel.Sent == sent)
+                    {
+                        // it waits for one answer to each of its requests
+                        await channel.SendAsync(new LabMessage(MessageKind.Note, new JsonObject { ["error"] = e.Message }), cancel);
+                    }
                 }
             }
         }
@@ -1365,7 +1466,7 @@ public sealed class LabHub
     {
         // the key offered to a computer counts from the moment it has it, should its confirmation get lost
         LabRole.Agent => LabNodes.Key(_options.Folder, name) ?? LabNodes.First(_options.Folder, name, _options.Now())?.Offered,
-        LabRole.Console => LabKeys.ConsoleKey(_options.Folder, _consoleKey, name),
+        LabRole.Console => LabKeys.ConsoleKey(_options.Folder, name),
         LabRole.Enroll => LabNodes.Key(_options.Folder, name) is null ? LabNodes.First(_options.Folder, name, _options.Now())?.First.Key : null,
         _ => null,
     };
@@ -1504,6 +1605,7 @@ public sealed class LabHub
                 ["name"] = n,
                 ["until"] = first.FirstOrDefault(f => string.Equals(f.Name, n, StringComparison.OrdinalIgnoreCase))?.Until.ToString("o", CultureInfo.InvariantCulture),
             })]),
+            ["strangers"] = Interlocked.Read(ref _strangers),
             ["alerts"] = new JsonArray([.. _alerts.Values.OrderByDescending(a => a["time"]!.GetValue<string>(), StringComparer.Ordinal).Select(a => (JsonNode?)a.DeepClone())]),
         };
     }
@@ -1681,6 +1783,7 @@ public sealed class LabHub
                     lock (_gate)
                     {
                         _alerts.Clear();
+                        Interlocked.Exchange(ref _strangers, 0);
                     }
 
                     return new JsonObject { ["ok"] = true };
@@ -1990,26 +2093,35 @@ public sealed class LabHub
     private void LoadKnown()
     {
         var path = Path.Combine(_options.Folder, "computers.json");
-        if (!File.Exists(path) || JsonNode.Parse(File.ReadAllText(path)) is not JsonObject json)
+        JsonObject? json = null;
+        try
         {
-            return;
+            json = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject : null;
+        }
+        catch (Exception e) when (e is JsonException or IOException)
+        {
+            Note($"the list of computers cannot be read ({e.Message}): they come onto it again as they connect");
         }
 
-        foreach (var item in json["computers"]?.AsArray().OfType<JsonObject>() ?? [])
+        foreach (var item in (json?["computers"] as JsonArray)?.OfType<JsonObject>() ?? [])
         {
-            var name = item["name"]!.GetValue<string>();
+            if (LabReports.TextOf(item["name"]) is not { Length: > 0 } name)
+            {
+                continue;
+            }
+
             _agents[name] = new AgentEntry(name)
             {
-                Mac = item["mac"]?.GetValue<string>(),
-                Address = item["address"]?.GetValue<string>() ?? "",
+                Mac = LabReports.Card(LabReports.TextOf(item["mac"])),
+                Address = LabReports.TextOf(item["address"]) ?? "",
                 State = "gone",
-                Inventory = item["inventory"] as JsonObject is { } inventory ? (JsonObject)inventory.DeepClone() : null,
-                Leaving = item["leaving"]?.GetValue<bool>() ?? false,
-                Uninstalled = item["uninstalled"]?.GetValue<bool>() ?? false,
+                Inventory = item["inventory"] is JsonObject inventory ? LabReports.Inventory(inventory) : null,
+                Leaving = LabReports.FlagOf(item["leaving"]) ?? false,
+                Uninstalled = LabReports.FlagOf(item["uninstalled"]) ?? false,
             };
         }
 
-        foreach (var name in json["woken"]?.AsArray().Select(n => n!.GetValue<string>()) ?? [])
+        foreach (var name in (json?["woken"] as JsonArray)?.Select(LabReports.TextOf).OfType<string>() ?? [])
         {
             _woken.Add(name);
         }
@@ -2276,7 +2388,7 @@ public sealed class LabHub
         ["wake"] = _options.AutoWake,
     };
 
-    private static string? Model(AgentEntry agent) => agent.Inventory?["model"]?.GetValue<string>();
+    private static string? Model(AgentEntry agent) => LabReports.TextOf(agent.Inventory?["model"]) is { Length: > 0 } model ? model : null;
 
     private JsonObject SettingsOf(AgentEntry agent) => _config.Effective(Defaults(), agent.Name, Model(agent));
 
@@ -2356,34 +2468,15 @@ public sealed class LabHub
         }
     }
 
-    private static async Task Send(AgentEntry agent, LabMessage message, CancellationToken cancel)
+    // never waits for the computer: what it gets goes out behind its own back (see LabOutbox)
+    private static Task Send(AgentEntry agent, LabMessage message, CancellationToken cancel)
     {
-        var channel = agent.Channel;
-        if (channel is null)
+        if (!cancel.IsCancellationRequested)
         {
-            return;
+            agent.Outbox?.Add(message);
         }
 
-        // a computer that does not take what it gets is let go, so it never holds up the others
-        using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        patience.CancelAfter(TimeSpan.FromSeconds(20 + (message.Data.Length / 250_000.0)));
-        try
-        {
-            if (message.Kind == MessageKind.Model)
-            {
-                Interlocked.Increment(ref agent.Owes);
-                channel.ReceiveLimit = message.Data.Length + SmallMessage; // the change is as large as the model
-            }
-
-            await channel.SendAsync(message, patience.Token);
-        }
-        catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
-        {
-            channel.Dispose();
-        }
-        catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException)
-        {
-        }
+        return Task.CompletedTask;
     }
 
     private sealed record PendingCommand(LabChannel Channel, string Command, IReadOnlyList<string> Computers, bool Now, bool Force, DateTime Until);
@@ -2392,10 +2485,10 @@ public sealed class LabHub
     {
         public string Name { get; } = name;
 
-        /// <summary>The models it got and did not answer with a change yet.</summary>
-        public int Owes;
-
         public LabChannel? Channel { get; set; }
+
+        /// <summary>What goes out to it, while it is connected.</summary>
+        public LabOutbox? Outbox { get; set; }
 
         /// <summary>How often it may connect: ten times at once, then every half a minute.</summary>
         public Allowance Connects { get; } = new(10, 1 / 30.0);
@@ -2410,6 +2503,9 @@ public sealed class LabHub
         public string Address { get; set; } = "";
 
         public string? Mac { get; set; }
+
+        /// <summary>A card it told that is not the one the server sees at its address.</summary>
+        public string? OtherMac { get; set; }
 
         public DateTime Seen { get; set; }
 
@@ -2482,7 +2578,7 @@ public sealed class LabHub
 
     private sealed record AvailableUpdate(UpdateManifest Manifest, byte[] Json, byte[] Signature, string Folder);
 
-    private sealed class Round(int number, DateTime deadline, double rate, (JsonArray Layout, byte[] Data) pack, RoundAverage average)
+    private sealed class Round(int number, DateTime deadline, double rate, (JsonArray Layout, byte[] Data) pack, RoundParts parts)
     {
         public int Number { get; } = number;
 
@@ -2492,7 +2588,7 @@ public sealed class LabHub
 
         public (JsonArray Layout, byte[] Data) Pack { get; } = pack;
 
-        public RoundAverage Average { get; } = average;
+        public RoundParts Parts { get; } = parts;
 
         public HashSet<string> Participants { get; } = new(StringComparer.OrdinalIgnoreCase);
 

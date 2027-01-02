@@ -350,10 +350,29 @@ internal static partial class Installer
         var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
         var administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
         var security = folder.GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access);
-        // an administrator's own account is the owner where Windows is set so
-        return security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && (owner == system || owner == administrators || owner == WindowsIdentity.GetCurrent().User)
+        // the owner is the account of an administrator, also of another one than now, where Windows is set so
+        return security.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner
+            && (owner == system || owner == administrators || owner == WindowsIdentity.GetCurrent().User || Administrators().Contains(owner))
             && security.GetAccessRules(true, true, typeof(SecurityIdentifier)).OfType<FileSystemAccessRule>()
                 .All(r => r.AccessControlType == AccessControlType.Deny || (r.IdentityReference is SecurityIdentifier who && (who == system || who == administrators)));
+    }
+
+    // the accounts that are administrators of this computer themselves (the members of groups among them are not looked up)
+    private static unsafe HashSet<SecurityIdentifier> Administrators()
+    {
+        var found = new HashSet<SecurityIdentifier>();
+        var group = (NTAccount)new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null).Translate(typeof(NTAccount));
+        if (GetLocalGroupMembers(null, group.Value.Split('\\')[^1], 0, out var list, -1, out var count, out _, 0) == 0)
+        {
+            for (var i = 0; i < count; i++)
+            {
+                found.Add(new SecurityIdentifier(((nint*)list)[i]));
+            }
+
+            _ = FreeGroupMembers(list);
+        }
+
+        return found;
     }
 
     private static void Remove(string path)
@@ -545,6 +564,14 @@ internal static partial class Installer
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool CreateDirectory(string path, ref SecurityAttributes attributes);
+
+    [LibraryImport("netapi32.dll", EntryPoint = "NetLocalGroupGetMembers", StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int GetLocalGroupMembers(string? server, string group, int level, out nint members, int size, out int read, out int all, nint resume);
+
+    [LibraryImport("netapi32.dll", EntryPoint = "NetApiBufferFree")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static partial int FreeGroupMembers(nint buffer);
 
     [LibraryImport("kernel32.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net.Sockets;
@@ -300,7 +299,7 @@ public static class LabNodes
     {
         var path = Path.Combine(hubFolder, "computers.json");
         return File.Exists(path) && JsonNode.Parse(File.ReadAllText(path)) is JsonObject json
-            ? [.. json["computers"]?.AsArray().Where(c => c?["uninstalled"]?.GetValue<bool>() != true).Select(c => c?["name"]?.GetValue<string>() ?? "").Where(n => n.Length > 0).Order(StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<string>()]
+            ? [.. (json["computers"] as JsonArray)?.OfType<JsonObject>().Where(c => LabReports.FlagOf(c["uninstalled"]) != true).Select(c => LabReports.TextOf(c["name"]) ?? "").Where(n => n.Length > 0).Order(StringComparer.OrdinalIgnoreCase) ?? Enumerable.Empty<string>()]
             : [];
     }
 
@@ -481,59 +480,87 @@ internal sealed class LabDoor(int fromOne = 16, int together = 128)
 }
 
 /// <summary>
-/// What a round takes from one computer: the lines it says it learned count at most as many as a computer can learn in
-/// that time, and at most four times the middle one of the others; a change larger than the model itself is left out.
-/// One computer cannot pull the model its way, whatever it sends.
+/// What the hub sends to one connected computer, in order and without anybody waiting for it: a computer that does not
+/// take what it gets is let go after a while and never holds up the others. Large messages go to a few computers at once.
 /// </summary>
-internal sealed class RoundLimits
+internal sealed class LabOutbox
 {
-    private const double LinesPerSecond = 1000;
-    private const double TimesOthers = 4;
-    private const double LargestChange = 3;
-    private const float LargestStatistic = 1e4f;
-    private readonly ConcurrentDictionary<string, long> _last = new(StringComparer.OrdinalIgnoreCase);
+    private const int Waiting = 64;
+    private const double SlowestBytesPerSecond = 50_000;
+    private readonly System.Threading.Channels.Channel<LabMessage> _messages = System.Threading.Channels.Channel.CreateBounded<LabMessage>(Waiting);
+    private readonly LabChannel _channel;
+    private readonly int _smallMessage;
+    private int _owed; // models it got and did not answer with a change yet
 
-    public long Lines(string name, long said, double seconds)
+    public LabOutbox(LabChannel channel, int smallMessage, SemaphoreSlim large, CancellationToken cancel)
     {
-        var lines = Math.Clamp(said, 0, (long)Math.Max(1, seconds * LinesPerSecond));
-        var others = _last.Where(l => !string.Equals(l.Key, name, StringComparison.OrdinalIgnoreCase) && l.Value > 0).Select(l => l.Value).Order().ToList();
-        if (others.Count >= 3)
-        {
-            lines = Math.Min(lines, (long)(TimesOthers * others[others.Count / 2]));
-        }
-
-        _last[name] = lines;
-        return lines;
+        (_channel, _smallMessage) = (channel, smallMessage);
+        _ = Task.Run(() => Run(large, cancel), CancellationToken.None);
     }
 
-    public static bool Fits(IReadOnlyList<float[]> change, Iris.Vision.Training.OcrWeights weights)
+    public void Add(LabMessage message)
     {
-        var learnable = weights.Learnable().ToList();
-        double moved = 0, size = 0;
-        for (var i = 0; i < change.Count; i++)
+        if (!_messages.Writer.TryWrite(message))
         {
-            foreach (var v in change[i])
-            {
-                if (!float.IsFinite(v) || (i >= learnable.Count && Math.Abs(v) > LargestStatistic))
-                {
-                    return false;
-                }
+            _channel.Dispose(); // over, or it has taken nothing for a long time
+        }
+    }
 
-                if (i < learnable.Count)
-                {
-                    moved += (double)v * v;
-                }
+    /// <summary>A change came; when none is owed any more, only small messages are taken again.</summary>
+    public void Answered()
+    {
+        lock (_messages)
+        {
+            if (_owed > 0 && --_owed == 0)
+            {
+                _channel.ReceiveLimit = _smallMessage;
             }
+        }
+    }
 
-            if (i < learnable.Count)
+    public void Close() => _messages.Writer.TryComplete();
+
+    private async Task Run(SemaphoreSlim large, CancellationToken cancel)
+    {
+        try
+        {
+            await foreach (var message in _messages.Reader.ReadAllAsync(cancel))
             {
-                foreach (var v in learnable[i].Values)
+                var isLarge = message.Data.Length > _smallMessage;
+                if (isLarge)
                 {
-                    size += (double)v * v;
+                    await large.WaitAsync(cancel);
+                }
+
+                try
+                {
+                    if (message.Kind == MessageKind.Model)
+                    {
+                        lock (_messages)
+                        {
+                            _owed++;
+                            _channel.ReceiveLimit = message.Data.Length + _smallMessage; // the change is as large as the model
+                        }
+                    }
+
+                    using var patience = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+                    patience.CancelAfter(TimeSpan.FromSeconds(30 + (message.Data.Length / SlowestBytesPerSecond)));
+                    await _channel.SendAsync(message, patience.Token);
+                }
+                finally
+                {
+                    if (isLarge)
+                    {
+                        large.Release();
+                    }
                 }
             }
         }
+        catch (Exception e) when (e is IOException or ObjectDisposedException or SocketException or OperationCanceledException or LabProtocolException)
+        {
+            _channel.Dispose();
+        }
 
-        return moved <= LargestChange * LargestChange * size;
+        _messages.Writer.TryComplete();
     }
 }
