@@ -1,0 +1,125 @@
+name: Windows
+
+# A workflow of its own, so that a push to a branch makes no skipped check under the name of this one: the check is
+# needed before a merge, and it counts only when it has really run. Branches: start it by hand or open a pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: 'true'
+  DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+  HF_HUB_DISABLE_TELEMETRY: '1'
+  DO_NOT_TRACK: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+
+jobs:
+  # Windows, where IRIS runs: build, tests, the command line as published for a release, the hardware script
+  windows:
+    name: Windows (build, tests, publish, hardware script)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: .NET 10 SDK
+        run: |
+          if (-not (dotnet --list-sdks 2>$null | Select-String '^10\.')) {
+            Invoke-WebRequest https://dot.net/v1/dotnet-install.ps1 -OutFile $env:RUNNER_TEMP/dotnet-install.ps1
+            & $env:RUNNER_TEMP/dotnet-install.ps1 -Channel 10.0 -InstallDir "$env:ProgramFiles/dotnet"
+          }
+          dotnet --list-sdks
+      - name: Build and tests
+        run: |
+          cargo build --release --locked --manifest-path native/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:IRIS_REQUIRE_RUST = '1'
+          dotnet build Iris.slnx -c Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet run --project tests/Iris.Tests -c Release --no-build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Command line as one file with the runtime (self-contained; the release has the native file)
+        run: |
+          dotnet publish src/Iris.Cli -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o out/cli
+          $size = [math]::Round((Get-Item out/cli/iris.exe).Length / 1MB, 1)
+          ./out/cli/iris.exe tokenize tests/Iris.Tests/testdata/tokenizer/nfkc.model "The premiere is tonight."
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "::notice title=iris.exe::self-contained single file, $size MB"
+      # its installation as the service is tried by lab-installer.yml (tools/lab/windows/skuska.ps1)
+      - name: Classroom agent as in a release (one file) – a trial
+        run: |
+          dotnet publish src/Iris.Agent -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o out/agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./out/agent/iris-agent.exe test --minutes 1 | Tee-Object -FilePath "$env:RUNNER_TEMP/agent-test.txt"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $summary = (Get-Content "$env:RUNNER_TEMP/agent-test.txt" | Select-Object -Last 1)
+          "::notice title=iris-agent.exe::$summary"
+      - name: Application as in a release (self-contained, one file) and its self-test
+        run: |
+          dotnet publish src/Iris.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o out/app
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:IRIS_HOME = Join-Path $env:RUNNER_TEMP 'iris-home'
+          $test = Start-Process out/app/iris-app.exe -ArgumentList '--selftest' -Wait -PassThru -RedirectStandardError "$env:RUNNER_TEMP/selftest.txt"
+          if ($test.ExitCode -ne 0) {
+            $text = (Get-Content "$env:RUNNER_TEMP/selftest.txt" -Raw) -replace '%', '%25' -replace "`r?`n", '%0A'
+            "::error title=iris-app --selftest::$text"; exit 1
+          }
+          $size = [math]::Round((Get-Item out/app/iris-app.exe).Length / 1MB, 1)
+          "::notice title=iris-app.exe::self-contained single file, $size MB, every window and page built in SK, CS, EN and every look"
+      - name: Classroom console (one file) and its self-test with a picture of every page
+        run: |
+          dotnet publish src/Iris.LabConsole -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o out/console
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $test = Start-Process out/console/iris-console.exe -ArgumentList '--selftest', "$env:RUNNER_TEMP\console" -Wait -PassThru -RedirectStandardError "$env:RUNNER_TEMP/console.txt"
+          if ($test.ExitCode -ne 0) {
+            $text = (Get-Content "$env:RUNNER_TEMP/console.txt" -Raw) -replace '%', '%25' -replace "`r?`n", '%0A'
+            "::error title=iris-console --selftest::$text"; exit 1
+          }
+          $size = [math]::Round((Get-Item out/console/iris-console.exe).Length / 1MB, 1)
+          $pages = (Get-ChildItem "$env:RUNNER_TEMP\console" -Filter *.png).Count
+          "::notice title=iris-console.exe::self-contained single file, $size MB, $pages pages built and pictured"
+          # the pictures also into the log (base64 between markers), where they can be read without the artifact storage
+          foreach ($png in Get-ChildItem "$env:RUNNER_TEMP\console" -Filter *.png) {
+            "IRIS-PICTURE-BEGIN $($png.Name)"; [Convert]::ToBase64String([IO.File]::ReadAllBytes($png.FullName)); "IRIS-PICTURE-END"
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: console-pictures
+          path: ${{ runner.temp }}/console/
+          retention-days: 14
+      # the programs of the computing network to try out (Actions → this run → Artifacts); a release comes only with
+      # the owner's consent
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iris-siet-windows
+          path: |
+            out/agent/iris-agent.exe
+            out/console/iris-console.exe
+            docs/vypoctova-siet.md
+          retention-days: 30
+      - name: Hardware script (iris-hw.bat)
+        run: |
+          cmd /c tools\hardware\iris-hw.bat ci-runner
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($name in @('ci-runner')) {
+            $report = Get-Content "tools/hardware/iris-hw-$name.txt" -Raw | ConvertFrom-Json
+            if (-not $report.cpu.name -or -not $report.memory.total_gb -or -not $report.memory.read_gbs_all_threads -or
+                $null -eq $report.cpu.features.Fma) {
+              "::error::hardware report $name is incomplete"; exit 1
+            }
+            $text = (Get-Content "tools/hardware/iris-hw-$name.txt" -Raw) -replace '%', '%25' -replace "`r?`n", '%0A'
+            "::notice title=hardware $name::$text"
+          }
